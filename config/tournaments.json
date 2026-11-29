@@ -41,7 +41,19 @@
     "reserves      某队凑不出 min_players 人时的替补，就地顶替同一档的位置。",
     "format.knockout_pairs 出线队列表里的下标对：[A1,A2,B1,B2,...] 按下标取。",
     "format.best_thirds    成绩最好的小组第三也出线的数量（2026 的 48 队赛制用 8），",
-    "                      它们按 积分/净胜球/进球 排序后接在出线队列表末尾，下标继续往后接。"
+    "                      它们按 积分/净胜球/进球 排序后接在出线队列表末尾，下标继续往后接。",
+    "",
+    "scope        这杯抽的是谁：nation（默认，国家队，按国籍组队）| club（俱乐部，按 teamid 取卡、",
+    "             记在它真实的联赛下）。这是引擎里唯一区分世界杯和欧冠的东西，其余全在 pots/format。",
+    "             写进杯实例（cup.scope），改配置不会把进行中的杯变成另一种。",
+    "random       某一档留空随机：{\"random\": {\"leagues\": [...], \"top\": 64, \"count\": 8}}，",
+    "             每次新建杯从 hc.cup_club_ids()（当前赛季能凑出阵容的俱乐部，按实力降序）里抽，",
+    "             leagues 限联赛（gamedata/team_league.json），top 限前 N 强，count 抽几支；",
+    "             省略就是补满该档缺的位置。已在其它档里的队不会重复抽到。",
+    "format.knockout_legs  淘汰赛每轮打几回合，2 = 主客两回合（总比分定胜负，平了点球，",
+    "             第二回合的点球用的就是玩家那场的点球比分）。默认 1。",
+    "format.final_legs     决赛单独几回合，不写 = 跟 knockout_legs 一样；欧冠写 1。",
+    "format.away_goals     总比分打平时是否先比客场进球（旧的欧冠规则），默认 false。"
   ],
   "defaults": {
     "card_sources": [{"current": true}],
@@ -62,6 +74,8 @@
       "group_rounds": 3,
       "qualify_per_group": 2,
       "best_thirds": 0,
+      "knockout_legs": 1,
+      "final_legs": 1,
       "knockout_pairs": []
     }
   },
@@ -118,6 +132,68 @@
         "1413": {"card_sources": [{"season": 81, "team": 113395}, {"current": true}]}
       },
       "format": {
+        "knockout_pairs": [[0, 3], [4, 7], [8, 11], [12, 15], [2, 1], [6, 5], [10, 9], [14, 13]]
+      }
+    },
+    {
+      "_comment": [
+        "欧冠（俱乐部版）。metaid 310 是客户端现成的「15/16 欧冠」文本（只有标题一条：",
+        "PVE_CUP_MATCH_TITLE_310；瓦片标题读的就是它，所以这个名字只是服务端日志用）。",
+        "scope=club：抽的是俱乐部，按 teamid 取卡、记在它真实的联赛下（不是国家队那条假联赛 78）。",
+        "teamselect=user：不弹选队器，直接带队打——玩家用自己俱乐部的一线队，",
+        "所以我的那一侧走 st[teams]（自己练的卡和等级），只有对手是从卡源现拼的。",
+        "pots 前三档按当前赛季卡的实力（11 人平均 OVR）排出 24 支，第四档每次建杯随机抽 8 支，",
+        "所以每开一次杯的 32 强都不一样；我的俱乐部不在 24 支里就顶掉第四档的一支（tournament_draw）。",
+        "赛制照 32 队欧冠：8 组 × 4 队，小组赛双循环（group_rounds 6，league_round 第 3-5 轮",
+        "主客互换），每组前 2 出线 16 强，淘汰赛 R16/QF/SF 主客两回合（knockout_legs 2），",
+        "决赛单场（final_legs 1）。总比分定胜负，打平第二回合点球；客场进球规则关（away_goals 缺省）。",
+        "matchcount 13 = 小组 6 + R16/QF/SF 各 2 + 决赛 1。",
+        "卡源只用当前赛季卡（current），没挂 14W：俱乐部身上的 77 赛季卡太稀（最多 20 人），",
+        "要 2014 阵容得另找卡源。trophy 只能复用 66（客户端只有 t66.png / t300000.png）。"
+      ],
+      "metaid": 310,
+      "name": "欧洲冠军联赛",
+      "enabled": true,
+      "listed": true,
+      "scope": "club",
+      "teamselect": "user",
+      "quality": 5,
+      "matchcount": 13,
+      "reward": 6000000,
+      "trophy": "300000",
+      "skin": "101500",
+      "card_sources": [{"current": true}],
+      "pots": [
+        {
+          "pot": 1,
+          "teams": [[240, "马德里竞技"], [243, "皇家马德里"], [241, "巴塞罗那"], [73, "巴黎圣日耳曼"],
+                    [10, "曼城"], [21, "拜仁慕尼黑"], [45, "尤文图斯"], [9, "利物浦"]]
+        },
+        {
+          "pot": 2,
+          "teams": [[48, "那不勒斯"], [18, "托特纳姆热刺"], [5, "切尔西"], [11, "曼联"],
+                    [22, "多特蒙德"], [46, "拉齐奥"], [52, "罗马"], [44, "国际米兰"]]
+        },
+        {
+          "pot": 3,
+          "teams": [[32, "勒沃库森"], [481, "塞维利亚"], [461, "巴伦西亚"], [112172, "RB莱比锡"],
+                    [1, "阿森纳"], [457, "皇家社会"], [448, "毕尔巴鄂竞技"], [66, "里昂"]]
+        },
+        {
+          "pot": 4,
+          "_comment": "留空随机：从欧洲 12 个联赛的最强 64 支里抽 8 支（前 24 已在上面三档）",
+          "random": {"leagues": [13, 19, 31, 53, 16, 68, 50, 41, 1, 56, 65, 66],
+                     "top": 64, "count": 8}
+        }
+      ],
+      "format": {
+        "group_names": "ABCDEFGH",
+        "group_size": 4,
+        "group_rounds": 6,
+        "qualify_per_group": 2,
+        "best_thirds": 0,
+        "knockout_legs": 2,
+        "final_legs": 1,
         "knockout_pairs": [[0, 3], [4, 7], [8, 11], [12, 15], [2, 1], [6, 5], [10, 9], [14, 13]]
       }
     }

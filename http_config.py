@@ -37,7 +37,7 @@ from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_ma
 from modules.localization import LANGUAGE, localize_pack_terms, localize_tuple_table, tr, trf
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam)
-from modules.tournaments import cup_lineup_side
+from modules.tournaments import cup_lineup_side, is_club_cup
 
 TLS = "--tls" in sys.argv
 _args = [a for a in sys.argv[1:] if a != "--tls"]
@@ -557,7 +557,9 @@ def ep_match_squad(mid, side, query, body):
     A tournament cup is different: my side is the NATIONAL team the draw gave me, not my club, so
     the changes are saved on the cup (cup["lineup"], see stored_lineup) and the side is rebuilt
     from that cup's own card sources -- otherwise the club squad came back and the World Cup match
-    started with my club's 4-4-2 (2026-11-26)."""
+    started with my club's 4-4-2 (2026-11-26). A scope-"club" cup (a Champions League) is the
+    exception: there I coach my own club, so it takes the club branch below and the XI is saved on
+    the club like any other match."""
     st = _state(); slot = _default_slot(st); match = st.get("match") or {}
     s = (match.get("side") or {}).get(side) if match.get("id") == mid else None
     if not s or not s["players"]:
@@ -566,7 +568,7 @@ def ep_match_squad(mid, side, query, body):
     cp = st.get("cup_pending") or {}
     cup = (st.get("cups") or {}).get(cp.get("cupid") or "") if cp.get("id") == mid else None
     exhibition = match.get("type") == "Exhibition_PvP"  # the club of that side, not mine
-    if (cup or {}).get("type") == "wcpve":
+    if (cup or {}).get("type") == "wcpve" and not is_club_cup(cup):
         team = cup_lineup_side(cup, req)
         if team is None:
             return _json({"result": False,

@@ -17,14 +17,16 @@ import json
 import time
 
 from modules import hc  # http_config, resolved lazily (see modules/__init__.py)
-from modules.tournaments import (apply_cup_lineup, cup_or_tournament_meta, lineup_tactic,
+from modules.tournaments import (apply_cup_lineup, cup_or_tournament_meta, is_club_cup, lineup_tactic,
                                  new_tournament_cup, tournament_config, tournament_entry,
                                  tournament_meta, tournament_play_round, tournament_squad)
 
 
 def ep_cup_list(query, body):
     if "type=wcpve" in query:  # the native WCProxy list: only a client in WC mode asks for it
-        return hc._json([tournament_meta(e) for e in tournament_config()])
+        # ...and it is a national-team list, so a scope-"club" cup (a Champions League) stays out
+        # of it: it is reached through the ordinary cup flow like the other club cups.
+        return hc._json([tournament_meta(e) for e in tournament_config() if not is_club_cup(e)])
     return hc._json(hc.CUPS + [tournament_meta(e, "pve")
                                for e in tournament_config() if e.get("listed", True)])
 
@@ -166,8 +168,8 @@ def ep_cup_match(cupid, query, body):
         return hc._json({"result": False, "reason": "already played match"})
     me = hc.coach_me(st, hc._default_slot(st))
     tournament = cup.get("type") == "wcpve"
-    # In a tournament cup the player coaches a national team, not his club: the side is
-    # cup["nation"] and its roster is the nation's, so home/away/opponent all key
+    # In a tournament cup the side I coach is cup["nation"] (a national team for a World Cup, my
+    # own club for a scope-"club" cup such as the Champions League), so home/away/opponent all key
     # off that id instead of the coach's club teamid.
     teamid = cup["nation"] if tournament else me["teamid"]
     home = g["teams"][leg["homeidx"]]["teamid"]; away = g["teams"][leg["awayidx"]]["teamid"]
@@ -175,6 +177,7 @@ def ep_cup_match(cupid, query, body):
     user = {"id": me["id"], "name": me["name"], "levelinfo": me["levelinfo"]}
     if tournament:
         entry = tournament_entry(cup.get("metaid"))
+        club_cup = is_club_cup(cup)
         # BOTH sides come from the cup's card sources (the event's own card season first), so the
         # opponent really is the squad the draw put in this group; a nation the sources cannot
         # make 11 players for falls back to its normal roster (tournament_roster_team does that).
@@ -190,11 +193,20 @@ def ep_cup_match(cupid, query, body):
         # +N cards: a generated squad carries no grade (= +0), so an AI side would show every card
         # unenhanced. Both ends of a tournament are generated, so both take the event's card_grade.
         grade = (entry or {}).get("card_grade", hc.CUP_AI_GRADE)
-        # My XI / formation as left on the pre-match squad screen (cup["lineup"], written by
-        # ep_match_squad): a fresh round otherwise starts from the generated 4-4-2 again. A copy,
-        # because tournament_squad is cached and shared with the draw and the other rounds.
-        mine = copy.deepcopy(tournament_squad(entry, teamid))
-        apply_cup_lineup(mine, cup.get("lineup"))
+        if club_cup:
+            # A scope-"club" cup is my own club against the draw's clubs: my side is the club I
+            # built (its own cards, formations and grades -- ep_match_squad keeps writing the XI
+            # into st["teams"]), and only the opponent is generated from the event's card sources.
+            mine_side = hc.match_side(st["teams"][str(hc._default_slot(st))], teamid, user,
+                                      hc._tactics(st)[1])
+        else:
+            # My XI / formation as left on the pre-match squad screen (cup["lineup"], written by
+            # ep_match_squad): a fresh round otherwise starts from the generated 4-4-2 again. A
+            # copy, because tournament_squad is cached and shared with the draw and the rounds.
+            mine = copy.deepcopy(tournament_squad(entry, teamid))
+            apply_cup_lineup(mine, cup.get("lineup"))
+            mine_side = hc.match_side(hc.set_card_grade(mine, grade), teamid, user,
+                                      hc._tactics(st)[1])
         # The CPU side gets what my side gets: the event's +N cards, the team colors its XI meets
         # (match_side leaves an AI side empty on purpose -- "an AI side is a whole club, +4 for
         # free" -- so a World Cup opponent played without the club / nation / season bonuses) and
@@ -202,9 +214,7 @@ def ep_cup_match(cupid, query, body):
         theirs = hc.match_side(hc.set_card_grade(tournament_squad(entry, opp), grade), opp,
                                tactics=[lineup_tactic(entry, opp)])
         theirs["team"]["teamcolors"] = hc.active_teamcolors(theirs["team"])
-        match = hc.new_match("Cup_PvE",
-                             hc.match_side(hc.set_card_grade(mine, grade), teamid, user, hc._tactics(st)[1]),
-                             theirs)
+        match = hc.new_match("Cup_PvE", mine_side, theirs)
     else:
         match = hc.new_match("Cup_PvE",
                              hc.match_side(st["teams"][str(hc._default_slot(st))], teamid, user,

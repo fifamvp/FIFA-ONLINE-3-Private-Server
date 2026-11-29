@@ -55,6 +55,12 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        "squad_size": gen_teams.ROSTER_SIZE,
                        "squad_lines": {"GK": 1, "DF": 4, "MF": 5, "FW": 1},
                        "min_players": 11, "type": "wcpve",
+                       # scope decides what the draw fields and how a squad is built:
+                       #   "nation"  national teams, picked by NATIONALITY (see gen_teams._team_filter)
+                       #   "club"    clubs, picked by teamid, filed under their real league
+                       # It is the only thing that tells the World Cup and a Champions League apart
+                       # in the engine; everything else is pots + format.
+                       "scope": "nation",
                        # "authentic" = the player takes over a licensed side, so the team picker
                        # previews THAT side's squad instead of the coach's own club (see
                        # ep_authentic_team); "user" would lock the coach's club, "nation" opens the
@@ -101,6 +107,60 @@ def tournament_entry(metaid):
     return next((e for e in tournament_config() if int(e.get("metaid") or 0) == metaid), None)
 
 
+def is_club_cup(cup):
+    """True when this event (a cup instance or a config entry) fields clubs instead of national
+    teams. A cup instance carries `scope` itself (new_tournament_cup copies it), so a config edit
+    cannot turn a cup in progress into the other kind; older instances fall back to the config."""
+    if not cup:
+        return False
+    if cup.get("scope"):
+        return cup["scope"] == "club"
+    return ((tournament_entry(cup.get("metaid")) or {}).get("scope")) == "club"
+
+
+def tournament_group_names(entry):
+    """The group letters of a cup ("ABCDEFGH" -> 8 groups), the length of every pot."""
+    return str(((entry or {}).get("format") or {}).get("group_names") or "ABCDEFGH")
+
+
+def tournament_size(entry):
+    """How many teams the cup fields: one per pot per group, a `random` pot counting as a full
+    pot. This is `teamcount_desc` on the tile and the size the client draws in the group page."""
+    names = len(tournament_group_names(entry))
+    total = 0
+    for pot in (entry or {}).get("pots") or ():
+        teams = pot.get("teams") or ()
+        total += names if pot.get("random") else len(teams)
+    return total
+
+
+def tournament_random_pool(entry, rnd):
+    """The [(teamid, "")] pool a `random` pot draws from, strongest first.
+
+    rnd.teams      explicit ids (same shape as a pot's teams)
+    rnd.leagues    keep only clubs of these league ids (gamedata/team_league.json)
+    rnd.top        keep only the strongest N of what is left (a rank cut: 64 = ranks 1..64)
+    rnd.count      how many to draw (default: the pot's missing places)
+
+    The base pool is hc.cup_club_ids() -- clubs with a playable CURRENT-season squad, strongest
+    first -- so a cup that asks for `{"random": {}}` still gets real clubs."""
+    explicit = rnd.get("teams") or ()
+    if explicit:
+        return [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in explicit]
+    ids = list(hc.cup_club_ids())
+    leagues = rnd.get("leagues") or ()
+    if leagues:
+        from modules.team_picker import team_league  # lazily: team_picker imports this module
+        tl = team_league()
+        keep = {int(t) for lid in leagues
+                for t in (tl.get(str(int(lid))) or {}).get("teamids") or ()}
+        ids = [t for t in ids if t in keep]
+    if rnd.get("top"):
+        ids = ids[:int(rnd["top"])]
+    return [(t, "") for t in ids]
+
+
+
 def tournament_teamids(entry=None):
     """The national teamids a configured cup fields, pot by pot (pot 1 = the seeds first, which is
     the order the team wheel shows). entry=None gives the whole configured set. The pots, not
@@ -117,7 +177,9 @@ def tournament_teamids(entry=None):
 
 
 def tournament_entry_of_team(teamid):
-    """The configured cup that fields this national team, or None (a club id)."""
+    """The configured cup that fields this team, or None: a national team for a World Cup, a club
+    for a scope-"club" cup (the team picker previews that side's squad through this, see
+    ep_authentic_team)."""
     return next((e for e in tournament_config() if int(teamid) in tournament_teamids(e)), None)
 
 
@@ -134,7 +196,7 @@ def tournament_meta(entry, list_type="wcpve"):
     nation with a playable squad plus the cups' pot teams, Brazil included), which is what a
     private server wants: pick China or India and the draw files you in pot 4. A cup that should
     only offer its own participants -- the real 32-team World Cup -- sets joinable_teams="pots"."""
-    n = sum(len(p.get("teams") or ()) for p in entry.get("pots") or ())
+    n = tournament_size(entry)
     meta = hc.cup_meta(entry["metaid"], entry["name"], entry.get("trophy"), entry.get("quality"),
                     entry.get("matchcount"), n or 32, entry.get("reward"))
     teams = tournament_teamids(entry)
@@ -332,7 +394,7 @@ def _pool(c, team, entry, teamid):
     side's cards: every card of its card sources plus the ones already in the squad, so a
     configured player the 30-card cut dropped can still be put into the XI."""
     rows = {}
-    nat = gen_teams.national_code(c, teamid)
+    nat = None if (entry or {}).get("scope") == "club" else gen_teams.national_code(c, teamid)
     for r in gen_teams.squad_rows(c, teamid, tournament_card_sources(entry, teamid),
                                   int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE), nat):
         rows.setdefault(str(r["spid"]), r)
@@ -605,10 +667,16 @@ def tournament_roster(teamid, entry=None):
     of that competition instead of the best cards this DB happens to have for that nation. Picked
     by nationality (see gen_teams._team_filter), so a nation whose cards lost nationalteamid still
     gets its full set. Its formation / XI / bench come from config/squads.json when the team has an
-    entry (apply_lineup), the generated 4-4-2 otherwise."""
+    entry (apply_lineup), the generated 4-4-2 otherwise.
+
+    scope "club" turns both of those off: a club is its teamid's cards, filed under the league its
+    cards carry (gen_teams.team would otherwise file it under league 78, the national-team group,
+    and take its squad by the club's most common nationality)."""
+    club = (entry or {}).get("scope") == "club"
     with closing(hc._db()) as c:
-        team = gen_teams.team(c, teamid, tournament_card_sources(entry, teamid), national=True,
-                              by_nation=True,
+        team = gen_teams.team(c, teamid, tournament_card_sources(entry, teamid),
+                              national=True if not club else False,
+                              by_nation=not club,
                               min_players=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
                               min_lines=(entry or {}).get("squad_lines"),
                               squad_size=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE))
@@ -641,12 +709,41 @@ def tournament_strength(entry, teamid):
     return sum(ratings[:11]) / 11 if len(ratings) >= 11 else 60
 
 
+def tournament_pots(entry, rng):
+    """The pots of one cup with their `random` places filled in, as [[(teamid, name), ...], ...].
+
+    A pot is either a written list of teams (one per group) or carries `random` (see
+    tournament_random_pool) for the places it leaves open -- the last pot of a Champions League is
+    eight clubs drawn fresh every time the cup is created, so the field is never the same twice.
+    `used` is threaded through the pots so a club listed in pot 2 is never drawn again in pot 4, and
+    the same goes for the reserves below."""
+    names = len(tournament_group_names(entry))
+    used, pots = set(), []
+    for pot in entry.get("pots") or ():
+        teams = [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in pot.get("teams") or ()]
+        rnd = pot.get("random")
+        if rnd:
+            missing = int(rnd.get("count") or 0) or names - len(teams)
+            mine = {t[0] for t in teams}
+            pool = [t for t in tournament_random_pool(entry, rnd)
+                    if t[0] not in used and t[0] not in mine]
+            rng.shuffle(pool)
+            teams += pool[:max(0, missing)]
+        used |= {t[0] for t in teams}
+        pots.append(teams)
+    if len(pots) < 2 or any(len(p) != names for p in pots):
+        raise ValueError("tournaments.json: every pot needs exactly %d teams "
+                         "(written out, or filled by `random`)" % names)
+    return pots
+
+
 def tournament_draw(entry, mine_teamid, seed=None):
     """The teams of one tournament, group by group: every group gets exactly one team per pot.
 
-    The player's nation keeps its pot when the cup knows it (Brazil stays a seed, and its group
-    still gets a pot-2, a pot-3 and a pot-4 side). A nation the cup does not know did not qualify,
-    so it is a pot-4 team: it takes the place of a random pot-4 side.
+    The player's side keeps its pot when the cup knows it (a seed stays a seed, and its group still
+    gets a pot-2, a pot-3 and a pot-4 side). A team the cup does not know did not qualify, so it is
+    a last-pot team: it takes the place of a random last-pot side. That is how a scope-"club" cup
+    seats the player's own club -- the seeded pots are clubs, the last one is drawn at random.
 
     A team whose cards cannot make `min_players` players is replaced by one of `reserves` inside
     its own pot -- a fifadb without that nation would otherwise fold an empty squad into the cup.
@@ -654,12 +751,9 @@ def tournament_draw(entry, mine_teamid, seed=None):
     TEAMNAMES_CHI only has 47 national teams), so this is the second line of defence."""
     fmt = entry.get("format") or {}
     names = fmt.get("group_names") or "ABCDEFGH"
-    pots = [[(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in (p.get("teams") or ())]
-            for p in entry.get("pots") or ()]
-    if len(pots) < 2 or any(len(p) != len(names) for p in pots):
-        raise ValueError("tournaments.json: every pot needs exactly len(group_names) teams")
-    floor = int(entry.get("min_players") or 11)
     rng = random.Random(seed)
+    pots = tournament_pots(entry, rng)
+    floor = int(entry.get("min_players") or 11)
     reserves = [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in entry.get("reserves") or ()]
     used = {t[0] for pot in pots for t in pot}
     dealt = []
@@ -678,7 +772,7 @@ def tournament_draw(entry, mine_teamid, seed=None):
         dealt.append(row)
     mine = int(mine_teamid or 0)
     my_pot = next((i for i, pot in enumerate(dealt) if any(t[0] == mine for t in pot)), None)
-    if my_pot is None:  # an outsider: pot 4, replacing a random pot-4 team
+    if my_pot is None:  # an outsider: the last pot, replacing a random team from it
         my_pot = len(dealt) - 1
         dealt[my_pot][rng.randrange(len(dealt[my_pot]))] = (mine, "")
     my_group = rng.randrange(len(names))
@@ -711,7 +805,7 @@ def new_tournament_cup(st, entry, difficulty, mine_teamid, seed=None):
                           for r in range(rounds)]} for g in range(len(teams))]
     cupid = f"{int(time.time()):08x}{os.urandom(8).hex()}"
     cup = {"_id": cupid, "metaid": entry["metaid"], "name": entry["name"], "type": "wcpve",
-           "nation": mine_teamid, "difficulty": difficulty,
+           "nation": mine_teamid, "difficulty": difficulty, "scope": entry.get("scope") or "nation",
            "format": fmt, "current": {"phase": 0, "round": 0, "leg": 0},
            "phases": [{"system": "round-robin", "name": "PVECUP_PROG_LEAGUE", "maxrounds": rounds, "groups": groups}],
            "coaches": [{"_id": hc.coach_id(hc._default_slot(st)), "state": "playing"}],
@@ -758,10 +852,24 @@ def tournament_qualifiers(cup, fmt):
     return qual, [list(p) for p in pairs]
 
 
-def tournament_knockout(qual, pairs):
+def tie_legs(pair, home, away):
+    """Seat two teams into a tie: leg 0 has `home` at home, every other leg is the return with the
+    sides swapped. The leg count is whatever the pair was built with (tournament_knockout), so a
+    single-leg round and a two-legged one come through the same call."""
+    legs = pair.get("legs") or [{}]
+    for i, leg in enumerate(legs):
+        h, a = (home, away) if i % 2 == 0 else (away, home)
+        leg.update(homeidx=h, awayidx=a)
+
+
+def tournament_knockout(qual, pairs, knockout_legs=1, final_legs=None):
     """Single-elimination bracket laid out from the pairs: len(pairs) -> /2 -> ... -> 1 rounds
     (8/4/2/1 for a 16-team bracket). Legs are left empty; tournament_play_round fills each round
     from the previous winners.
+
+    `knockout_legs` 2 makes every round a two-legged tie (leg 1 the return, home swapped) and
+    `final_legs` 1 keeps the final single -- the Champions League shape. Both default to a
+    single-leg round, which is what a World Cup is.
 
     The last round holds exactly ONE pair. CupMainStandingTournamentTabPage.shuffleNodes() walks
     the rounds from the last one backwards and, for every pair j of round k, reads
@@ -774,26 +882,71 @@ def tournament_knockout(qual, pairs):
     while n >= 1:
         sizes.append(n)
         n //= 2
-    rounds = [{"shuffle": i == 0, "pairs": [{"legs": [{}]} for _ in range(k)]}
-              for i, k in enumerate(sizes)]
+    last = len(sizes) - 1
+    rounds = []
+    for i, k in enumerate(sizes):
+        legs = int(final_legs or 0) if i == last else int(knockout_legs or 1)
+        rounds.append({"shuffle": i == 0, "pairs": [{"legs": [{} for _ in range(max(1, legs))]}
+                                                    for _ in range(k)]})
     for k, (i, j) in enumerate(pairs):
-        rounds[0]["pairs"][k]["legs"][0] = {"homeidx": i, "awayidx": j}
+        tie_legs(rounds[0]["pairs"][k], i, j)
     return {"system": "knock-out", "name": "MODENAME_MULTI_TOUNAMENT", "maxrounds": len(rounds),
             "groups": [{"teams": qual, "rounds": rounds}]}
 
 
+def tie_result(pair, away_goals=False):
+    """(winner, loser) of a knock-out tie over ALL of its legs, or None while a leg is unplayed.
+
+    The aggregate settles it. Level on aggregate, the tie goes to `format.away_goals` when the card
+    asks for the old rule, and to the shootout of the LAST leg otherwise (the client plays extra
+    time in a cup match, so a level single leg has one; a level aggregate takes the return leg's
+    penalties)."""
+    legs = pair.get("legs") or ()
+    if not legs or any("score" not in l or l.get("homeidx") is None for l in legs):
+        return None
+    home, away = legs[0]["homeidx"], legs[0]["awayidx"]
+    agg, away_goals_for = {home: 0, away: 0}, {home: 0, away: 0}
+    for leg in legs:
+        agg[leg["homeidx"]] += leg["score"]["home"]
+        agg[leg["awayidx"]] += leg["score"]["away"]
+        away_goals_for[leg["awayidx"]] += leg["score"]["away"]  # X's goals scored away
+    if agg[home] != agg[away]:
+        return (home, away) if agg[home] > agg[away] else (away, home)
+    if away_goals and away_goals_for[home] != away_goals_for[away]:
+        return (home, away) if away_goals_for[home] > away_goals_for[away] else (away, home)
+    s, last = legs[-1].get("shootout"), legs[-1]
+    if not s or s["home"] == s["away"]:
+        return None
+    win = last["homeidx"] if s["home"] > s["away"] else last["awayidx"]
+    lose = last["awayidx"] if s["home"] > s["away"] else last["homeidx"]
+    return win, lose
+
+
+def _sim_shootout(rng):
+    """A simulated penalty shootout: someone always wins it (5-4 at worst, 3-2 at best)."""
+    ph = rng.randint(3, 5)
+    return {"home": ph, "away": ph + rng.choice((-1, 1)) if ph < 5 else ph - 1}
+
+
 def tournament_play_round(st, cup, mine=None):
     """Same contract as cup_play_round but generic in the format: the group stage advances through
-    its rounds then builds the bracket from tournament_qualifiers(); knock-out draws are settled by
-    penalties, and the two semi-final losers go into the third-place pair."""
+    its rounds then builds the bracket from tournament_qualifiers(); a knock-out tie is settled on
+    the aggregate of its legs (penalties when level), and the two semi-final losers go into the
+    third-place pair.
+
+    One call plays ONE leg of the round: a two-legged round (format.knockout_legs 2) is played in
+    two calls, which is what the client asks for -- play the match, PUT /cup/<id>/next, play the
+    return, PUT again. The group stage is one leg per round and gets its home/away return as
+    separate rounds (format.group_rounds 6 with 4-team groups: hc.league_round swaps home/away for
+    rounds 3..5), so nothing there needs a second leg."""
     entry = tournament_entry(cup.get("metaid")) or {}
     fmt = cup.get("format") or entry.get("format") or {}
     cur = cup["current"]; phase = cup["phases"][cur["phase"]]; ko = phase["system"] == "knock-out"
     rng = random.Random()
     for g in phase["groups"]:
         for pair in g["rounds"][cur["round"]]["pairs"]:
-            leg = pair["legs"][cur["leg"]]
-            if "score" in leg or leg.get("homeidx") is None:
+            leg = pair["legs"][cur["leg"]] if cur["leg"] < len(pair["legs"]) else None
+            if leg is None or "score" in leg or leg.get("homeidx") is None:
                 continue
             h, a = g["teams"][leg["homeidx"]], g["teams"][leg["awayidx"]]
             played = mine is not None and (h["coach"] or a["coach"])
@@ -804,54 +957,67 @@ def tournament_play_round(st, cup, mine=None):
             leg["score"] = {"home": gh, "away": ga}
             if h["coach"] or a["coach"]:
                 hc.record_match(st, "cup", *((gh, ga) if h["coach"] else (ga, gh)))
-            if ko and gh == ga and played and len(mine) > 3 and mine[2] != mine[3]:
-                leg["shootout"] = {"home": mine[2], "away": mine[3]}
-            elif ko and gh == ga:
-                ph = rng.randint(3, 5); pa = ph + rng.choice((-1, 1)) if ph < 5 else ph - 1
-                leg["shootout"] = {"home": ph, "away": pa}
+            # A single-leg tie is settled on the night, so the shootout belongs to its one leg.
+            # A two-legged one is settled on the aggregate instead (tie_result), and the return
+            # leg is where its penalties go -- see the settlement below.
+            if ko and len(pair["legs"]) == 1 and gh == ga:
+                if played and len(mine) > 3 and mine[2] != mine[3]:
+                    leg["shootout"] = {"home": mine[2], "away": mine[3]}
+                else:
+                    leg["shootout"] = _sim_shootout(rng)
     me_state = cup["coaches"][0]
     if not ko:
         if cur["round"] + 1 < len(phase["groups"][0]["rounds"]):
             cur["round"] += 1
             return
         qual, pairs = tournament_qualifiers(cup, fmt)
-        cup["phases"].append(tournament_knockout(qual, pairs))
+        cup["phases"].append(tournament_knockout(qual, pairs, int(fmt.get("knockout_legs") or 1),
+                                                 fmt.get("final_legs")))
         cup.update(current={"phase": cur["phase"] + 1, "round": 0, "leg": 0})
         if not any(t["coach"] for t in qual):
             me_state["state"] = "eliminated"
         return
     g = phase["groups"][0]; rounds = g["rounds"]
+    ties = rounds[cur["round"]]["pairs"]
+    legs_now = max(len(p["legs"]) for p in ties)
+    if cur["leg"] + 1 < legs_now:  # the return legs of this round come next
+        cur["leg"] += 1
+        return
+    away_goals = bool(fmt.get("away_goals"))
+    my_idx = next((i for i, t in enumerate(g["teams"]) if t["coach"]), None)
     results = []
-    for pair in rounds[cur["round"]]["pairs"]:
-        leg = pair["legs"][0]; s = leg.get("shootout") or leg.get("score")
-        if s is None or leg.get("homeidx") is None:
-            results.append(None)
-            continue
-        win = leg["homeidx"] if s["home"] > s["away"] else leg["awayidx"]
-        lose = leg["awayidx"] if s["home"] > s["away"] else leg["homeidx"]
-        results.append((win, lose))
+    for pair in ties:
+        res = tie_result(pair, away_goals)
+        if res is None:
+            # all legs played and the aggregate is level: the return leg takes the penalties
+            last = pair["legs"][-1]
+            if mine is not None and len(mine) > 3 and mine[2] != mine[3] and \
+                    my_idx in (last.get("homeidx"), last.get("awayidx")):
+                last["shootout"] = {"home": mine[2], "away": mine[3]}
+            elif not last.get("shootout"):
+                last["shootout"] = _sim_shootout(rng)
+            res = tie_result(pair, away_goals)
+        results.append(res)
     played = [r for r in results if r]
     winners = [w for w, _ in played]
-    my_idx = next((i for i, t in enumerate(g["teams"]) if t["coach"]), None)
     if my_idx is not None and me_state["state"] == "playing" and my_idx not in winners and \
-            any(my_idx in (p["legs"][0].get("homeidx"), p["legs"][0].get("awayidx"))
-                for p in rounds[cur["round"]]["pairs"]):
+            any(my_idx in (p["legs"][0].get("homeidx"), p["legs"][0].get("awayidx")) for p in ties):
         me_state["state"] = "eliminated"
     if cur["round"] < len(rounds) - 2:  # before the semis: fill the next round from the winners
         for k, pair in enumerate(rounds[cur["round"] + 1]["pairs"]):
-            pair["legs"][0] = {"homeidx": winners[2 * k], "awayidx": winners[2 * k + 1]}
+            tie_legs(pair, winners[2 * k], winners[2 * k + 1])
         cur["round"] += 1
+        cur["leg"] = 0
     elif cur["round"] == len(rounds) - 2:  # semis done: the final (no third-place match, see
-        fin = rounds[-1]["pairs"][0]["legs"][0]  # tournament_knockout: the client cannot draw it)
-        fin.update(homeidx=played[0][0], awayidx=played[1][0])
-        cur["round"] = len(rounds) - 1
+        tie_legs(rounds[-1]["pairs"][0], played[0][0], played[1][0])  # tournament_knockout: the
+        cur["round"] = len(rounds) - 1  # client cannot draw it)
+        cur["leg"] = 0
     else:  # final (and third place) played
         cup["finished"] = True
         if me_state["state"] == "playing":
-            fin = rounds[-1]["pairs"][0]["legs"][0]
-            s = fin.get("shootout") or fin["score"]
-            winner = fin["homeidx"] if s["home"] > s["away"] else fin["awayidx"]
-            me_state["state"] = "won" if my_idx == winner else "eliminated"
+            res = tie_result(rounds[-1]["pairs"][0], away_goals)
+            if res:
+                me_state["state"] = "won" if my_idx == res[0] else "eliminated"
 
 
 def stored_lineup(squad):

@@ -137,15 +137,30 @@ def check_shipped_config():
         assert int(e["metaid"]) not in club_ids, e["metaid"]  # would shadow a club cup's meta
         fmt = e["format"]
         names = fmt.get("group_names") or "ABCDEFGH"
-        pots = [[(int(t[0]), t[1] if len(t) > 1 else "") for t in p.get("teams") or ()]
-                for p in e.get("pots") or ()]
+        pots, random_pots = [], []
+        for i, pot in enumerate(e.get("pots") or ()):
+            teams = [(int(t[0]), t[1] if len(t) > 1 else "") for t in pot.get("teams") or ()]
+            rnd = pot.get("random")
+            if rnd:  # a `random` pot fills exactly the places it leaves open, never more
+                missing = len(names) - len(teams)
+                count = int(rnd.get("count") or 0) or missing
+                assert missing > 0 and count == missing, \
+                    "%s: pot %d random count %d for %d open place(s)" % (e["name"], i + 1, count, missing)
+                random_pots.append(rnd)
+            else:
+                assert len(teams) == len(names), \
+                    "%s: pot %d needs exactly %d teams" % (e["name"], i + 1, len(names))
+            pots.append(teams)
         assert len(pots) >= 2, e["name"]
-        assert all(len(pot) == len(names) for pot in pots), \
-            "%s: every pot needs exactly %d teams" % (e["name"], len(names))
         ids = [t[0] for pot in pots for t in pot]
         assert len(ids) == len(set(ids)), "%s: a team appears in two pots" % e["name"]
         assert not (set(ids) & {t[0] for t in e.get("reserves") or ()}), \
             "%s: a reserve is already in a pot" % e["name"]
+        if random_pots:  # the pool must be able to fill the pots it was asked for
+            for rnd in random_pots:
+                pool = tournaments.tournament_random_pool(e, rnd)
+                assert len(pool) >= int(rnd.get("count") or len(names)), \
+                    "%s: the random pool is too small (%d)" % (e["name"], len(pool))
         per = int(fmt.get("qualify_per_group") or 2)
         best = int(fmt.get("best_thirds") or 0)
         qual = len(names) * per + best
@@ -164,6 +179,14 @@ def check_shipped_config():
         assert tournaments.tournament_teamids(e), e["name"]
         # +N must be a real grade: set_card_grade ignores 0, the client shows 0 as unenhanced
         assert 0 <= int(e.get("card_grade") or 0) <= 10, e["name"]
+        # legs: 1 or 2 per round, and `scope` is the only thing that says clubs or nations
+        assert e.get("scope", "nation") in ("nation", "club"), e["name"]
+        assert int(fmt.get("knockout_legs") or 1) in (1, 2), e["name"]
+        assert int(fmt.get("final_legs") or 0) in (0, 1, 2), e["name"]
+        if e.get("scope") == "club":
+            # my own club is seated by the draw, so no picker: "user" is what makes the client
+            # skip it (a club picker would ask for a licensed national team)
+            assert e.get("teamselect") == "user", e["name"]
 
 
 # --------------------------------------------------------------------------- #
@@ -331,6 +354,170 @@ def check_lineup():
     assert side["squad"]["formation"] == 63
     assert (cup["lineup"] or {}).get("formation") == 63, "the cup did not keep the XI"
     assert tournaments.cup_lineup_side(cup, {"squad": {"positions": []}}) is None
+
+
+# --------------------------------------------------------------------------- #
+# 4b. club cups: a Champions League is the same engine with scope "club"
+# --------------------------------------------------------------------------- #
+
+def club_cup_entry():
+    """The shipped scope-"club" cup, or None when the config does not have one."""
+    return next((e for e in tournaments.tournament_config() if e.get("scope") == "club"), None)
+
+
+def my_score(cup, goals=5):
+    """A score line oriented the way the engine and ep_match_end write it: (home, away) of the
+    fixture, not (mine, theirs)."""
+    g, leg = hc.cup_my_pair(cup)
+    if leg is None:
+        return (0, 0)
+    return (goals, 0) if g["teams"][leg["homeidx"]]["teamid"] == cup["nation"] else (0, goals)
+
+
+def check_club_cup():
+    entry = club_cup_entry()
+    if entry is None:
+        return
+    fmt = entry["format"]
+    names = fmt["group_names"]
+    assert tournaments.tournament_size(entry) == len(names) * len(entry["pots"]), \
+        "a `random` pot is a full pot on the tile"
+    assert tournaments.tournament_meta(entry, "pve")["teamcount_desc"] == \
+        len(names) * len(entry["pots"])
+
+    # a club squad is its teamid's cards, filed under its REAL league: gen_teams.team flags a
+    # national side (league 78) when it is asked to, which is what scope "nation" does
+    club = tournaments.tournament_roster(241, entry)
+    assert club["summary"]["league"]["id"] != gen_teams.NATIONAL_LEAGUE, club["summary"]["league"]
+    assert len(club["team"]["players"]) >= 11
+
+    seeds = [int(t[0]) for p in entry["pots"][:-1] for t in p["teams"]]
+    mine = 241
+    assert mine in seeds, "the check expects a seeded club for 'my' side"
+    st = {"coaches": [{"slot": 0, "_id": hc.coach_id(0), "teamid": mine, "record": {}}],
+          "defaultcoachid": hc.coach_id(0), "teams": {}}
+    cup = tournaments.new_tournament_cup(st, entry, 2, mine, seed=3)
+    assert cup["scope"] == "club" and tournaments.is_club_cup(cup)
+    groups = cup["phases"][0]["groups"]
+    assert len(groups) == len(names) and all(len(g["teams"]) == 4 for g in groups)
+    my_group = next(g for g in groups if any(t["teamid"] == mine for t in g["teams"]))
+    assert my_group["teams"][0]["teamid"] == mine, "a seeded club keeps pot 1"
+    # double round-robin: 4 teams -> 6 matchdays, every pair twice with the sides swapped
+    assert len(my_group["rounds"]) == int(fmt["group_rounds"]) == 6
+    met = {}
+    for rnd in my_group["rounds"]:
+        for pair in rnd["pairs"]:
+            leg = pair["legs"][0]
+            met.setdefault(frozenset((leg["homeidx"], leg["awayidx"])), []).append(
+                (leg["homeidx"], leg["awayidx"]))
+    assert len(met) == 6, met  # 4 teams: 6 different pairings
+    assert all(len(v) == 2 and v[0] == v[1][::-1] for v in met.values()), met
+
+    # a club outside the seeds (did not qualify) takes a last-pot place
+    outsider = next(t for t in (69, 1824, 325) if t not in seeds)
+    drawn = tournaments.tournament_draw(entry, outsider, seed=5)
+    last = len(entry["pots"]) - 1
+    assert next(g for g in drawn if any(t[0] == outsider for t in g))[last][0] == outsider
+    # ...and the random pot is drawn fresh every time: two cups never field the same 32
+    a = {t[0] for g in tournaments.tournament_draw(entry, mine, seed=1) for t in g}
+    b = {t[0] for g in tournaments.tournament_draw(entry, mine, seed=2) for t in g}
+    assert len(a) == len(b) == len(names) * len(entry["pots"]) == 32
+    assert a != b, "the last pot is picked at random, not fixed"
+
+    # the bracket: two legs a round, the final one leg
+    n = 0
+    while not cup.get("finished") and n < 60:
+        tournaments.tournament_play_round(st, cup, my_score(cup))
+        n += 1
+    assert cup["finished"] and n == 13, n  # 6 group + R16/QF/SF 2 legs each + 1 final
+    assert cup["coaches"][0]["state"] in ("won", "eliminated"), cup["coaches"]
+    ko = cup["phases"][1]["groups"][0]
+    shape = [(len(r["pairs"]), len(r["pairs"][0]["legs"])) for r in ko["rounds"]]
+    assert shape == [(8, 2), (4, 2), (2, 2), (1, 1)], shape
+    # every pair of a two-legged round has its return with home and away swapped
+    for rnd in ko["rounds"][:-1]:
+        for pair in rnd["pairs"]:
+            assert pair["legs"][0]["homeidx"] == pair["legs"][1]["awayidx"]
+            assert pair["legs"][0]["awayidx"] == pair["legs"][1]["homeidx"]
+    # the aggregate decides: same score both legs is a win, not a coin toss
+    assert tournaments.tie_result({"legs": [{"homeidx": 1, "awayidx": 2, "score": {"home": 2, "away": 0}},
+                                            {"homeidx": 2, "awayidx": 1, "score": {"home": 1, "away": 0}}]}) \
+        == (1, 2)
+    # level on aggregate: the return leg's shootout (the player's own, when he played it)
+    level = {"legs": [{"homeidx": 1, "awayidx": 2, "score": {"home": 1, "away": 0}},
+                      {"homeidx": 2, "awayidx": 1, "score": {"home": 2, "away": 1}}]}
+    assert tournaments.tie_result(level) is None  # nobody won it yet: penalties are owed
+    level["legs"][1]["shootout"] = {"home": 4, "away": 5}  # away side of leg 1 = team 1
+    assert tournaments.tie_result(level) == (1, 2)
+    # away goals, when the card asks for the old rule
+    away = {"legs": [{"homeidx": 1, "awayidx": 2, "score": {"home": 1, "away": 1}},
+                     {"homeidx": 2, "awayidx": 1, "score": {"home": 0, "away": 0}}]}
+    assert tournaments.tie_result(away) is None  # 1-1 / 0-0: to penalties without the rule
+    assert tournaments.tie_result(away, away_goals=True) == (2, 1)  # team 2 scored away
+
+
+def check_club_endpoints(tmp):
+    """My side of a club cup is MY club (my cards, my grades), only the opponent is generated."""
+    entry = club_cup_entry()
+    if entry is None:
+        return
+    new_state_with_coach(tmp)
+    st = hc._state()
+    mine = hc.my_teamid(st)
+    assert mine in [int(t[0]) for p in entry["pots"][:-1] for t in p["teams"]]
+    listed = [m["metaid"] for m in call("/cup/list")]
+    assert entry["metaid"] in listed
+    tile = next(m for m in call("/cup/list") if m["metaid"] == entry["metaid"])
+    assert tile["teamselect"] == "user", "no picker: I coach my own club"
+    assert tile["teamcount_desc"] == 32
+
+    reply = call("/cup/new", payload={"metaid": entry["metaid"], "difficulty": 2, "teamid": mine})
+    assert reply["result"], reply
+    cupid = next(iter(hc._state()["cups"]))
+    cup = hc._state()["cups"][cupid]
+    assert cup["scope"] == "club" and cup["nation"] == mine
+
+    match = call("/cup/%s/match" % cupid)["resources"][0]["body"]
+    sides = {t["teamid"]: t for t in (v["team"] for v in match["side"].values())}
+    own = hc._state()["teams"]["0"]
+    assert {str(p["spid"]) for p in sides[mine]["players"]} == \
+        {str(p["spid"]) for p in own["players"]}, "my side must be my own club, not a generated one"
+    opp = next(t for tid, t in sides.items() if tid != mine)
+    assert {p["grade"] for p in opp["players"]} == {int(entry["card_grade"])}
+    assert sum(1 for p in opp["squad"]["positions"] if p["pos"] < hc.POS_SUB) == 11
+
+    # the pre-match XI of a club cup lands on my club (like any other match), not on the cup
+    side_key = next(k for k, v in match["side"].items() if v["team"]["teamid"] == mine)
+    squad = copy.deepcopy(match["side"][side_key]["team"]["squad"])
+    squad["formation"] = 63
+    saved = call("/match/%s/side/%s/squad" % (match["id"], side_key),
+                 payload={"squad": squad, "captain": squad.get("captain"),
+                          "kickers": squad.get("kickers")})
+    assert saved["result"], saved
+    assert hc._state()["teams"]["0"]["squad"]["formation"] == 63
+    assert not (cup.get("lineup") or {}), "a club cup must not keep a cup-side lineup"
+
+    # group stage down, then the knock-out tie is served leg by leg. One state object, one save:
+    # tournament_play_round mutates the cup it is handed, and hc._state() hands out a fresh copy.
+    st = hc._state(); cup = st["cups"][cupid]
+    while len(cup["phases"]) == 1:
+        tournaments.tournament_play_round(st, cup, my_score(cup))
+    hc._save(st)
+    assert cup["current"] == {"phase": 1, "round": 0, "leg": 0}, cup["current"]
+    leg0 = call("/cup/%s/match" % cupid)["resources"][0]["body"]
+    assert leg0["gamesettings"].get("drawMode") == 2
+    home0 = leg0["gamesettings"]["home"]
+    st = hc._state(); st["cups"][cupid]["_mine"] = [5, 0] if home0 else [0, 5]; hc._save(st)
+    assert call("/cup/%s/next" % cupid)["result"]
+    cup = hc._state()["cups"][cupid]
+    assert cup["current"]["leg"] == 1, "the return leg is next, not the next round"
+    leg1 = call("/cup/%s/match" % cupid)["resources"][0]["body"]
+    assert leg1["gamesettings"]["home"] != home0, "the return leg swaps home and away"
+    home1 = leg1["gamesettings"]["home"]
+    st = hc._state(); st["cups"][cupid]["_mine"] = [5, 0] if home1 else [0, 5]; hc._save(st)
+    assert call("/cup/%s/next" % cupid)["result"]
+    cur = hc._state()["cups"][cupid]["current"]
+    assert (cur["round"], cur["leg"]) == (1, 0), cur
 
 
 # --------------------------------------------------------------------------- #
@@ -552,9 +739,10 @@ def check_endpoints(tmp):
     mine = tournaments.tournament_teamids(entry)[0]
     grade = int(entry["card_grade"])
 
-    # /cup/list: the native WC list holds only the tournaments; the front screen also gets CUPS
-    assert [m["metaid"] for m in call("/cup/list", "type=wcpve")] == [e["metaid"] for e in
-                                                                    tournaments.tournament_config()]
+    # /cup/list: the native WC list holds only the national-team tournaments (a scope-"club" cup
+    # is reached through the ordinary cup flow); the front screen also gets CUPS
+    assert [m["metaid"] for m in call("/cup/list", "type=wcpve")] == \
+        [e["metaid"] for e in tournaments.tournament_config() if not tournaments.is_club_cup(e)]
     listed = call("/cup/list")
     assert [m["metaid"] for m in listed][:len(hc.CUPS)] == [m["metaid"] for m in hc.CUPS]
     assert entry["metaid"] in [m["metaid"] for m in listed]
@@ -690,10 +878,12 @@ def main():
     run("draw", check_draw)
     run("qualifiers", check_qualifiers)
     run("engine", check_engine)
+    run("club cup", check_club_cup)
     run("lineup", check_lineup)
     run("squads", check_squads)
     tmp = tempfile.mkdtemp()
     run("endpoints", check_endpoints, tmp)
+    run("club endpoints", check_club_endpoints, tempfile.mkdtemp())
     print("ALL PASS")
 
 
