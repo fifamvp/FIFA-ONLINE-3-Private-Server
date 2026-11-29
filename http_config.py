@@ -1036,10 +1036,19 @@ def price_formula(ovr):
     return sig3(max(1000, math.exp(2.53 + 0.1113 * ovr)))
 
 
+def name_table():
+    """Player-name table for the server language (FO3_LANGUAGE): nameschi for Chinese,
+    namesind for the original Indonesian server.  The Chinese table is maintained by `merge`,
+    so new cards enter the Market automatically -- no need to hand-edit namesind."""
+    lang = str(LANGUAGE).lower().replace("-", "_")
+    return "nameschi" if lang.startswith(("zh", "chi")) else "namesind"
+
+
 @functools.lru_cache(maxsize=None)
 def market_spids():
-    """Every tradeable card (Market, packs, trades): every card with a name (namesind; season 0 =
-    engine cards) of any season, plus each one fifaaddict lists. fifaaddict alone left out 6,599
+    """Every tradeable card (Market, packs, trades): every card with a name in the server
+    language's table (name_table(): nameschi in Chinese, namesind otherwise; season 0 = engine
+    cards) of any season, plus each one fifaaddict lists. fifaaddict alone left out 6,599
     cards, 4,313 of them '17 (user: "jangan sampai ada pemain yang tidak ada di pack, trade, dan
     market"); FO3's untradeable event cards (permid.transferable = 0: Cafu's legends, season 26)
     came in later (user: "session special tidak ada dimarket pack dan trading sepeti cafu"):
@@ -1049,7 +1058,7 @@ def market_spids():
     pack market trading"): only the admin page gives them."""
     with closing(_db()) as c:
         own = {s for (s,) in c.execute("""SELECT spid FROM players
-            WHERE spid >= 1000000 AND playerid IN (SELECT playerid FROM namesind)""")}
+            WHERE spid >= 1000000 AND playerid IN (SELECT playerid FROM %s)""" % name_table())}
     added = ADDED_SEASONS if gen_teams.WORLD == "classic" else ()
     return frozenset(s for s in own | set(fa_prices()) if s // 1000000 not in added)
 
@@ -3718,9 +3727,10 @@ def settle_offers(st, now=None):
 
 @functools.lru_cache(maxsize=4096)
 def card_name(spid):
-    """The card's short name (namesind), as the client shows it."""
+    """The card's short name in the server language (name_table()), as the client shows it."""
+    table = name_table()
     with closing(_db()) as c:
-        r = c.execute("SELECT n.short FROM players p JOIN namesind n ON n.playerid = p.playerid WHERE p.spid = ?",
+        r = c.execute(f"SELECT n.short FROM players p JOIN {table} n ON n.playerid = p.playerid WHERE p.spid = ?",
                       (int(spid),)).fetchone()
     return r[0] if r else str(spid)
 

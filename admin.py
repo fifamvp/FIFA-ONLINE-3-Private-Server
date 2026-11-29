@@ -37,6 +37,24 @@ from contextlib import closing
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "admin", "index.html")
 POS_NAMES = "GK SW RWB RB RCB CB LCB LB LWB RDM CDM LDM RM RCM CM LCM LM RAM CAM LAM RF CF LF RW RS ST LS LW".split()
+# The admin page has a language switch (X-FO3-Lang, LANG in index.html), but player names used to
+# come from nameseng no matter what was selected.  Chinese cards (Zidane, Cruyff, Garrincha, ...)
+# only exist in nameschi, so searching their Chinese names found nothing.  Keep the request
+# language per thread (the page's API handler runs in a server thread) and pick the name table.
+_req_lang = threading.local()
+
+
+def name_table(lang=None):
+    """nameschi for the Chinese UI (zh / zh-CN / chi), nameseng for everything else."""
+    lang = str(lang or getattr(_req_lang, "lang", "") or "").lower().replace("-", "_")
+    return "nameschi" if lang.startswith(("zh", "chi")) else "nameseng"
+
+
+def name_col(table):
+    """Chinese names live in full/short; nameseng's English names live in full_eng/short_eng."""
+    return "COALESCE(full, short, full_eng)" if table == "nameschi" else "COALESCE(full_eng, full, short)"
+
+
 API = {}
 READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop",
              "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
@@ -74,20 +92,33 @@ def team(st):
 
 
 def names(spids):
-    """{spid: player name} from fifadb."""
+    """{spid: player name} from fifadb, in the page's language (with an English fallback)."""
     spids = sorted({int(s) for s in spids})
     if not spids:
         return {}
+    table = name_table()
     with closing(hc._db()) as c:
-        return {s: n for s, n in c.execute(
-            f"""SELECT p.spid, COALESCE(n.full_eng, n.full, n.short) FROM players p JOIN nameseng n ON n.playerid = p.playerid
+        out = {s: n for s, n in c.execute(
+            f"""SELECT p.spid, {name_col(table)} FROM players p JOIN {table} n ON n.playerid = p.playerid
                 WHERE p.spid IN ({','.join('?' * len(spids))})""", spids)}
+        if table == "nameschi":
+            missing = [s for s in spids if s not in out]
+            if missing:
+                out.update({s: n for s, n in c.execute(
+                    f"""SELECT p.spid, COALESCE(n.full_eng, n.full, n.short) FROM players p
+                        JOIN nameseng n ON n.playerid = p.playerid
+                        WHERE p.spid IN ({','.join('?' * len(missing))})""", missing)})
+    return out
 
 
 def row_name(row):
     """The player name of an engine row (a player id or a spid), or the row as text."""
+    pid = row % 1000000
+    table = name_table()
     with closing(hc._db()) as c:
-        r = c.execute("SELECT COALESCE(full_eng, full, short) FROM nameseng WHERE playerid = ?", (row % 1000000,)).fetchone()
+        r = c.execute(f"SELECT {name_col(table)} FROM {table} WHERE playerid = ?", (pid,)).fetchone()
+        if not r and table == "nameschi":
+            r = c.execute("SELECT COALESCE(full_eng, full, short) FROM nameseng WHERE playerid = ?", (pid,)).fetchone()
     return r[0] if r else str(row)
 
 
@@ -148,12 +179,19 @@ def search(p):
     q = str(p.get("q") or "").strip()
     if len(q) < 2:
         return {"rows": []}
+    needle, sid = f"%{q}%", int(q) if q.isdigit() else -1
+    table = name_table(p.get("_lang"))
     with closing(hc._db()) as c:
-        rows = c.execute(f"""SELECT p.spid, COALESCE(n.full_eng, n.full, n.short), {hc.POSOVR}, p.preferredposition1
-                             FROM players p JOIN nameseng n ON n.playerid = p.playerid
-                             WHERE n.full LIKE ?1 OR n.short LIKE ?1 OR n.full_eng LIKE ?1 OR n.short_eng LIKE ?1
-                                   OR p.spid = ?2 OR p.playerid = ?2
-                             ORDER BY 3 DESC LIMIT 60""", (f"%{q}%", int(q) if q.isdigit() else -1)).fetchall()
+        def query(t):
+            return c.execute(f"""SELECT p.spid, {name_col(t)}, {hc.POSOVR}, p.preferredposition1
+                                 FROM players p JOIN {t} n ON n.playerid = p.playerid
+                                 WHERE n.full LIKE ?1 OR n.short LIKE ?1 OR n.full_eng LIKE ?1 OR n.short_eng LIKE ?1
+                                       OR p.spid = ?2 OR p.playerid = ?2
+                                 ORDER BY 3 DESC LIMIT 60""", (needle, sid)).fetchall()
+        rows = query(table)
+        # A Chinese card may be indexed only under its English name: still let an English query find it.
+        if not rows and table == "nameschi":
+            rows = query("nameseng")
     return {"rows": [{"spid": s, "name": n, "season": s // 1000000, "ovr": o, "pos": POS_NAMES[pp] if 0 <= pp < 28 else "?",
                       "market": hc.on_market(s), "price": hc.card_price(s)} for s, n, o, pp in rows]}
 
@@ -1286,8 +1324,9 @@ def teamcolors(p):
     seasons = {codes[0]: label for label, codes in hc.tc_seasons()}
     seasons.update({int(k): v["name"] for k, v in load_seasons().items()})
     pids = sorted({x for c in load_colors() for x in c.get("players") or ()})
+    table = name_table(p.get("_lang"))
     with closing(hc._db()) as db:
-        who = dict(db.execute(f"SELECT playerid, COALESCE(full_eng, full, short) FROM nameseng WHERE playerid IN ({','.join('?' * len(pids))})", pids))
+        who = dict(db.execute(f"SELECT playerid, {name_col(table)} FROM {table} WHERE playerid IN ({','.join('?' * len(pids))})", pids))
     return {"player_names": who, "colors": [{**c, "cards": len(sets.get(c["id"], ((), 0))[0]), "nplayers": sets.get(c["id"], ((), 0))[1]}
                        for c in load_colors()],
             "seasons": sorted([k, v] for k, v in seasons.items()),
@@ -2067,6 +2106,9 @@ class Admin(http.server.BaseHTTPRequestHandler):
         if name not in READ_ONLY and (self.command != "POST" or self.headers.get("X-FO3-Admin") != "1"):
             return self._send(403, b'{"error": "changes need POST with the X-FO3-Admin header"}')
         params = dict(urllib.parse.parse_qsl(url.query))
+        # The page sends X-FO3-Lang on every call; remember it for name lookups that have no
+        # explicit parameter (names/row_name) and pass it to APIs that do (search/teamcolors).
+        _req_lang.lang = params["_lang"] = self.headers.get("X-FO3-Lang") or "id"
         n = int(self.headers.get("Content-Length") or 0)
         try:
             if n:
