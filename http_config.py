@@ -3160,11 +3160,19 @@ def ep_match_end(mid, query, body):
         match["result"] = {k: v for k, v in req.items() if k != "_method"}
         if forfeit:
             mine_side = req.get("myTeam") if req.get("myTeam") in ("home", "away") else "home"
-            for side, goals in ((mine_side, 0),
-                                ("away" if mine_side == "home" else "home", FORFEIT_GOALS)):
+            # gamedata/debug.json can turn this forfeit into a win / a draw / any score (see
+            # debug_forfeit): the cup round, the league round and the record all read these
+            # numbers, so a debug win really advances the cup.
+            forced = debug_forfeit()
+            mine_goals, opp_goals, my_pens, their_pens = forced or (0, FORFEIT_GOALS, 0, 0)
+            if forced:
+                print("[debug] forfeit -> %d-%d%s" % (mine_goals, opp_goals,
+                                                      " pens %d-%d" % (my_pens, their_pens) if my_pens or their_pens else ""))
+            for side, goals, pens in ((mine_side, mine_goals, my_pens),
+                                      ("away" if mine_side == "home" else "home", opp_goals, their_pens)):
                 if isinstance(req.get(side), dict):
                     req[side]["score"] = goals
-                    req[side]["shootout"] = 0
+                    req[side]["shootout"] = pens
         exhibition = (st.get("ladder_pending") or {}).get("id") == mid and st["ladder_pending"].get("kind") == "exhibition"
         match["reward"] = match_reward(st, req, own=not exhibition)
         add_ep(st, match["reward"]["money"]["reward"]["total"])
@@ -3233,6 +3241,45 @@ CUP_AI_GRADE = 1
 # score is still 0-0 -- the same body a real goalless draw posts. A forfeit is a 0-3 loss here,
 # otherwise the cup table and the record count it as a draw.
 FORFEIT_GOALS = 3
+
+# Testing switch (user: "一个 debug 功能，来控制认输时的结果 ... 便于我快速推进比赛测试流程"):
+# gamedata/debug.json {"forfeit": "win" | "draw" | "loss" | "3-0" | "1-1:4-3"} replaces the 0-3
+# a forfeit gives me, so a cup round can be advanced in seconds instead of played. Read on every
+# match end (no restart, edit the file and forfeit again), and only for a forfeit -- a match
+# actually played keeps its own score. "1-1:4-3" = 1-1 with a 4-3 shootout for me (knock-out ties:
+# the second leg / aggregate can be tested without playing to a draw first).
+DEBUG_FILE = os.path.join(HERE, "gamedata", "debug.json")
+
+
+def debug_forfeit():
+    """(my goals, theirs, my pens, their pens) forced on a forfeit, or None.
+
+    Keys: "win" 3-0, "draw" 1-1, "loss" 0-3, "<n>-<n>" that score, "<n>-<n>:<n>-<n>" that score
+    plus a shootout. Anything else (or no file) = the normal 0-3 forfeit loss."""
+    try:
+        with open(DEBUG_FILE, encoding="utf-8") as fh:
+            spec = json.load(fh).get("forfeit")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(spec, (list, tuple)) and len(spec) == 2:  # [2, 1] / [[1, 1], [4, 3]]
+        first = spec[0]
+        if isinstance(first, (list, tuple)) and len(first) == 2:
+            return int(first[0]), int(first[1]), int(spec[1][0]), int(spec[1][1])
+        return int(first), int(spec[1]), 0, 0
+    s = str(spec or "").strip().lower().replace("：", ":")
+    fixed = {"win": (3, 0, 0, 0), "draw": (1, 1, 0, 0), "loss": (0, 3, 0, 0)}
+    if s in fixed:
+        return fixed[s]
+    try:
+        score, _, pens = s.partition(":")
+        mine, _, theirs = score.partition("-")
+        out = [int(mine), int(theirs)]
+        if pens:
+            pm, _, pt = pens.partition("-")
+            out += [int(pm), int(pt)]
+        return tuple(out) if len(out) == 4 else (out[0], out[1], 0, 0)
+    except ValueError:
+        return None
 
 
 def set_card_grade(team, grade):

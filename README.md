@@ -516,6 +516,36 @@ Not done: online play against other people (ranked PvP, friendly, King of the Hi
 | `analysis/` | Early client analysis scripts (strings, PE sections, network endpoints). |
 | `FO3ID-private-server.md`, `reports/` | Findings and progress reports (`reports/` is in Indonesian). |
 
+## Debugging
+
+### A forfeit's result (`gamedata/debug.json`)
+
+Leaving a match (放弃比赛 — the client posts `forfeits: 1` with 0-0 still on the board) loses
+**0-3** by default. Writing the result you want into `gamedata/debug.json` overrides it, which is
+how a cup or a league gets advanced in seconds instead of played out (a World Cup / Champions
+League group stage or two-legged tie is minutes per match, a forfeit a few seconds a round):
+
+```json
+{"forfeit": "win"}
+```
+
+| Value | Result (mine - theirs) |
+| --- | --- |
+| `"win"` / `"draw"` / `"loss"` | 3-0 / 1-1 / 0-3 |
+| `"2-1"` | that score |
+| `"1-1:4-3"` | that score plus a shootout (the pens are mine; the full-width colon `1-1：4-3` works too) |
+| `[2, 1]` / `[[1, 1], [4, 3]]` | the same, as an array |
+
+- Re-read on every `POST /match/<id>/end`, so a change applies to the next match with **no restart**.
+- Only a **forfeit** is affected; a match played to the end keeps the client's score.
+- It reaches the whole chain: the cup's `_mine` (score, aggregate, shootout), the league round, the
+  club record, the missions and the ladder all read the forced numbers, so a debug win really does
+  advance the cup.
+- No file, or a value that is neither one of those words nor a score = the normal 0-3 loss.
+- A hit prints `[debug] forfeit -> 1-1 pens 4-3` on the console.
+
+Delete `gamedata/debug.json` (or put an unrecognised value there) to go back to normal.
+
 ## Tests
 
 ```
