@@ -59,15 +59,25 @@ def main():
         assert hc.coach_me(st, 0)["levelinfo"] == {"level": 1, "exp": 0, "to": hc.coach_need(1)}
         assert len(body(hc.ENDPOINTS["/static/db/EXPPLAYER"]("", b""))) == hc.PLAYER_MAX_LEVEL + 1
         assert body(hc.ENDPOINTS["/static/db/STATICVALUES/max_coachlevel"]("", b"")) == hc.COACH_MAX_LEVEL
-        # Tim > Formasi: the club's own formation first (Barcelona has none: 4-4-2(1)), then the
-        # 33 common ones, each with 11 positions + offsets (needs the client's data_0.big)
+        # Tim > Formasi: the club's own formation first (the client's own table, keyed by the
+        # squad id -- hc.FORMATION_TEAMID_SHIFT), then the 33 common ones, each with 11 positions
+        # + offsets (needs the client's data_0.big)
         forms = hc.coach_me(st, 0)["team"]["formations"]
         if hc.formation_table()["common"]:
-            assert len(forms) == 33 and forms[0]["formationname"] == "4-4-2(1)"
+            own = (hc.formation_table()["teams"] or {}).get(str(me)) or next(
+                f for f in hc.formation_table()["common"] if f["formationname"] == "4-4-2(1)")
+            assert forms[0]["formationid"] == own["formationid"], (forms[0]["formationname"], own["formationname"])
+            assert len(forms) == 1 + len([f for f in hc.formation_table()["common"]
+                                          if f["formationid"] != own["formationid"]])
             assert all(len(f["positions"]) == 11 == len(f["offsets"]) and f["positions"][0] == 0 for f in forms)
-            assert hc.coach_me(st, 0)["team"]["squad"]["formation"] == forms[0]["formationid"]
+            # the stored XI is laid out in the club's own shape (roster -> hc.club_formation) and
+            # declares it: the entry the squad names must be the one whose slots it stands in
+            sq = hc.coach_me(st, 0)["team"]["squad"]
+            slots = [p["pos"] for p in sq["positions"] if p["pos"] != hc.POS_SUB]
+            shape = next(f for f in forms if f["formationid"] == sq["formation"])
+            assert shape["positions"] == slots, (shape["formationname"], slots)
         # team color: feature on, the colors table, and the XI's active colors (a fresh Barcelona
-        # XI = 11 Barcelona players: the top club tier); AI match sides get none
+        # XI = 11 Barcelona players: the top club tier); an AI side gets them only when asked
         # Opsi > Kontrol: /account always has a full controlOption (none = key changes never
         # apply or save, {} crashes the client); a saved one comes back, an incomplete one is ignored
         acc_ctl = lambda: body(hc.ENDPOINTS["/account"]("", b""))["option"]["controlOption"]
@@ -199,6 +209,8 @@ def main():
         assert all(c["teamcolorid"] < 70000 and c["teamcolorid"] not in (20055, 20056, 20057, 20058) for c in tc["teamColors"])
         assert hc.match_side(st["teams"]["0"], 241, user={"id": "me"})["team"]["teamcolors"] == active
         assert hc.match_side(st["teams"]["0"], 241)["team"]["teamcolors"] == []
+        # an AI side takes the same colors when a caller asks for them (a Liga opponent, colors=True)
+        assert hc.match_side(st["teams"]["0"], 241, colors=True)["team"]["teamcolors"] == active
         # a match side lists the 18 first: the HUD's season badge takes the first card of a player
         # there, and a reserve card of a starter (26 LIVE Mbappe vs WC18 Mbappe) must not win
         t2 = json.loads(json.dumps(st["teams"]["0"]))
@@ -630,6 +642,21 @@ def main():
         assert city["teamid"] == 10 == city["summary"]["id"] and len(city["team"]["squad"]["positions"]) == 11
         assert city["team"]["captain"] in {p["id"] for p in city["team"]["players"]}
         assert hc.roster(243)["summary"]["teamgrade"] == 5.0 and hc.roster(243)["summary"]["id"] == 243
+        # a league AI club is laid out in the shape the client gives it (hc.club_formation), and a
+        # hand-written lineup (config/squads.json) puts the real XI on top: Real Madrid's CF is
+        # Benzema, the LW Ronaldo -- the generator's rating pick had it the other way round
+        rm = hc.roster(243)["team"]
+        assert rm["squad"]["formation"] == hc.club_formation(243)["formationid"], rm["squad"]["formation"]
+        assert rm["formations"][0]["formationname"] == "4-3-3(5)", rm["formations"][0]["formationname"]
+        with hc.closing(hc._db()) as c:
+            pid = {str(p["spid"]): c.execute("SELECT playerid FROM players WHERE spid = ?",
+                                             (int(p["spid"]),)).fetchone()[0]
+                   for p in rm["squad"]["positions"]}
+        xi = [pid[str(p["spid"])] for p in rm["squad"]["positions"] if p["pos"] != hc.POS_SUB]
+        assert xi[8] == 165153 and xi[10] == 20801, xi  # Benzema at CF, Ronaldo at LW
+        bar = hc.roster(241)["team"]
+        assert bar["squad"]["formation"] == hc.club_formation(241)["formationid"]
+        assert bar["formations"][0]["formationname"] == hc.club_formation(241)["formationname"]
         # national teams = their players' nationalteamid (most are at clubs): Italy (1343) is in the
         # International league with Italians only (issue #24); that nation stays last in the picker
         intl = clubs[str(hc.gen_teams.NATIONAL_LEAGUE)]
@@ -640,6 +667,8 @@ def main():
         with hc.closing(hc._db()) as c:
             ita_nat = {r[0] for r in c.execute(f"SELECT nationality FROM players WHERE spid IN ({','.join(str(p['spid']) for p in ita['team']['players'])})")}
         assert ita_nat == {27} and len(ita["team"]["players"]) >= 18
+        # a national side keeps the generated 4-4-2: the formation table is a club's
+        assert ita["team"]["squad"]["formation"] == 1, ita["team"]["squad"]["formation"]
         assert not hc.roster(-1)["team"]["players"] and not hc.roster(0)["team"]["players"]  # nationalteamid -1 = none
 
         assert "league" not in body(hc.ep_l2_me("", b""))  # -> creation screen
@@ -699,6 +728,12 @@ def main():
                 m = body(hc.ep_l2_match("", req))["resources"][0]["body"]
                 assert m["type"] == "League_2_league" and m["stage"] == "created"
                 assert m["leagueparam"]["matchtype"] == "league" and m["side"]["left"]["ready"] is False
+                # the CPU club plays with the team colors its XI meets, like my side does (it used
+                # to be an empty array: "an AI side is a whole club, +4 for free")
+                out = m["side"]["right"]["team"]
+                assert out["teamcolors"], out["teamcolors"]
+                own = [c for c in out["teamcolors"] if c["teamcolorid"] == hc.TC_CLUB]
+                assert own and own[0]["teamid"] == out["teamid"]
                 for stage, nxt in (("created", "squad"), ("squad", "setting")):
                     pr = body(hc.route(f"/match/{m['id']}/player/ready")("", json.dumps({"ready": True, "stage": stage}).encode()))
                     assert pr["resources"][0]["body"]["stage"] == nxt, pr
@@ -1543,7 +1578,11 @@ def main():
         assert sp_me()["used"] == want and got["resources"][0]["uri"] == "/coach/me"
         got = call(f"/player/{hc.iid(card)}/extra/growth", {"stats": {k: 99}})  # only what the card's 60 / my 50 allow
         assert mine()["sp"]["used"] <= 50 and sp_me()["used"] == mine()["sp"]["used"] and got["usedsp"]["detail"]
-        xi_id = next(str(s.get("id") or s["spid"]) for s in team_["squad"]["positions"] if s["pos"] >= 20)  # a forward
+        # a forward other than `card` (the card under growth): with a club's own shape the first
+        # forward in slot order is often the best card, which is exactly players[0], and the growth
+        # reset below needs a card that still holds its points
+        xi_id = next(str(s.get("id") or s["spid"]) for s in team_["squad"]["positions"]
+                     if s["pos"] >= 20 and str(s.get("id") or s["spid"]) != hc.iid(card))
         st = hc._state(); fw = next(p for p in st["teams"][slot]["players"] if hc.iid(p) == xi_id)
         before = hc.xi_ratings(hc.owned_team(st["teams"][slot]))[xi_id]
         fw["sp"] = {"used": 30, "stats": {"finishing": 6, "positioning": 6}}
@@ -2001,7 +2040,10 @@ def main():
             assert init["uri"] == "/static/db/ESPORTS2_BALANCING_DEFAULT" and init["body"]["divisions"] == hc.ladder_divisions()
             pres = body(hc.ENDPOINTS["/esports2/region/seasons/presently"]("", b""))
             cur = pres["seasons"][0]
-            assert cur["schedule"]["startdt"] <= time.strftime("%Y%m%d") < cur["schedule"]["enddt"] == pres["seasons"][1]["schedule"]["startdt"]
+            # the season is the WIB month (koth_sid: time.time() + hc.WIB), not the machine's local
+            # date: between 23:00 and 24:00 local the two are a day apart and this used to fail
+            today = time.strftime("%Y%m%d", time.gmtime(time.time() + hc.WIB))
+            assert cur["schedule"]["startdt"] <= today < cur["schedule"]["enddt"] == pres["seasons"][1]["schedule"]["startdt"]
             assert cur["_id"] == str(hc.koth_sid()) and cur["schedule"]["midreward"] == hc.KOTH_MIDREWARD and len(cur["schedule"]["week"]) == 7
             assert len(cur["reward"]["week"]["grade"]) == len(cur["reward"]["season"]["grade"]["1"]) == len(hc.ladder_divisions())
             tree = pres["regiongrouptrees"][cur["regiongroup"]["id"]]
@@ -2540,7 +2582,13 @@ def main():
         assert lows and min(lows) < 0.95 and all(0.85 <= x <= 1.03 for x in lows)  # bargains now and then
         o = {"_id": "t", "spid": m88, "grade": 1, "price": upper}
         now = time.time(); hc.vm_buyer(o, now)
-        assert 300 * 48 * 0.6 * 0.9 <= o["buyat"] - now <= 300 * 48 * 1.4 * 1.1  # ~4 h at 105%
+        # A listing at the band's top waits hours, not the ~5 minutes of one priced at the Market.
+        # Not a fixed 4 h: the top is nice_floor(v * 105%), and its 3 significant digits can leave
+        # it a hair under 105% (m88 swung to 98000 on 2026-12-01 -> 102000 = 104%, a 1.9 h base,
+        # and the buyer's own 0.6-1.4 jitter takes that under 4 h * 0.6); compare the two instead.
+        slow, fast = dict(o), dict(o, price=v)
+        hc.vm_buyer(slow, now); hc.vm_buyer(fast, now)
+        assert 3 * (fast["buyat"] - now) < slow["buyat"] - now <= 300 * 48 * 1.4
         hist = body(hc.route(f"/transfer/{m88}/1/detail")("", b""))["history"]
         assert hist["basePrice"] == v and hist["data"][-1][1] == hc.market_value(m88, 1, hc.VM_EPOCH + hc.vm_day() * 86400 + 43200)
         # --- scarce EP (a Shop that costs EP with the dynamic Market: the Realistis preset): nothing

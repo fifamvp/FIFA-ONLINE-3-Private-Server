@@ -64,8 +64,19 @@ TEAM_INFO = {241: ("FC Barcelona", "Real Madrid"), 243: ("Real Madrid", "FC Barc
              1: ("Arsenal", "Tottenham Hotspur"), 9: ("Liverpool", "Everton"),
              45: ("Juventus", "Inter"), 22: ("Borussia Dortmund", "FC Schalke 04")}
 NATION_NAMES = {45: "Spanyol", 14: "Inggris", 27: "Italia", 21: "Jerman"}
-# shirt numbers per formation slot (MenuScreen kicker data reads player.jersey; 0 = no number)
-NUMBERS = {0: 1, 3: 2, 4: 4, 6: 5, 7: 3, 12: 7, 13: 8, 15: 6, 16: 11, 24: 9, 26: 10}
+
+
+def formation_slots(form=None):
+    """The (Enums.PLAYERPOSITION index, pitch x, y) slots of a shape: FORMATION (4-4-2) unless a
+    client formation entry is handed in ({positions, offsets}, as hc.formation_table returns).
+    modules/tournaments.py passes a club's own entry so an AI side lines up the way the club does
+    instead of always 4-4-2; anything it cannot use falls back to the 4-4-2 above."""
+    if form:
+        pos = list(form.get("positions") or ())
+        off = list(form.get("offsets") or ())
+        if len(pos) == len(off) == 11:
+            return [(int(p), float(o.get("x") or 0), float(o.get("y") or 0)) for p, o in zip(pos, off)]
+    return FORMATION
 
 
 def jersey_name(c, playerid):
@@ -309,7 +320,7 @@ def compose(rows, size, mins=None, max_gk=MAX_GK):
 
 
 def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lines=None, by_nation=False,
-         squad_size=None):
+         squad_size=None, formation=None):
     """A stored team {teamid, summary, team}. `sources` picks the card seasons (see squad_rows);
     `national` says the team is a national side even when its cards are filed under a club (China
     fields "2016 中国最强", whose cards carry nationalteamid -1), so the squad still counts as a
@@ -318,10 +329,13 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     per-line shape above (a tournament's 23, see compose) -- None keeps the club default of 30 --
     and asks for a few spare cards so the cut can drop surplus keepers; `by_nation` builds a
     national squad from its players' nationality instead of nationalteamid (which half the 14W
-    cards lost)."""
+    cards lost); `formation` is the shape the XI lines up in -- a client formation entry, see
+    formation_slots; None is the 4-4-2 below."""
     hc = _hc()
     if teamid <= 0:  # no card has one; nationalteamid -1 = none (would match 53k cards)
         return None
+    slots = formation_slots(formation)
+    formationid = int((formation or {}).get("formationid") or FORMATION_ID)
     nat = national_code(c, teamid) if by_nation else None
     if nat is not None:
         national = True  # a squad picked by nationality is a national side by construction
@@ -358,17 +372,19 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     # screens show); goalkeepers only in goal. A slot left over takes the best remaining player.
     at = slot_rating
     pick = {}
-    for _, i, pos in sorted(((at(r, pos) + FIT_BONUS * (r["preferredposition1"] in FITS[pos]), i, pos)
-                             for i, r in enumerate(rows) for pos, _, _ in FORMATION
+    for _, i, pos in sorted(((at(r, pos) + FIT_BONUS * (r["preferredposition1"] in FITS.get(pos, {pos})), i, pos)
+                             for i, r in enumerate(rows) for pos, _, _ in slots
                              if (pos == 0) == (r["preferredposition1"] == 0)), reverse=True):
         if pos not in pick and i not in pick.values():
             pick[pos] = i
-    for pos, _, _ in FORMATION:
+    for pos, _, _ in slots:
         if pos not in pick:
             pick[pos] = max((i for i in range(len(rows)) if i not in pick.values()), key=lambda i: at(rows[i], pos))
     positions = [{"spid": rows[pick[pos]]["spid"], "pos": pos, "starting": [*participation(rows[pick[pos]]), x, y]}
-                 for pos, x, y in FORMATION]
-    numbers = {p["spid"]: NUMBERS[p["pos"]] for p in positions}
+                 for pos, x, y in slots]
+    # shirt numbers in slot order (MenuScreen kicker data reads player.jersey; 0 = no number): the
+    # keeper 1, then 2..11, which cannot collide whatever the shape is
+    numbers = {p["spid"]: i + 1 for i, p in enumerate(positions)}
     subs = iter(range(12, 99))
     players = [{"spid": r["spid"], "expandme": "player", "price": r["overallrating"],
                 "jersey": numbers.get(r["spid"]) or next(subs), "jerseyname": jersey_name(c, r["playerid"])}
@@ -376,9 +392,10 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     # kickers is an Array indexed by Enums.KICKER_TYPES (leftcorner, rightcorner, freekick,
     # penalty, freekick2); an Object here fails "Type Coercion ... to Array"
     starters = [p["spid"] for p in positions if p["pos"]]
-    squad = {"positions": positions, "captain": rows[0]["spid"], "kickers": starters[-5:], "formation": FORMATION_ID}
-    formations = [{"formationid": FORMATION_ID, "formationname": "4-4-2",
-                   "positions": [f[0] for f in FORMATION], "offsets": [{"x": f[1], "y": f[2]} for f in FORMATION]}]
+    squad = {"positions": positions, "captain": rows[0]["spid"], "kickers": starters[-5:], "formation": formationid}
+    formations = [{"formationid": formationid,
+                   "formationname": (formation or {}).get("formationname") or "4-4-2",
+                   "positions": [f[0] for f in slots], "offsets": [{"x": f[1], "y": f[2]} for f in slots]}]
     league = NATIONAL_LEAGUE if national else max(set(r["leagueid"] for r in rows), key=[r["leagueid"] for r in rows].count)
     # A national side is named by the nation its cards carry, not by the team id: the client names
     # nations by the nationality code (NATIONNAMES_CHI 27 = 意大利, 54 = 巴西), so nation.id 1343

@@ -391,6 +391,38 @@ def check_club_cup():
     assert club["summary"]["league"]["id"] != gen_teams.NATIONAL_LEAGUE, club["summary"]["league"]
     assert len(club["team"]["players"]) >= 11
 
+    # ...and it lines up in the club's own shape, not the generated 4-4-2: the client's formation
+    # table keys a club two below the squad id (hc.FORMATION_TEAMID_SHIFT), Barcelona 4-3-3(2)
+    form = tournaments.club_formation(241)
+    squad = club["team"]["squad"]
+    if tournaments.lineup_entry(entry, 241) is None:  # a configured XI would set its own shape
+        assert form["formationname"] == "4-3-3(2)", form
+        assert squad["formation"] == form["formationid"], (squad["formation"], form["formationid"])
+        assert club["team"]["formations"][0]["formationname"] == form["formationname"]
+        assert [p["pos"] for p in squad["positions"]] == form["positions"]
+        assert tournaments.formation_lines(form) == {"GK": 1, "DF": 4, "MF": 3, "FW": 3}, \
+            tournaments.formation_lines(form)
+    # a club EA gave no shape keeps the 4-4-2(1) of the generated XI (no such team id at all)
+    assert tournaments.club_formation(0)["formationname"] == "4-4-2(1)"
+
+    # a configured club (config/squads.json teams."243"): the generator picks by slot rating, which
+    # put Ronaldo -- a ST card, rating 77 at CF -- ahead of Benzema (CF, 72 + 4 = 76) and benched
+    # him; the file pins the real 11 instead
+    if tournaments.lineup_entry(entry, 243) is not None:
+        rm = tournaments.tournament_roster(243, entry)["team"]
+        sq = rm["squad"]
+        xi = [p for p in sq["positions"] if p["pos"] != hc.POS_SUB]
+        assert [p["pos"] for p in xi] == tournaments.club_formation(243)["positions"], xi
+        assert sq["formation"] == tournaments.club_formation(243)["formationid"], sq["formation"]
+        assert rm["formations"][0]["formationname"] == "4-3-3(5)", rm["formations"][0]
+        with closing(hc._db()) as c:
+            pids = [c.execute("SELECT playerid FROM players WHERE spid = ?", (int(p["spid"]),)).fetchone()[0]
+                    for p in xi]
+        assert pids[8] == 165153, "CF is Benzema (165153), not %r" % (pids[8],)
+        assert pids[10] == 20801, "LW is Ronaldo (20801), not %r" % (pids[10],)
+        assert str(sq["captain"]) in {str(p["spid"]) for p in xi}, "captain is not a starter"
+        assert len(rm["players"]) == int(entry.get("squad_size") or 23), len(rm["players"])
+
     seeds = [int(t[0]) for p in entry["pots"][:-1] for t in p["teams"]]
     mine = 241
     assert mine in seeds, "the check expects a seeded club for 'my' side"
@@ -544,7 +576,11 @@ def check_squads():
     numbers, captain and takers the file asks for -- and a team without an entry keeps its 4-4-2."""
     cfg = tournaments.lineup_config()
     assert cfg.get("_slots"), "config/squads.json lost its slot reference"
-    assert not (cfg.get("teams") or {}), "teams.<id> is the any-cup layer; 2014's sides live in cups.10002"
+    # teams.<id> is the any-cup layer: clubs live there (Real Madrid), while 2014's sides stay in
+    # cups.10002 so a World Cup lineup never leaks into another cup
+    worlds = ((cfg.get("cups") or {}).get("10002") or {}).get("teams") or {}
+    assert not (set(cfg.get("teams") or {}) & set(worlds)), \
+        "teams.<id> is the any-cup layer; 2014's sides live in cups.10002"
     assert not cfg.get("players"), "players lives in each team's own block now, not at the top level"
     entry = tournaments.tournament_entry(10002)
     teams = ((cfg.get("cups") or {}).get("10002") or {}).get("teams") or {}

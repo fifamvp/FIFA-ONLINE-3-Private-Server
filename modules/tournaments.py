@@ -314,6 +314,19 @@ def _formation(ref):
     return next((f for f in forms if f["formationname"] == str(ref)), None)
 
 
+def club_formation(teamid):
+    """The shape a club lines up in according to the client's own table (the generated XI's
+    4-4-2(1) for a club EA gave none): a scope-"club" cup hands it to gen_teams.team, so an AI
+    side plays its real formation instead of every CPU club lining up 4-4-2. hc.club_formation is
+    the same table without a fallback (the league path, which keeps the generated 4-4-2 instead)."""
+    return hc.club_formation(teamid) or _formation("4-4-2(1)")
+
+
+def formation_lines(form):
+    """{"GK": 1, "DF": 4, "MF": 3, "FW": 3} -- the per-line floor a squad needs to fill `form`."""
+    return hc.formation_lines(form)
+
+
 def _name_key(s):
     """A name folded for matching: no accents, no punctuation, lower case (Höwedes = Howedes)."""
     s = unicodedata.normalize("NFKD", str(s or "").translate(_FOLD))
@@ -545,6 +558,14 @@ def apply_lineup(team, entry, teamid):
             return spid
 
         form, starters = _formation(cfg.get("formation")), cfg.get("starters") or []
+        # A club cup names a shape that the client also files under the club itself, with the same
+        # positions but its own formationid and (slightly) its own offsets: 4-3-3(5) is 59 in the
+        # common table and 179 in Real Madrid's row, whose wingers stand deeper. Prefer the club's
+        # own row so a configured lineup keeps the id the generated squad had (club_formation).
+        # `entry` is None for a league AI side (hc.roster), which is a club just the same.
+        own = club_formation(teamid) if entry is None or (entry or {}).get("scope") == "club" else None
+        if form and own and own.get("formationname") == form.get("formationname"):
+            form = own
         roster = []
         if form and starters:
             # Two passes: every name first, then the holes. A single pass let the substitute for one
@@ -671,15 +692,19 @@ def tournament_roster(teamid, entry=None):
 
     scope "club" turns both of those off: a club is its teamid's cards, filed under the league its
     cards carry (gen_teams.team would otherwise file it under league 78, the national-team group,
-    and take its squad by the club's most common nationality)."""
+    and take its squad by the club's most common nationality). It also lines the side up in the
+    club's own shape (club_formation), with that shape's per-line floor."""
     club = (entry or {}).get("scope") == "club"
+    form = club_formation(teamid) if club else None
+    lines = (entry or {}).get("squad_lines") or (formation_lines(form) if form else None)
     with closing(hc._db()) as c:
         team = gen_teams.team(c, teamid, tournament_card_sources(entry, teamid),
                               national=True if not club else False,
                               by_nation=not club,
                               min_players=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
-                              min_lines=(entry or {}).get("squad_lines"),
-                              squad_size=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE))
+                              min_lines=lines,
+                              squad_size=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
+                              formation=form)
     if team:
         apply_lineup(team["team"], entry, teamid)
     return team

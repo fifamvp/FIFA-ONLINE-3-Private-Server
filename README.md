@@ -33,8 +33,11 @@ Tested in the real client (Indonesian UI):
   fifaaddict lists.
 - Always VIP + official PC warnet (IGR) perks, manager delete / restore, season '17 cards.
 - Formation list (the club's own + the game's 33 common formations, read from the client's
-  formations table) and manager / player levels: EXP after every match, player LV.1-23
-  (+1 to every attribute per level), manager LV.1-100.
+  formations table and keyed by the squad id) and manager / player levels: EXP after every match,
+  player LV.1-23 (+1 to every attribute per level), manager LV.1-100. Every CPU club -- a Champions
+  League opponent, a league / friendly AI side, your own starting squad -- lines up in the shape the
+  client gives that club, not in the generated 4-4-2; a club with a hand-written XI in
+  `config/squads.json` gets that too.
 - Game sound and the EA Trax menu music. `tools/eatrax_song.py` puts your own song first in it,
   but the game then crashes after matches (see the known issue below).
 - Admin web page on http://127.0.0.1:8088/ (EP, players, packs, gifts, daily rewards, match rewards, match settings, economy, AI chat, Shop, log)
@@ -129,6 +132,9 @@ Added, passing the tests but not yet checked in the client:
   upgrade grade, level and team color). They were built from the bare card ratings, about 12 lower.
   Before a match (Liga, Cup, Rank) the list shows no team color, so its bars leave it out too; the
   bonus still applies in the match.
+- **Liga's CPU clubs take team colors too**: an opponent gets the club / nation / season / upgrade
+  bonuses its starting XI meets, like your side does (a cup's CPU side always did; in Liga it was an
+  empty list, a free tier for you). A Rank / friendly room's COM still gets none.
 - **Rekor liga tabs** (issue #19): the standings table shows (its tab broke on the missing
   `league2difficulty` table, which now also decides who goes up or down at season end). Rekorku
   lists each player's matches, rating, goals, assists, passes, tackles and saves from the season's

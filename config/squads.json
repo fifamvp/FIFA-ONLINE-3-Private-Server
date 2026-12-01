@@ -8,7 +8,7 @@
     "== 查找顺序 ==",
     "后面的覆盖前面的：defaults -> teams.<teamid> -> cups.<metaid>.teams.<teamid>",
     "  defaults        所有球队共用的默认值（一般留空）",
-    "  teams           对所有杯赛生效的球队条目（现在留空）",
+    "  teams           对所有杯赛生效的球队条目（现在只有皇马 243，欧冠 310 用）",
     "  cups.<metaid>   只对这个杯赛生效，metaid 见 config/tournaments.json（10002 = 2014 巴西世界杯）",
     "  一支球队在任何地方都没有条目时，保持原来的生成结果（4-4-2 + 自动首发），不报错。",
     "",
@@ -185,10 +185,116 @@
       "8 左前卫 LM",
       "9 前腰 CAM",
       "10 中锋 ST"
+    ],
+    "4-3-3(5)": [
+      "0 门将 GK",
+      "1 右后卫 RB",
+      "2 右中卫 RCB",
+      "3 左中卫 LCB",
+      "4 左后卫 LB",
+      "5 后腰 CDM",
+      "6 右中前卫 RCM",
+      "7 左中前卫 LCM",
+      "8 中锋 CF",
+      "9 右边锋 RW",
+      "10 左边锋 LW"
     ]
   },
   "defaults": {},
-  "teams": {},
+  "teams": {
+    "243": {
+      "name": "皇家马德里",
+      "formation": "4-3-3(5)",
+      "starters": [
+        "Keylor Navas",
+        "Carvajal",
+        "Raphael Varane",
+        "Sergio Ramos",
+        "Marcelo",
+        "Casemiro",
+        "Luka Modric",
+        "Toni Kroos",
+        "Karim Benzema",
+        "Gareth Bale",
+        "Cristiano Ronaldo"
+      ],
+      "subs": [
+        "Isco",
+        "Marco Asensio",
+        "Lucas Vazquez",
+        "Mateo Kovacic",
+        "Nacho Fernandez",
+        "Achraf Hakimi",
+        "Kiko Casilla"
+      ],
+      "reserves": [
+        "Dani Ceballos",
+        "Marcos Llorente",
+        "Borja Mayoral",
+        "Jesus Vallejo",
+        "Alvaro Tejero"
+      ],
+      "numbers": {
+        "Keylor Navas": 1,
+        "Carvajal": 2,
+        "Jesus Vallejo": 3,
+        "Sergio Ramos": 4,
+        "Raphael Varane": 5,
+        "Nacho Fernandez": 6,
+        "Cristiano Ronaldo": 7,
+        "Toni Kroos": 8,
+        "Karim Benzema": 9,
+        "Luka Modric": 10,
+        "Gareth Bale": 11,
+        "Marcelo": 12,
+        "Kiko Casilla": 13,
+        "Casemiro": 14,
+        "Lucas Vazquez": 17,
+        "Marcos Llorente": 18,
+        "Achraf Hakimi": 19,
+        "Marco Asensio": 20,
+        "Borja Mayoral": 21,
+        "Isco": 22,
+        "Mateo Kovacic": 23,
+        "Dani Ceballos": 24,
+        "Alvaro Tejero": 27
+      },
+      "captain": "Sergio Ramos",
+      "kickers": {
+        "leftcorner": "Toni Kroos",
+        "rightcorner": "Luka Modric",
+        "freekick": "Cristiano Ronaldo",
+        "penalty": "Cristiano Ronaldo",
+        "freekick2": "Gareth Bale"
+      },
+      "players": {
+        "Keylor Navas": 193041,
+        "Carvajal": 204963,
+        "Raphael Varane": 201535,
+        "Sergio Ramos": 155862,
+        "Marcelo": 176676,
+        "Casemiro": 200145,
+        "Luka Modric": 177003,
+        "Toni Kroos": 182521,
+        "Karim Benzema": 165153,
+        "Gareth Bale": 173731,
+        "Cristiano Ronaldo": 20801,
+        "Isco": 197781,
+        "Marco Asensio": 220834,
+        "Lucas Vazquez": 208618,
+        "Mateo Kovacic": 207410,
+        "Nacho Fernandez": 200724,
+        "Achraf Hakimi": 235212,
+        "Kiko Casilla": 177644,
+        "Dani Ceballos": 222509,
+        "Marcos Llorente": 226161,
+        "Borja Mayoral": 228635,
+        "Jesus Vallejo": 225161,
+        "Alvaro Tejero": 231856
+      },
+      "_note": "2017-18 的 BBC + 典礼三中场。写死在这里是因为服务端按位置评分自动挑人：C 罗的卡本位是 ST，他在 CF 位的评分 77，会把本位 CF 的本泽马（72 + 4 本位加成 = 76）挤到替补、左边锋落到阿森西奥。阵型名取自客户端阵型表（4-3-3(5)，formationid 179），槽位顺序见 _slots。"
+    }
+  },
   "cups": {
     "10002": {
       "teams": {

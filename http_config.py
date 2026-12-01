@@ -614,14 +614,48 @@ def roster(teamid):
     A national team id resolves here too, by nationality: a nation's cards are filed at its
     players' clubs, and the 14W set lost nationalteamid on 547 of 1040 cards (Italy keeps 4 of
     them), so the teamid lookup builds nothing at all -- Italy falls back here, and it is what
-    the cup picker's wheel was missing Brazil for."""
+    the cup picker's wheel was missing Brazil for.
+
+    A club is laid out in the shape the client gives it (club_formation) instead of the generated
+    4-4-2, and one with a hand-written lineup in config/squads.json gets that too -- so a league AI
+    side lines up like the club does, not 4-4-2 with the best-rated players wherever they fit."""
     f = os.path.join(RESPONSES, f"static_info_authentic_team_all_{teamid}.json")
+    canned = None
     if os.path.isfile(f) and gen_teams.CURRENT_SEASON == gen_teams.LEGACY_SEASON:
-        with open(f) as fh:
-            return json.load(fh)
+        if not club_formation(teamid):
+            with open(f) as fh:
+                return json.load(fh)
+        # A club with its own shape can do better than the canned 4-4-2 (same cards: identical for
+        # Barcelona / Real Madrid / Juventus, 1-4 apart elsewhere): generate the squad instead, but
+        # keep the file's summary -- its ovr / teamgrade are what the league screens show, and the
+        # generated client-rating numbers are ~1.5 stars lower.
+        canned = f
     with closing(_db()) as c:
-        t = gen_teams.team(c, teamid) or gen_teams.team(c, teamid, national=True, by_nation=True)
+        form = club_formation(teamid)
+        if form and gen_teams.national_code(c, teamid) is not None:
+            form = None  # a national side keeps the generated 4-4-2, as in a cup (scope "nation")
+        t = (gen_teams.team(c, teamid, formation=form,
+                            min_lines=formation_lines(form) if form else None)
+             or gen_teams.team(c, teamid, national=True, by_nation=True))
+    if t and canned:
+        try:
+            with open(canned) as fh:
+                t["summary"] = (json.load(fh) or {}).get("summary") or t["summary"]
+        except (OSError, ValueError):
+            pass
+    if t:
+        apply_configured_lineup(t["team"], teamid)  # gen_teams.team hands back {summary, team}
     return t or {"summary": {}, "team": {"players": [], "squad": {"positions": [], "kickers": []}}}
+
+
+def apply_configured_lineup(team, teamid):
+    """config/squads.json's formation / XI / bench / numbers on a club outside a cup (a league or
+    friendly AI side). The file belongs to modules/tournaments, which imports this module, so the
+    import stays local; a club without an entry keeps the generated squad untouched."""
+    from modules import tournaments
+    if not team or tournaments.lineup_entry(None, teamid) is None:
+        return team
+    return tournaments.apply_lineup(team, None, teamid)
 
 
 def roster_team(teamid):
@@ -629,11 +663,16 @@ def roster_team(teamid):
     return roster(teamid)["team"]
 
 
-def match_side(raw, teamid, user=None, tactics=None):
+def match_side(raw, teamid, user=None, tactics=None, colors=False):
     """match.side.<left|right>: PlayerListUtil.generateCaptainFromMatchInfo reads side.team
     {teamid, squad, players}, side.players (the users: id, name, levelinfo), MatchProxy
     fetchMatchSide* read squad, tactics, ready. tactics is the preset ARRAY (as
-    /game/my/tactic/all): native 0x949170 iterates it ({id, bus, cc, def, teammentality})."""
+    /game/my/tactic/all): native 0x949170 iterates it ({id, bus, cc, def, teammentality}).
+
+    `colors` gives an AI side the team colors its XI meets -- a Liga opponent plays with the same
+    club / nation / grade bonuses my side gets (a tournament's CPU side takes them too, in
+    modules/cup_api.ep_cup_match). It stays off by default because an AI side is a whole club, so
+    its club color is +4 for free."""
     team = owned_team(raw)
     # the 18 first, the reserves after: in a match native names a card by its player id and the
     # HUD's season badge takes the first card of that player here (tools/fo4_season.py's getSeason
@@ -641,8 +680,9 @@ def match_side(raw, teamid, user=None, tactics=None):
     # "Pada saat in game badge session pemain sudah sesuai?"). The pre-match screen still gets them all.
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
     team["players"].sort(key=lambda p: p["_id"] not in in18)
-    # team color for the user's side only: an AI side is a whole club (+4 for free)
-    team["teamcolors"] = active_teamcolors(team) if user else []
+    # team color for the user's side always, for an AI side only when the caller asks (colors):
+    # an AI side is a whole club, so its club color is +4 for free
+    team["teamcolors"] = active_teamcolors(team) if (user or colors) else []
     if user:  # my working staff: native boosts the players from these two lists
         team.update(staff_match(staff_team(raw)))
     # the pre-match screens' squad list (Attr) shows each rating without team color (card, grade,
@@ -1327,20 +1367,35 @@ def vm_growth(vid, spid, role, budget):
 # client's own formations table (data_0.big data/db/fifa_ng_db.db): teamid 1 holds the 33 common
 # shapes (their sweeper variants left out, like FORMATIONS_COMMON_WITHOUT_SWEEPER), other teams
 # their own. That table numbers positions without SW: client Enums.PLAYERPOSITION = code + 1 (GK 0).
+#
+# Its teamid is NOT the id the rest of the game uses: that table keys a club by the row's own
+# 0-based primary key, two below the id on the squad, fifadb and /static/info. Barcelona is teamid
+# 241 everywhere else (241 & 0x7FFFFFFF in the client's teams table, 241 in fifadb, "FC Barcelona"
+# in gen_teams.TEAM_INFO) but formations.teamid 243 -- hence the shift. Measured on the 26 client:
+# 623 of 733 teams rows have a formation under it, and 423 of the 526 clubs with a stadium
+# (stadiums.json holds the real ids) line up; the missing ones are clubs EA gave no shape at all.
+# The same +2 holds in the pristine data_0.big.origin.bak (549 of 551 teams, other offsets < 210),
+# so it is the table's own numbering, not something a patched archive introduced.
+FORMATION_TEAMID_SHIFT = -2
+FORMATIONS_VERSION = 3
 FORMATIONS_CACHE = os.path.join(HERE, "gamedata", "formations.json")
 _FORMATIONS = None
 
 
 def formation_table():
     """{"common": [entry], "teams": {teamid: entry}}; entry = {formationid, formationname,
-    positions, offsets}. Read once from the client, then cached in gamedata/formations.json."""
+    positions, offsets, raw} (`raw` = the client's own formations.teamid). Read once from the
+    client, then cached in gamedata/formations.json; a cache from another FORMATIONS_VERSION is
+    rebuilt, so a changed shift or entry layout never survives an upgrade."""
     global _FORMATIONS
     if _FORMATIONS is None:
         try:
             with open(FORMATIONS_CACHE) as f:
                 _FORMATIONS = json.load(f)
-        except OSError:
-            _FORMATIONS = {"common": [], "teams": {}}
+            if _FORMATIONS.get("_version") != FORMATIONS_VERSION:
+                raise ValueError("formation cache v%s" % _FORMATIONS.get("_version"))
+        except (OSError, ValueError):
+            _FORMATIONS = {"_version": FORMATIONS_VERSION, "common": [], "teams": {}}
             try:
                 sys.path.insert(0, os.path.join(HERE, "tools", "re"))
                 import bigdir, eadb
@@ -1352,10 +1407,31 @@ def formation_table():
                 return _FORMATIONS
             entry = lambda r: {"formationid": r["formationid"], "formationname": r["formationname"],
                                "positions": [r[f"position{i}"] + (r[f"position{i}"] > 0) for i in range(11)],
-                               "offsets": [{"x": round(r[f"offset{i}x"], 4), "y": round(r[f"offset{i}y"], 4)} for i in range(11)]}
+                               "offsets": [{"x": round(r[f"offset{i}x"], 4), "y": round(r[f"offset{i}y"], 4)} for i in range(11)],
+                               "raw": r["teamid"]}
             _FORMATIONS["common"] = sorted((entry(r) for r in rows if r["teamid"] == 1 and not r["issweeper"]),
                                            key=lambda e: e["formationname"])
-            _FORMATIONS["teams"] = {str(r["teamid"]): entry(r) for r in rows if r["teamid"] != 1 and not r["issweeper"]}
+            # A club may carry more than one row (60 of them in the 26 client: a 4-2-3-1(1) and a
+            # 3-4-2-1 for Torino, say). The FIRST row is the club's own shape -- 58 of those 60
+            # agree with the single row the pristine archive has for that club, the last row only
+            # 24 -- so the later rows (alternates) must not overwrite it.
+            teams = {}
+            for r in rows:
+                if r["teamid"] != 1 and not r["issweeper"]:
+                    teams.setdefault(str(r["teamid"] + FORMATION_TEAMID_SHIFT), entry(r))
+            _FORMATIONS["teams"] = teams
+            # Guard: the club ids must line up with the ones stadiums.json uses (a different table,
+            # its own key), else the shift is wrong and every side would line up in another club's
+            # shape -- the silent bug this shift fixed. Loud, but still serves the plain 4-4-2.
+            known = {t for t in stadium_table()[1] if t > 0}
+            if known:
+                hit = len({int(k) for k in _FORMATIONS["teams"]} & known)
+                print("formations: %d of %d clubs with a stadium share their teamid (shift %d)"
+                      % (hit, len(known), FORMATION_TEAMID_SHIFT), flush=True)
+                if hit * 2 < len(known):
+                    print("formations: WARNING only %d club ids match -- check "
+                          "FORMATION_TEAMID_SHIFT, the shapes are probably another club's"
+                          % hit, flush=True)
             os.makedirs(os.path.dirname(FORMATIONS_CACHE), exist_ok=True)
             with open(FORMATIONS_CACHE, "w") as f:
                 json.dump(_FORMATIONS, f)
@@ -1421,20 +1497,50 @@ def ep_team_summary(teamid, query, body):
 
 
 def team_formations(teamid):
-    """The club's own formation first (else 4-4-2(1), the shape of the gen_teams XI), then the
-    common ones."""
+    """The club's own formation first (the client's table, keyed by FORMATION_TEAMID_SHIFT; else
+    4-4-2(1)), then the common ones."""
     t = formation_table()
     own = t["teams"].get(str(teamid)) or next((e for e in t["common"] if e["formationname"] == "4-4-2(1)"), None)
     return ([own] if own else []) + [e for e in t["common"] if own is None or e["formationid"] != own["formationid"]]
 
 
+def default_formation(teamid):
+    """The common 4-4-2(1) entry -- the shape gen_teams lays an XI out in (see fix_formation), and
+    what a team that arrives without any formation is given."""
+    forms = team_formations(teamid)
+    return next((f for f in forms if f["formationname"] == "4-4-2(1)"), (forms or [None])[0])
+
+
+def club_formation(teamid):
+    """The shape the client itself gives this club (its own `formations` row), or None when it has
+    none -- a national side, a club EA left without one, a teamid of 0. gen_teams.team(formation=)
+    lays an AI side out in it, so CPU clubs play their real formation instead of every one of them
+    4-4-2; None keeps the generated 4-4-2. modules/tournaments.club_formation wraps this with the
+    common 4-4-2(1) fallback a cup wants."""
+    return (formation_table().get("teams") or {}).get(str(int(teamid or 0)))
+
+
+def formation_lines(form):
+    """{"GK": 1, "DF": 4, "MF": 3, "FW": 3} -- the per-line floor a squad needs to fill `form`,
+    read off its slots (gen_teams.player_line). It is the `min_lines` of a side whose shape is not
+    the generated 4-4-2: a 4-2-4 without four forwards would field midfielders up front."""
+    out = {}
+    for pos in (form or {}).get("positions") or ():
+        ln = gen_teams.player_line(int(pos))
+        out[ln] = out.get(ln, 0) + 1
+    return out or None
+
+
 def fix_formation(team, teamid):
     """A stored team built by gen_teams carries formations = [its 4-4-2, id 1] and squad
-    .formation 1, which is 3-4-1-2 in the client's table: point it at the club's own entry."""
+    .formation 1, which is 3-4-1-2 in the client's table: point it at 4-4-2(1), the common shape
+    that matches the 11 slots the XI was generated in. Not at the club's own entry, although
+    team_formations lists that one first: the players are still laid out 4-4-2, and a cup side
+    takes the club's real shape from modules/tournaments.club_formation instead."""
     if team.pop("formations", None) is not None and team["squad"].get("formation") in (None, 1):
-        forms = team_formations(teamid)
-        if forms:
-            team["squad"]["formation"] = forms[0]["formationid"]
+        shape = default_formation(teamid)
+        if shape:
+            team["squad"]["formation"] = shape["formationid"]
 
 
 # Team color (user: "belum ada bonus stats pada saat memenuhi syarat tim/negara/ sesion").
@@ -2165,8 +2271,9 @@ def coach_me(st, slot):
     teamid = coach["teamid"]
     team["formations"] = team_formations(teamid)
     team["teamcolors"] = active_teamcolors(team)
-    if team["formations"] and team["squad"].get("formation") is None:
-        team["squad"]["formation"] = team["formations"][0]["formationid"]
+    shape = default_formation(teamid)  # a team that came back without one: the shape its slots are
+    if shape and team["squad"].get("formation") is None:
+        team["squad"]["formation"] = shape["formationid"]
     return {
         # _id: the Peringkat manajer tab finds my own row by it; hiderank: its "hide me" box
         "id": coach["_id"], "_id": coach["_id"], "hiderank": coach.get("hiderank", False),
@@ -2641,7 +2748,9 @@ def league_match_body(st, req, playtype):
     level = cpu_level(lg.get("difficultyselect", 10))  # master: +N cards, every one at LV.23
     match = new_match("League_2_league_MGR" if playtype == "mgr" else "League_2_league",
                       match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1]),
-                      match_side(graded_roster_team(opp, grade, level), opp))
+                      # colors=True: the CPU club plays with the club / nation / grade bonuses its
+                      # XI meets, the way my side does (it used to play with none at all)
+                      match_side(graded_roster_team(opp, grade, level), opp, colors=True))
     gs = match["gamesettings"]
     gs["home"] = req["home"] == teamid  # I am always the left side
     gs["kit"] = ["home", "away"] if gs["home"] else ["away", "home"]
