@@ -4692,9 +4692,15 @@ def ep_trade3_info(query, body):
 # shirt number needs the ticket too (LOCKERROOM_TICKET_BACKNUMBER_OVER).
 # --------------------------------------------------------------------------- #
 LR_TICKET = 801  # the client's own icon externalAssets/shop/801.png (a shirt and boots)
+# The Item saya tile prints staticdata.name verbatim -- no client language key is involved (the
+# locker room's own labels are LOCKERROOM_TICKET_*, this one is server data) -- so it follows the
+# server language: tr() reads LOCKERROOM.ticket.name from responses/localization.json and keeps
+# the Indonesian literal for the packs that have no entry. Chinese uses the client's own wording
+# for the ticket (LOCKERROOM_TICKET_DISC / LOCKERROOM_BACKNUMBER_USE_TICKET_TOP: 更衣室使用券).
 LR_TICKET_ITEM = {"_id": "lockerroomticket", "id": "lockerroomticket", "itemid": LR_TICKET, "remains": 1, "count": 1,
                   "expireable": True, "expired": False, "createat": 1483228800000, "expireat": VIP_UNTIL,
-                  "staticdata": {"itemid": LR_TICKET, "productid": LR_TICKET, "name": "Tiket locker room",
+                  "staticdata": {"itemid": LR_TICKET, "productid": LR_TICKET,
+                                 "name": tr("LOCKERROOM.ticket.name", "Tiket locker room"),
                                  "category": "LOCKERROOM", "type": "LOCKERROOM", "unit": "COUNT",
                                  "itemicon": LR_TICKET}}
 LR_COLORS = ",".join(map(str, range(1, 11)))  # LOCKERROOM_COLOR_1..10
