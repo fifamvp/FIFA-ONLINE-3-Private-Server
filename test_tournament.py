@@ -97,11 +97,14 @@ def check_config():
 
         meta = tournaments.tournament_meta(entry)
         assert meta["type"] == "wcpve" and meta["teamcount_desc"] == 4, meta
-        assert meta["joinable"]["allteams"] is True  # joinable_teams unset: the whole team wheel
+        # a nation cup narrows its picker to league 78: SORTNATION lists the clubs too (Item >
+        # Ganti tim needs them), so the wheel's national teams have to come from the whitelist
+        assert meta["joinable"]["allteams"] is False and meta["joinable"]["leagueids"] == [78], meta
         assert meta["bestrewards"][0][0]["count"] == 6000000  # reward = champion prize
         meta = tournaments.tournament_meta(pots_only, "pve")
         assert meta["type"] == "pve"  # what CupFrontScreen lists; the instance stays wcpve
         assert meta["joinable"]["allteams"] is False and meta["joinable"]["teamids"] == [5, 6], meta
+        assert "leagueids" not in meta["joinable"]  # "pots" wins over the default league 78
         assert meta["skin"] == "66"  # client asks trophies/t<trophy>.png + skins/<skin>
 
         assert tournaments.tournament_teamids() == [1, 2, 3, 4, 5, 6]
@@ -380,6 +383,11 @@ def check_club_cup():
         return
     fmt = entry["format"]
     names = fmt["group_names"]
+    # its pots are clubs: tournament_teamids() (entry=None) must not feed them to the national-team
+    # wheel, which is how Real Madrid ended up selectable under 国家代表 > 国家队
+    pids = {int(t[0]) for pot in entry["pots"] for t in pot.get("teams") or ()}
+    leaked = pids & set(tournaments.tournament_teamids())
+    assert not leaked, sorted(leaked)
     assert tournaments.tournament_size(entry) == len(names) * len(entry["pots"]), \
         "a `random` pot is a full pot on the tile"
     assert tournaments.tournament_meta(entry, "pve")["teamcount_desc"] == \

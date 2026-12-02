@@ -261,12 +261,24 @@ def main():
         assert side["team"]["teamcolors"] == tm["teamcolors"] and summ != side["team"]["summary"]["ovr"]
         res = next(p for p in st["teams"]["0"]["players"] if not hc.in_squad(st["teams"]["0"], p))
         assert not body(hc.ENDPOINTS["/transfer/offer"]("", json.dumps({"playerobjectid": hc.iid(res), "price": 1000}).encode()))["result"]
-        # club picker ("Tim lain"): nation -> league -> club lists agree; a club without a starter
+        # club picker ("Tim lain", Item > Ganti tim, the Friendly room's AI picker): nation ->
+        # league -> club lists agree; the national-team group (300) is there but last, so the
+        # club screens can actually reach a club; a club without a starter
         # file (Man City) gets its squad built on the fly; starter files carry name id + stars
         nations, leagues = (body(hc.ENDPOINTS[f"/static/db/{t}"]("", b"")) for t in ("SORTNATION", "SORTLEAGUE"))
         clubs = body(hc.ENDPOINTS["/static/db/SORTTEAM"]("", b""))
+        assert len(nations) > 1 and nations[-1] == 300 and 300 in nations, nations
+        assert leagues["300"] == [78] and clubs["78"], (leagues.get("300"), len(clubs.get("78") or []))
+        assert any(n != 300 and leagues[str(n)] and clubs[str(leagues[str(n)][0])] for n in nations)
         assert nations and all(clubs[str(lg)] for n in nations for lg in leagues[str(n)])
         assert not any(REST_OF_WORLD in ts for ts in clubs.values())  # not a club to pick
+        # issue: Item > Ganti tim picked 中国 and got "其他联赛". EA's junk bucket (76) holds clubs
+        # of five countries, so its players' most common nationality put the whole bucket under
+        # 中国. It is filed under 211 "其他地区" now, and never under a country at all.
+        assert 211 in nations and 76 in leagues["211"] and clubs["76"], (nations, leagues.get("211"))
+        assert all(76 not in leagues[str(n)] for n in nations if n != 211), leagues
+        if 155 in nations:  # China have a league of their own now (2012 中国足球协会超级联赛)
+            assert leagues["155"] == [2012] and clubs["2012"], (leagues.get("155"), clubs.get("2012"))
         # issue #30: Multiple > Rank's virtual managers, in LadderMatchController's shapes
         vms = hc.virtual_managers()
         assert len({m["name"] for m in vms}) == len(vms) >= hc.VM_COUNT and {m["grade"] for m in vms} <= set(range(1, 7))
@@ -733,6 +745,9 @@ def main():
                 out = m["side"]["right"]["team"]
                 assert out["teamcolors"], out["teamcolors"]
                 own = [c for c in out["teamcolors"] if c["teamcolorid"] == hc.TC_CLUB]
+                # its own club first: a player's card (and every club he played for before) brings
+                # a club color too, and sorting by teamid alone put 243 Real Madrid ahead of 457
+                # Real Sociedad just because 243 < 457 -- this assertion failed on those opponents
                 assert own and own[0]["teamid"] == out["teamid"]
                 for stage, nxt in (("created", "squad"), ("squad", "setting")):
                     pr = body(hc.route(f"/match/{m['id']}/player/ready")("", json.dumps({"ready": True, "stage": stage}).encode()))
@@ -1021,6 +1036,11 @@ def main():
         assert lri["100012"]["asset"] == 12 and lri["100012"]["option"] == "ADIDAS" and lri["1001"]["color"] == "1"
         tix = [i for i in hc.coach_me(hc._state(), 0)["items"] if i["itemid"] == 801]
         assert len(tix) == 1 and tix[0]["createat"] and tix[0]["expireat"] > time.time() * 1000
+        # the tile prints staticdata.name verbatim, so the name follows the server language
+        # (responses/localization.json's LOCKERROOM.ticket.name): 更衣室使用券 in chi, the
+        # Indonesian literal otherwise -- a missing chi entry would leave the Indonesian one
+        name = tix[0]["staticdata"]["name"]
+        assert name in ("Tiket locker room", "更衣室使用券") and (name == "更衣室使用券") == (hc.LANGUAGE == "chi"), name
         assert not body(hc.ENDPOINTS["/items/itemtodepot"]("", json.dumps({"moveitems": [tix[0]["_id"]]}).encode()))["result"]
         look = {"100012": {"id": "100012"}, "10": {"id": "10", "pos": "L", "clr": 3}, "nope": {"id": "nope"}}
         r = body(hc.route(f"/lockerroom/{xi_ids[0]}/itemset")("", json.dumps({"itemset": look, "_method": "PUT"}).encode()))
@@ -2563,6 +2583,34 @@ def main():
         assert (l2_now()["leagueid"], l2_now()["league"]["teams"][0]) == (53, 241)  # the first one's season is back
         st = hc._state(); st["league2"] = next(c for c in st["coaches"] if c["slot"] == 1)["clubdata"]["league2"]; hc._save(st)
         assert "league" not in l2_now() and l2_now()["teamid"] == 241
+        # Item > Ganti tim: the Liga season belongs to the club being left (its table and
+        # matchrecords name my teamid), so a club change starts it over -- the same club leaves it
+        # alone. It also fixes the old bug: 241 -> 243 (both LaLiga) kept the season and 243
+        # inherited 241's points.
+        start_l2()
+        assert l2_now().get("league") and l2_now()["teamid"] == 241
+        # a cup whose draw has me coaching the club I leave goes with it too: its group table, its
+        # bracket and every saved result name that club, and the client would keep offering it as
+        # "the cup I am playing" while the squad screen showed the old club. A national-team cup
+        # belongs to the nation the picker chose, so it stays.
+        cup = hc.new_cup(hc._state(), next(m for m in hc.CUPS if m["metaid"] == 1), 0)
+        nat = copy.deepcopy(cup); nat.update(_id="wc", metaid=10002, type="wcpve", nation=1343)
+        st = hc._state(); st.setdefault("cups", {}).update({cup["_id"]: cup, "wc": nat}); hc._save(st)
+        st = hc._state(); slot = hc._default_slot(st)
+        it = {"_id": "gantitim", "itemid": 3001, "remains": 3}
+        hc.my_coach(st).setdefault("items", []).append(it)
+        same = body(hc.ep_item_use("gantitim", "", json.dumps({"teamid": 241}).encode()))
+        assert same["result"] and "/league2/me" not in [r["uri"] for r in same["resources"]]
+        assert l2_now().get("league")  # the same club: season kept
+        st = hc._state()
+        # the reply carries /league2/me too: LeagueCupProxy keeps the body it read at login, so
+        # /coach/me alone left the old season on the Liga screen until the game was restarted
+        changed = body(hc.ep_item_use("gantitim", "", json.dumps({"teamid": 243}).encode()))
+        assert changed["result"] and "/league2/me" in [r["uri"] for r in changed["resources"]]
+        assert "league" not in next(r for r in changed["resources"] if r["uri"] == "/league2/me")["body"]
+        assert "league" not in l2_now() and l2_now()["teamid"] == 243  # new club, new season
+        assert l2_now()["difficultyselect"] == 10 and l2_now()["leagueid"] == 53  # ...preselected as before
+        assert list(hc._state()["cups"]) == ["wc"]  # the club cup went with the club, the WC stayed
         hc.STATE = live
         # the dynamic Market: a player's price moves day by day (the same for every grade), the band
         # goes to 105% (a slower buyer; the fee takes that back), the managers list bargains, the

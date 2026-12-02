@@ -163,11 +163,15 @@ def tournament_random_pool(entry, rnd):
 
 def tournament_teamids(entry=None):
     """The national teamids a configured cup fields, pot by pot (pot 1 = the seeds first, which is
-    the order the team wheel shows). entry=None gives the whole configured set. The pots, not
+    the order the team wheel shows). entry=None gives the whole configured set of *national* cups:
+    a scope-"club" cup's pots are clubs, and 欧冠's 24 of them used to land in SORTTEAM["78"], so
+    the national-team wheel ended with Real Madrid and Arsenal on it. The pots, not
     gen_teams.club_index, are the authority: club_index drops any side whose 14W cards lost
     nationalteamid (Brazil), and they are still in the draw."""
     out = []
     for e in ([entry] if entry is not None else tournament_config()):
+        if entry is None and (e.get("scope") or "nation") == "club":
+            continue
         for pot in e.get("pots") or ():
             for t in pot.get("teams") or ():
                 tid = int(t[0])
@@ -191,17 +195,28 @@ def tournament_meta(entry, list_type="wcpve"):
     team's own squad, and hides the squad screen's contract-extension button).
 
     joinable is not just a fee/flag bag: CupProxy hands it to TeamSelectionUtil.rearrangeData as
-    the picker's whitelist, which runs only while joinable.allteams is falsy and then keeps just
-    joinable.teamids. Leaving it true hands the picker SORTTEAM's whole league-78 list (every
-    nation with a playable squad plus the cups' pot teams, Brazil included), which is what a
-    private server wants: pick China or India and the draw files you in pot 4. A cup that should
-    only offer its own participants -- the real 32-team World Cup -- sets joinable_teams="pots"."""
+    the picker's whitelist, which runs while joinable.allteams is falsy, keeps leagueids'
+    leagues / teamids' teams and then rebuilds all three wheels from them. Leaving it true hands
+    the picker SORTTEAM's whole league-78 list (every nation with a playable squad plus the cups'
+    pot teams, Brazil included), which is what a private server wants: pick China or India and
+    the draw files you in pot 4. A cup that should only offer its own participants -- the real
+    32-team World Cup -- sets joinable_teams="pots".
+
+    A nation cup always narrows to league 78, because SORTNATION now lists every nation's clubs
+    too (the same wheels feed Item > Ganti tim, which needs them, see team_picker.ep_sortnation):
+    without the whitelist the picker would offer clubs for a national-team cup. leagueids, not
+    teamids, so the whole "国家队" league stays -- that is the list the wheel had before."""
     n = tournament_size(entry)
     meta = hc.cup_meta(entry["metaid"], entry["name"], entry.get("trophy"), entry.get("quality"),
                     entry.get("matchcount"), n or 32, entry.get("reward"))
     teams = tournament_teamids(entry)
     pots_only = teams and entry.get("joinable_teams") == "pots"
-    joinable = dict(meta["joinable"], allteams=False, teamids=teams) if pots_only else meta["joinable"]
+    if pots_only:
+        joinable = dict(meta["joinable"], allteams=False, teamids=teams)
+    elif entry.get("scope") == "nation":
+        joinable = dict(meta["joinable"], allteams=False, leagueids=[gen_teams.NATIONAL_LEAGUE])
+    else:
+        joinable = meta["joinable"]
     return dict(meta, type=list_type, teamselect=entry.get("teamselect"), skin=entry.get("skin"),
                 joinable=joinable)
 

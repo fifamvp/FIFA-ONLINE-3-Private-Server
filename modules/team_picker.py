@@ -1,7 +1,8 @@
 """Team picker: the nation -> league -> club wheels and the squad preview behind them.
 
-The client's "Tim lain" club creation (StartupTeamCreationScreen / TeamSelectionUtil) and the cup
-team picker (CupCreationScreen -> CupCreationTeamSelectionScene) are the same three steppers:
+The client's "Tim lain" club creation (StartupTeamCreationScreen / TeamSelectionUtil), the cup
+team picker (CupCreationScreen -> CupCreationTeamSelectionScene), Item > Ganti tim
+(TeamManagementTeamChangeScreen) and the Friendly room's AI picker are the same three steppers:
 SORTNATION [nationid] -> SORTLEAGUE {nationid: [leagueid]} -> SORTTEAM {leagueid: [teamid]}. This
 module answers them, and previews the squad under the cursor
 (/static/info/authentic/team/<licensed|all>/<teamid>).
@@ -62,13 +63,21 @@ REST_OF_WORLD = 999998  # FO3's team for players of unlicensed clubs (26 LIVE ha
 # labelled with one country. fifadb has no row for 300 and the client's NATIONNAMES_CHI names it
 # "国家代表", which reads as the group header we want -- used for league 78 only.
 NATION_PLACEHOLDER = 300
+# EA's junk buckets hold clubs of many countries at once: 76 "其他联赛" (Chinese, Greek, Czech,
+# Ukrainian, South African sides), 2028 "世界联赛" (legend elevens), 9998/9999 "其他球队 1/2".
+# Filing one under its players' most common nationality made 76 read "中国" -- 5 Chinese clubs in
+# it outnumbered every other country -- so Item > Ganti tim answered 中国 with "其他联赛". They
+# take NATIONNAMES_CHI 211 "其他地区" instead, and sit just before the national-team group.
+CATCH_ALL_LEAGUES = {76, 2028, 9998, 9999}
+CATCH_ALL_NATION = 211
 _CLUBS = []
 
 
 def club_index():
     """[(nationid, [(leagueid, [teamid])])] of clubs with a full 2017 squad, strongest first (by
-    their best eleven); a league's nation is its players' most common nationality. National
-    teams are league 78 with their players' nationalteamid as the squad (gen_teams.team)."""
+    their best eleven); a league's nation is its players' most common nationality, except the
+    national-team group (NATION_PLACEHOLDER) and the multi-country junk buckets (CATCH_ALL_NATION).
+    National teams are league 78 with their players' nationalteamid as the squad (gen_teams.team)."""
     if not _CLUBS:
         with closing(hc._db()) as c:  # current-season cards + 2017 cards of the players without one
             rows = c.execute(f"""SELECT p.spid, p.leagueid, p.teamid, p.nationalteamid, p.nationality, {hc.POSOVR}
@@ -96,26 +105,39 @@ def club_index():
         for lid, teams in leagues.items():
             teams.sort(reverse=True)
             # League 78 is not a country: label it with NATION_PLACEHOLDER ("国家代表") instead of
-            # its players' most common nationality (which made the wheel read "印度").
+            # its players' most common nationality (which made the wheel read "印度"). A junk
+            # bucket is no country either: "其他地区", never the majority nationality.
             nat = (NATION_PLACEHOLDER if lid == gen_teams.NATIONAL_LEAGUE
+                   else CATCH_ALL_NATION if lid in CATCH_ALL_LEAGUES
                    else nats[lid].most_common(1)[0][0])
             by_nation.setdefault(nat, []).append((teams[0][0], lid, [t for _, t in teams]))
-        # the national teams' nation last (they made it the strongest; the picker opens on the first).
+        # the national teams' nation last (they made it the strongest; the picker opens on the first)
+        # and the junk buckets just before it, so the wheel opens on a real league.
         # One assignment: two first builds at once (a request and presence_loop) give the same list
         _CLUBS[:] = [(n, [(lid, ts) for _, lid, ts in sorted(ls, reverse=True)])
                      for n, ls in sorted(by_nation.items(), key=lambda kv: (
-                         any(l[1] == gen_teams.NATIONAL_LEAGUE for l in kv[1]), -max(l[0] for l in kv[1])))]
+                         any(l[1] == gen_teams.NATIONAL_LEAGUE for l in kv[1]),
+                         any(l[1] in CATCH_ALL_LEAGUES for l in kv[1]),
+                         -max(l[0] for l in kv[1])))]
     return _CLUBS
 
 
 def ep_sortnation(query, body):
-    """SORTNATION: the 3-wheel picker's first wheel. CupCreationScreen is the only client
-    screen carrying the three SORT urls (checked: no other SWF in the archives contains
-    SORTNATION/SORTLEAGUE/SORTTEAM), and the only cup that opens the picker is the World Cup
-    tile, whose teams are all national teams (league 78). So the wheel offers that one entry --
-    NATION_PLACEHOLDER (NATIONNAMES_CHI 300 "国家代表") -- and the player cannot scroll to a
-    club group."""
-    return hc._json([NATION_PLACEHOLDER])
+    """SORTNATION: the 3-wheel picker's first wheel -- every nation that has clubs, strongest
+    group first, the junk buckets ("其他地区", CATCH_ALL_NATION) next to last, and the
+    national-team group (NATION_PLACEHOLDER, "国家代表") last.
+
+    Two screens drive the same three tables and send an identical request (no query, and the
+    client caches them for the whole session), so one body has to serve both:
+
+    * CupCreationScreen -- a cup's team picker. It narrows itself with the cup's joinable
+      whitelist: tournament_meta() hands a national cup allteams=false + leagueids=[78], and
+      TeamSelectionUtil.rearrangeData() rebuilds all three wheels from the kept teams, so the
+      picker still shows "国家代表 / 国家队 / SORTTEAM 的 78 那一列" and never a club.
+    * TeamManagementTeamChangeScreen (Item > Ganti tim) and the Friendly room's AI picker --
+      no whitelist, so they get the clubs they are for. The first wheel used to be [300], which
+      left the change-team screen able to pick national teams only."""
+    return hc._json([n for n, _ in club_index()])
 
 
 def ep_sortleague(query, body):

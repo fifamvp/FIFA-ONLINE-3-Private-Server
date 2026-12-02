@@ -150,6 +150,14 @@ Added, passing the tests but not yet checked in the client:
   league, rival, stadium, year built and capacity, and your player in the new club's kit with
   birth date, height and weight. The server's club info had none of these, and without the kit
   the 3D player was never drawn.
+- **Ganti tim starts the Liga over**: the season's table and match records name the club you were
+  playing as, so changing club kept the old season running (and a switch inside the same league
+  handed the new club the old club's points). The item now drops the season and the creation
+  screen comes back with the difficulty you picked last time; picking the same club changes
+  nothing. The reply also refreshes `/league2/me`, so the Liga screen shows the creation front
+  right away instead of the old table until a restart. A cup drawn with that club goes too (the
+  client kept offering it as the cup you are playing while its squads named the old club); a
+  World Cup / Euro belongs to the national team the picker chose, so it stays.
 - **Camera height and zoom can be changed** (issue #24): in Opsi > Kamera setting the Customise gauges
   (height and zoom; zoom, speed and swing for the Pro camera) had no value and could not be
   changed, because the server sent an empty camera setting. They now start at 10 (of 20).

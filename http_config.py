@@ -681,7 +681,9 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False):
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
     team["players"].sort(key=lambda p: p["_id"] not in in18)
     # team color for the user's side always, for an AI side only when the caller asks (colors):
-    # an AI side is a whole club, so its club color is +4 for free
+    # an AI side is a whole club, so its club color is +4 for free. teamid first, because
+    # active_teamcolors lists the side's own club before the ones its cards came from.
+    team["teamid"] = teamid
     team["teamcolors"] = active_teamcolors(team) if (user or colors) else []
     if user:  # my working staff: native boosts the players from these two lists
         team.update(staff_match(staff_team(raw)))
@@ -1903,7 +1905,13 @@ def active_teamcolors(team):
         for k in keys:
             counts[k] = counts.get(k, 0) + 1
     out = []
-    for (cid, teamid), n in sorted((k, n) for k, n in counts.items() if k[0] != "special"):
+    # the side's own club first, then the other clubs its cards came from (a loaned player keeps a
+    # color for the club on his card and for the ones he played for before). teamid ascending was
+    # the rule before, which put Real Madrid before Real Sociedad just because 243 < 457 (a Liga
+    # side's team colors then read as somebody else's club).
+    own = int(team.get("teamid") or 0)
+    for (cid, teamid), n in sorted(((k, n) for k, n in counts.items() if k[0] != "special"),
+                                   key=lambda kn: (kn[0][0], kn[0][1] != own, kn[0][1])):
         i = _tc_tier(TC_CLUB_GROUPS if cid == TC_CLUB else TC_GROUPS, n)
         if i is not None and teamid > 0:
             out.append({"teamcolorid": cid, "boostindex": i, "teamid": teamid})
@@ -3430,6 +3438,15 @@ def cup_pool(metaid, mine):
 def cup_team(st, teamid, mine_id=None):
     me = my_teamid(st) if mine_id is None else mine_id
     return {"teamid": teamid, "coach": coach_id(_default_slot(st)) if teamid == me else None}
+
+
+def cup_side_teamid(cup):
+    """The teamid the cup's draw has me coaching: a tournament keeps it in `nation` (a national
+    team, or my club for a scope-"club" cup like the Champions League), a club cup only on the one
+    team whose `coach` is me. None when the cup names no side of mine."""
+    if cup.get("nation") is not None:
+        return int(cup["nation"])
+    return next((int(t["teamid"]) for t in cup.get("teams") or () if t.get("coach")), None)
 
 
 def new_cup(st, meta, difficulty):
@@ -5599,6 +5616,21 @@ def use_item(st, slot, coach, it, req):
         teamid = int(req.get("teamid") or 0)
         if not roster(teamid)["team"]["players"]:
             return {"result": False, "reason": "ITEM_USE_ERROR"}
+        if teamid != int(coach.get("teamid") or 0):
+            # The Liga season belongs to the club being left: its table and matchrecords name my
+            # teamid, so the new club either inherited the old one's points (a switch inside the
+            # same league kept the whole season running) or the season sat in the state while
+            # /league2/me hid it (another league). A club change starts it over; the creation
+            # screen keeps the difficulty that was picked last time, like PUT /league2/abandon.
+            st["league2"] = {"difficultyselect": (st.get("league2") or {}).get("difficultyselect", 10)}
+            # Same for a cup whose draw has me coaching the club I leave: the group table, the
+            # knockout bracket and every saved result name it, and the client would offer it as
+            # "the cup I am playing" while the squad screen shows the old club. A national-team
+            # cup is about the nation the picker chose (cup_side_teamid returns it), so it stays.
+            old = int(coach.get("teamid") or 0)
+            for cid in [cid for cid, cup in (st.get("cups") or {}).items()
+                        if cup_side_teamid(cup) == old]:
+                del st["cups"][cid]
         coach["teamid"] = teamid
     elif typ == "PLAYER_EXP_CAPSULE":  # the players ExpCapsuleSelectingPage lists: below the max level, lv, season
         p = next((p for p in st["teams"][str(slot)]["players"] if iid(p) == str(req.get("targetid"))), None)
@@ -5626,10 +5658,18 @@ def ep_item_use(item_id, query, body):
     it = next((i for i in coach.get("items", []) if i["_id"] == item_id and i["remains"] > 0), None)
     req = json.loads(body or b"{}")
     if it is not None and it["itemid"] in ITEMS:
+        before = my_teamid(st)
         out = use_item(st, slot, coach, it, req)
         if out["result"]:
             _save(st)
-        return _json({**out, "resources": coach_me_resources(st, slot)})
+        res = coach_me_resources(st, slot)
+        if my_teamid(st) != before:
+            # Ganti tim: the Liga screen keeps the /league2/me body it read at login, so dropping
+            # the season in use_item is invisible until a restart (LeagueCupProxy.onChangeResource
+            # is what rebuilds the calendar and the menu's season front). Push it with the club
+            # resource: /coach/me alone only refreshes the squad.
+            res += l2_resources(st)
+        return _json({**out, "resources": res})
     if it is None or it["itemid"] not in PACKS:
         return _json({"result": False, "reason": "INVALID_ITEM"})
     if len(team["players"]) >= MAX_PLAYERS:
