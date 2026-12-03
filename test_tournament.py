@@ -862,6 +862,21 @@ def check_squads():
     hulk = next(p for p in mine["players"] if p.get("jerseyname") == "Hulk")
     assert str(mine["squad"]["captain"]) == str(hulk["spid"]), "teams.<id> lost to defaults"
 
+    # the club layer (teams.<id>: Real Madrid) hands its cards out as ints, like gen_teams and the
+    # canned responses files. apply_lineup keyed everything by text instead, so the quick-creation
+    # cut in hc.ep_new_team (int spids from the client) dropped the whole squad.positions and the
+    # client threw AS3 #1010 in PlayerListUtil.createPlayerList (new account -> Real Madrid,
+    # 2026-12-03). A cut to 18 of the 23 must still leave an XI.
+    club = hc.roster(243)["team"]
+    assert club["squad"]["positions"], "Real Madrid's configured squad has no XI"
+    assert all(isinstance(p["spid"], int) for p in club["squad"]["positions"]), \
+        "squad.positions must key a card by int spid"
+    assert all(isinstance(p["spid"], int) for p in club["players"]), \
+        "players must key a card by int spid"
+    fast = {str(p["spid"]) for p in club["players"][:18]}
+    assert [p for p in club["squad"]["positions"] if str(p["spid"]) in fast], \
+        "the quick-creation cut kept no XI slot"
+
 
 # --------------------------------------------------------------------------- #
 # 6. endpoints: the exact calls the cup screens make

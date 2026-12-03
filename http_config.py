@@ -277,11 +277,22 @@ def ep_new_team(slot, query, body):
     # body on as the new club and reads data.team.players ("could not take the random
     # players!" otherwise). Built from gen_teams.py's roster file for that team.
     req = json.loads(body or b"{}")
-    chosen = set(req.get("spids", []))
-    team = roster(int(req.get("id") or 0))["team"]
-    team["players"] = [p for p in team["players"] if p["spid"] in chosen]
-    team["squad"]["positions"] = [p for p in team["squad"]["positions"] if p["spid"] in chosen]
-    fix_formation(team, int(req.get("id") or 0))
+    teamid = int(req.get("id") or 0)
+    # Compare as text: gen_teams numbers players/spids as ints and the canned responses files do
+    # too, but a club with a hand-written lineup (config/squads.json, currently Real Madrid) gets
+    # its squad.positions from modules.tournaments.apply_lineup, where every spid is a string. A
+    # type-strict filter therefore dropped all 18 slots and the client threw AS3 #1010 in
+    # PlayerListUtil.createPlayerList (new account -> quick creation -> Real Madrid, 2026-12-03).
+    chosen = {str(s) for s in req.get("spids") or ()}
+    team = roster(teamid)["team"]
+    players = [p for p in team["players"] if str(p["spid"]) in chosen]
+    positions = [p for p in team["squad"]["positions"] if str(p["spid"]) in chosen]
+    if players and positions:
+        team["players"] = players
+        team["squad"]["positions"] = positions
+    # else: the body named cards this club no longer fields -- keep the whole roster rather than an
+    # XI-less squad, which the client draws with AS3 #1010
+    fix_formation(team, teamid)
     st = _state(); st["teams"][str(slot)] = team; _save(st)
     return _json({"result": True, "team": team})
 

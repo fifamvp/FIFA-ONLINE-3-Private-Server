@@ -684,6 +684,15 @@ def apply_lineup(team, entry, teamid):
         kick = [k for k in kick if k in xi_ids]  # owned_team drops a taker who is not in the XI
         if kick:
             sq["kickers"] = (kick + [""] * hc.KICKERS)[:hc.KICKERS]
+    # spids travel as ints everywhere else (gen_teams.py and the responses files the client has
+    # always read), while every lookup above keys them as text. Hand them out as ints so a caller
+    # comparing `p["spid"] in <ints>` (http_config.ep_new_team's quick-creation cut) keeps them.
+    for p in (team.get("squad") or {}).get("positions") or ():
+        if isinstance(p.get("spid"), str) and p["spid"].isdigit():
+            p["spid"] = int(p["spid"])
+    for p in team.get("players") or ():
+        if isinstance(p.get("spid"), str) and p["spid"].isdigit():
+            p["spid"] = int(p["spid"])
     return team
 
 
