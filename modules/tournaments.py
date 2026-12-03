@@ -828,6 +828,132 @@ def tournament_draw(entry, mine_teamid, seed=None):
     return [[groups[g][pi] for pi in range(len(dealt))] for g in range(len(names))]
 
 
+# group_schedule is written as one letter per group matchday, read as the player's own home (H)
+# and away (A) games: "HAHAAH" is 主客主客客主. The circle has two ways to lay out the second
+# cycle -- "mirror" replays the first cycle's opponent order (A,B,C then A,B,C), "return" starts
+# with the opponent just played (A,B,C then C,A,B) -- and the letters pick between them, because a
+# return leg must switch sides: "HAHAHA" only fits mirror, "HAHAAH" only fits return.
+GROUP_ORDERS = ("mirror", "return")
+
+
+def group_round_index(r, per, order="mirror"):
+    """Which of league_round's fixture sets matchday `r` shows.
+
+    r < per is the first cycle exactly as the circle dealt it; the second half of that circle
+    (r >= per) is the same pairings with home and away swapped. `order` only decides which of
+    those return rounds comes first: "mirror" keeps the first cycle's opponent order, "return"
+    begins with the last opponent (4-team groups, per 3: A,B,C then C,A,B)."""
+    if per <= 0:
+        return r
+    if r < per:
+        return r
+    first = per - 1 if order == "return" else 0
+    return per + (r - per + first) % per
+
+
+def group_return_legs(per, nrounds, order="mirror"):
+    """{matchday: the matchday it is the return leg of}, 0-based. Empty without a second cycle."""
+    index = [group_round_index(r, per, order) for r in range(nrounds)]
+    legs = {}
+    for r, i in enumerate(index):
+        if i >= per and i - per in index:
+            legs[r] = index.index(i - per)
+    return legs
+
+
+def group_schedule(fmt, per, nrounds):
+    """(order, sides) from format.group_schedule: the circle order plus the player's H/A string.
+
+    sides is None when the key is absent. The letters must fit the return legs -- a club never
+    keeps the same side when it meets the same opponent again -- and that is what picks the order
+    mirror or return describes."""
+    spec = str(fmt.get("group_schedule") or "").strip().upper()
+    if not spec:
+        return "mirror", None
+    sides = spec.replace("主", "H").replace("客", "A")
+    if len(sides) != nrounds or set(sides) - set("HA"):
+        raise ValueError("format.group_schedule=%r: 要 %d 个字母（H=主场, A=客场），例如 %s"
+                         % (spec, nrounds, "HA" * (nrounds // 2) + "H" * (nrounds % 2)))
+    worst = None
+    for order in GROUP_ORDERS:
+        legs = group_return_legs(per, nrounds, order)
+        bad = [(first, r) for r, first in sorted(legs.items()) if sides[r] == sides[first]]
+        if not bad:
+            return order, sides
+        if worst is None or len(bad) < len(worst):
+            worst = bad
+    raise ValueError("format.group_schedule=%r: 第 %d 轮和第 %d 轮是同一个对手，主客必须一主一客"
+                     % (spec, worst[0][0] + 1, worst[0][1] + 1))
+
+
+def balance_home_away(rounds, budget=20000, pin=None):
+    """Rewrite each fixture's sides so a team repeats home (or away) in consecutive matchdays as
+    rarely as possible. Only homeidx/awayidx of a leg changes: every pair still meets once at home
+    and once away, and the pairings are untouched.
+
+    `pin` = (team index, "HAH..") holds that one club to the sides the config asked for; every
+    other club is still optimised around it.
+
+    Perfect alternation does not exist for a double round-robin. With four teams and every pair
+    home-and-away, no ordering of the matchdays lets all four alternate -- brute force over all
+    orderings and orientations finds nothing -- so one repeat per team is the floor, and the search
+    below reaches it (the dealt order usually leaves 2-3 per team)."""
+    team, sides = pin if pin else (None, "")
+
+    def pinned(h, a, i):
+        """True when the fixture has to be turned around to obey the pin in matchday i."""
+        return team is not None and team in (h, a) and ((h == team) != (sides[i] == "H"))
+
+    def cost_of(oriented):
+        last, cost = {}, 0
+        for rnd in oriented:
+            for h, a in rnd:
+                if None in (h, a):
+                    continue
+                cost += (last.get(h) == "H") + (last.get(a) == "A")
+                last[h], last[a] = "H", "A"
+        return cost
+
+    start = [[(a, h) if pinned(h, a, i) else (h, a) for h, a in rnd]
+             for i, rnd in enumerate(rounds)]
+    best = {"cost": cost_of(start), "rounds": start, "left": budget}
+
+    def walk(i, last, first, cost, out):
+        if cost >= best["cost"] or best["left"] <= 0:
+            return
+        if i == len(rounds):
+            best.update(cost=cost, rounds=[list(r) for r in out])
+            return
+        for flip in range(1 << len(rounds[i])):
+            nlast, nfirst, add, ok = dict(last), dict(first), 0, True
+            oriented = []
+            for k, (h, a) in enumerate(rounds[i]):
+                best["left"] -= 1
+                if None in (h, a):
+                    oriented.append((h, a))
+                    continue
+                if flip >> k & 1:
+                    h, a = a, h
+                if pinned(h, a, i):  # the config owns this side
+                    ok = False
+                    break
+                key = frozenset((h, a))
+                if key in nfirst and nfirst[key] == h:  # the return leg must switch sides
+                    ok = False
+                    break
+                nfirst.setdefault(key, h)
+                add += (nlast.get(h) == "H") + (nlast.get(a) == "A")
+                nlast[h], nlast[a] = "H", "A"
+                oriented.append((h, a))
+            if ok:
+                out.append(oriented)
+                walk(i + 1, nlast, nfirst, cost + add, out)
+                out.pop()
+
+    walk(0, {}, {}, 0, [])
+    return best["rounds"]
+
+
 def new_tournament_cup(st, entry, difficulty, mine_teamid, seed=None):
     """A tournament instance, cup-shaped so CupProxy/CupMainScreen render it: one round-robin
     phase of len(format.group_names) groups (format.group_rounds rounds each, one team of every
@@ -836,18 +962,34 @@ def new_tournament_cup(st, entry, difficulty, mine_teamid, seed=None):
     fmt = dict(entry.get("format") or {})
     names = fmt.get("group_names") or "ABCDEFGH"
     size = int(fmt.get("group_size") or len(entry.get("pots") or ()))
-    rounds = int(fmt.get("group_rounds") or max(1, size - 1))
+    nrounds = int(fmt.get("group_rounds") or max(1, size - 1))
+    # league_round pads an odd group with a bye, so one full cycle is size + size % 2 - 1 rounds
+    per = size + size % 2 - 1
+    order, sides = group_schedule(fmt, per, nrounds)
     teams = tournament_draw(entry, mine_teamid, seed)
-    groups = [{"name": f"Grup {names[g]}", "id": names[g],
-               "teams": [hc.cup_team(st, t[0], mine_teamid) for t in teams[g]],
-               "rounds": [{"shuffle": r == 0, "pairs": [{"legs": [{"homeidx": h, "awayidx": a}]}
-                                                       for h, a in hc.league_round(list(range(size)), r)]}
-                          for r in range(rounds)]} for g in range(len(teams))]
+    groups = []
+    for gi, seat in enumerate(teams):
+        plan = [[tuple(p) for p in hc.league_round(list(range(size)),
+                                                  group_round_index(r, per, order))]
+                for r in range(nrounds)]
+        # the letters describe my club's own matchdays, so only my group is held to them
+        mine = next((i for i, t in enumerate(seat) if t[0] == mine_teamid), None)
+        pin = (mine, sides) if sides and mine is not None else None
+        if nrounds > per or pin:
+            # a return leg already has to switch sides; re-pick which side each fixture starts on
+            # so home and away change as often as possible between matchdays
+            plan = balance_home_away(plan, pin=pin)
+        groups.append({"name": f"Grup {names[gi]}", "id": names[gi],
+                       "teams": [hc.cup_team(st, t[0], mine_teamid) for t in seat],
+                       "rounds": [{"shuffle": r == 0,
+                                   "pairs": [{"legs": [{"homeidx": h, "awayidx": a}]}
+                                             for h, a in rnd]}
+                                  for r, rnd in enumerate(plan)]})
     cupid = f"{int(time.time()):08x}{os.urandom(8).hex()}"
     cup = {"_id": cupid, "metaid": entry["metaid"], "name": entry["name"], "type": "wcpve",
            "nation": mine_teamid, "difficulty": difficulty, "scope": entry.get("scope") or "nation",
            "format": fmt, "current": {"phase": 0, "round": 0, "leg": 0},
-           "phases": [{"system": "round-robin", "name": "PVECUP_PROG_LEAGUE", "maxrounds": rounds, "groups": groups}],
+           "phases": [{"system": "round-robin", "name": "PVECUP_PROG_LEAGUE", "maxrounds": nrounds, "groups": groups}],
            "coaches": [{"_id": hc.coach_id(hc._default_slot(st)), "state": "playing"}],
            "teams": [hc.cup_team(st, t[0], mine_teamid) for grp in teams for t in grp]}
     hc.cup_refresh_stats(cup)

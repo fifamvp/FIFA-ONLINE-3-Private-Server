@@ -186,6 +186,11 @@ def check_shipped_config():
         assert e.get("scope", "nation") in ("nation", "club"), e["name"]
         assert int(fmt.get("knockout_legs") or 1) in (1, 2), e["name"]
         assert int(fmt.get("final_legs") or 0) in (0, 1, 2), e["name"]
+        # group stage: group_schedule is one letter per matchday (H = home, A = away) and must be
+        # playable -- a return leg never keeps the same side, which is what picks the round order
+        gsize = int(fmt.get("group_size") or len(e.get("pots") or ()))
+        tournaments.group_schedule(fmt, gsize + gsize % 2 - 1,
+                                   int(fmt.get("group_rounds") or max(1, gsize - 1)))
         if e.get("scope") == "club":
             # my own club is seated by the draw, so no picker: "user" is what makes the client
             # skip it (a club picker would ask for a licensed national team)
@@ -260,6 +265,104 @@ def check_qualifiers():
     _, pairs = tournaments.tournament_qualifiers(cup, {"qualify_per_group": 2, "best_thirds": 1,
                                                        "knockout_pairs": [[0, 2], [1, 3], [4, 4]]})
     assert pairs == [[0, 2], [1, 3], [4, 4]]  # the config's pairs, as lists
+
+
+def check_group_rounds():
+    """group_rounds 6 is the double round-robin as six matchdays, and group_schedule writes my own
+    six letters (H = home, A = away). The letters also pick which return leg comes first: a return
+    leg must switch sides, so "HAHAHA" only fits the mirror order while "HAHAAH" only fits the
+    rotated one (A,B,C then C,A,B -- straight back to the opponent just played)."""
+    teams, per, n = [0, 1, 2, 3], 3, 6
+    R = hc.league_round
+
+    def plan_of(order):
+        return [[tuple(p) for p in R(teams, tournaments.group_round_index(r, per, order))]
+                for r in range(n)]
+
+    def sides(plan):
+        return {t: "".join("H" if h == t else "A" for rnd in plan for h, a in rnd if t in (h, a))
+                for t in teams}
+
+    def opponents(order):
+        out = []
+        for h, a in (p for r in range(n) for p in R(teams, tournaments.group_round_index(r, per, order))):
+            if 0 in (h, a):
+                out.append(a if h == 0 else h)
+        return out
+
+    # the config key is absent: mirror, no pin
+    assert tournaments.group_schedule({}, per, n) == ("mirror", None)
+    # the letters decide the order, and the first cycle is whatever the circle dealt
+    for letters, order in (("HAHAHA", "mirror"), ("HAHAAH", "return"), ("AHHAHA", "return"),
+                           ("HHHAAA", "mirror")):  # the last one fits both: mirror wins
+        assert tournaments.group_schedule({"group_schedule": letters}, per, n) == (order, letters)
+    for broken in ("HHHHHH", "HAHAH", "HAHAHX", "return"):
+        try:
+            tournaments.group_schedule({"group_schedule": broken}, per, n)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("group_schedule=%r should not be playable" % (broken,))
+
+    first = opponents("mirror")[:per]
+    assert opponents("mirror")[per:] == first, "mirror replays the first cycle"
+    for order in tournaments.GROUP_ORDERS:
+        assert opponents(order)[:per] == first, "the first cycle never moves"
+        assert sorted(opponents(order)) == sorted(first * 2), "the same three opponents, twice each"
+        # every pair still meets once at home and once away
+        met = {}
+        for h, a in (p for rnd in plan_of(order) for p in rnd):
+            met.setdefault(frozenset((h, a)), []).append((h, a))
+        assert len(met) == 6 and all(v[0] == v[1][::-1] for v in met.values()), (order, met)
+    # 4-team group whose first cycle is A,B,C: the rotated order opens with C (C,A,B)
+    assert opponents("return")[per:] == [first[2], first[0], first[1]], opponents("return")
+
+    # new_tournament_cup re-picks the sides: same pairings, every return leg still switches sides,
+    # and consecutive same-side matchdays drop. Perfect alternation has no solution for a 4-team
+    # double round robin, so one repeat per team (4 per group) is the floor.
+    def repeats(rounds):
+        total, per_team = 0, {}
+        for t in teams:
+            seq = [h == t for rnd in rounds for h, a in rnd if t in (h, a)]
+            per_team[t] = [i for i in range(len(seq) - 1) if seq[i] == seq[i + 1]]
+            total += len(per_team[t])
+        return total, per_team
+
+    for order in tournaments.GROUP_ORDERS:
+        plan = plan_of(order)
+        balanced = tournaments.balance_home_away(plan)
+        assert [[frozenset(p) for p in rnd] for rnd in balanced] == \
+               [[frozenset(p) for p in rnd] for rnd in plan], "balanced must not move a pairing"
+        met = {}
+        for rnd in balanced:
+            for h, a in rnd:
+                met.setdefault(frozenset((h, a)), []).append((h, a))
+        assert all(v[0] == v[1][::-1] for v in met.values()), (order, met)
+        total, per_team = repeats(balanced)
+        assert 4 <= total <= repeats(plan)[0], (order, repeats(plan)[0], total)
+        if order == "return":  # the order the shipped 310 uses
+            assert total == 4, total
+            # one repeat per team, and only ever on the 2nd/3rd or the 4th/5th matchday: a team
+            # with the latter reads 主客主 → 客客主 (the opponent just played comes back first and
+            # the return leg flips sides). Two teams get each shape -- every other split needs a
+            # third repeat, which brute force over all 64 legal orientations confirms.
+            assert sorted(i for v in per_team.values() for i in v) == [1, 1, 3, 3], per_team
+
+    # a pinned club keeps exactly the letters the config asked for, whoever it is in the group
+    for seat in teams:
+        pinned = tournaments.balance_home_away(plan_of("return"), pin=(seat, "HAHAAH"))
+        assert sides(pinned)[seat] == "HAHAAH", (seat, sides(pinned))
+        assert [[frozenset(p) for p in rnd] for rnd in pinned] == \
+               [[frozenset(p) for p in rnd] for rnd in plan_of("return")], "the pin moves no pairing"
+        assert repeats(pinned)[0] == 4, repeats(pinned)  # the pin still leaves the floor reachable
+        met = {}
+        for rnd in pinned:
+            for h, a in rnd:
+                met.setdefault(frozenset((h, a)), []).append((h, a))
+        assert all(v[0] == v[1][::-1] for v in met.values()), (seat, met)
+    # my own six letters, in order: 主 A 客 B 主 C | 客 C 客 A 主 B
+    mine = sides(tournaments.balance_home_away(plan_of("return"), pin=(0, "HAHAAH")))[0]
+    assert mine == "HAHAAH" and mine[3] != mine[2], mine
 
 
 def check_engine():
@@ -921,6 +1024,7 @@ def main():
     run("shipped config", check_shipped_config)
     run("draw", check_draw)
     run("qualifiers", check_qualifiers)
+    run("group rounds", check_group_rounds)
     run("engine", check_engine)
     run("club cup", check_club_cup)
     run("lineup", check_lineup)
