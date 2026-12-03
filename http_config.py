@@ -3345,8 +3345,11 @@ def cup_meta(metaid, name, trophy, quality, matchcount, teams, reward):
             "joinable": {"fee": 0, "igr": False, "vip": 0, "allteams": True, "dayofweek": [1, 1, 1, 1, 1, 1, 1]}}
 
 
-CUPS = [cup_meta(1, "European Champions Cup", "66", 4, 6, 16, 6000000),  # 3 group + QF/SF/F
-        cup_meta(2, "South American Cup", "300000", 3, 6, 16, 4000000)]
+# The cup tile prints the client's own PVE_CUP_MATCH_TITLE_<metaid>, but the name in the body of
+# /cup/list is server text, so it follows the server language like the other hardcoded strings.
+# The Chinese values are the client's own titles for metaid 1 and 2 (13/14 欧冠 / 欧洲大师赛).
+CUPS = [cup_meta(1, tr("CUPS.1.name", "European Champions Cup"), "66", 4, 6, 16, 6000000),  # 3 group + QF/SF/F
+        cup_meta(2, tr("CUPS.2.name", "South American Cup"), "300000", 3, 6, 16, 4000000)]
 
 # Cup AI sides field +1 cards. An AI squad is built straight from fifadb (gen_teams), and a raw
 # card list carries no grade, which the client reads as +0 -- an unenhanced card with no boost.

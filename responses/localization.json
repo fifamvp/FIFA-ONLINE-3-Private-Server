@@ -1,5 +1,7 @@
 {
   "chi": {
+    "CUPS.1.name": "欧洲俱乐部杯",
+    "CUPS.2.name": "南美俱乐部杯",
     "ITEMS.501.name": "幸运EP",
     "ITEMS.501.description": "打开卡片：获得 10.000 - 1.000.000 EP。",
     "ITEMS.50029.name": "幸运EP（上限2000万）",
