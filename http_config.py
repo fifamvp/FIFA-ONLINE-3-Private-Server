@@ -2326,7 +2326,11 @@ def coach_me(st, slot):
         # it is missing, so Tim Cadangan cards (packs, trades) could never reach Tim inti/Formasi
         "club": {"clubid": club_id(st)}, "uimode": 0, "limits": {"cups": 3, "players": MAX_PLAYERS, "baseplayers": MAX_PLAYERS,
                                              "firstTeam": FIRST_TEAM_MAX},
-        "transferfavorites": [], "currdivision": "",
+        # CoachProxy.favorite: the Market's favorite list ({spid, grade} rows, POST
+        # /transfer/favorites). The Favorit tab (TransferPurchaseFavoriteTabPage) expands them
+        # through staticdata, and every row's star reads isFavoritePlayer() against it, so an
+        # empty list here made the star a no-op.
+        "transferfavorites": coach_favorites(coach), "currdivision": "",
         # Manager > Info Manager > "Hasil tanding multiplayer": my Rank matches (ladder_record)
         "multiplay": coach.get("multiplay", []),
         # playlimit {modeid: {playcount}}: Liga's Mulai/Simulasi buttons compare playcount with
@@ -3780,6 +3784,57 @@ def ep_transfer_top(position, query, body):
 def ep_transfer_search(spid, query, body):
     """GET /transfer/search/<spid>: that card's rows (market_rows); [] if not tradeable."""
     return _json(market_rows(int(spid)))
+
+
+FAVORITE_MAX = 30  # TransferUtil.MAX_FAVORITE_LIMIT, the Favorit tab's "/ 30"
+
+
+def coach_favorites(coach):
+    """The manager's Market favorites: [{spid, grade}], the shape CoachProxy.favorite holds and
+    the Favorit tab (TransferPurchaseFavoriteTabPage) expands through PlayerListUtil.
+    expandPlayersStaticData: it only reads spid (static data) and grade (the +N badge)."""
+    return coach.setdefault("transferfavorites", [])
+
+
+def ep_transfer_favorites(query, body):
+    """POST /transfer/favorites {add|remove: [[spid, grade]]}: the star of a Market row
+    (TransferUtil.sendFavorites -> addFavorites / removeFavorites; grade is already ||= 1).
+    The list is kept on the coach and goes back out in /coach/me's transferfavorites; the reply
+    carries /coach/me so the stars and the Favorit tab see it at once (that post's own callback
+    only re-enables the checkbox, it never invalidates). GET /transfer/favorites -> the list.
+    Past the 30-card limit: {reason: "exceed favorites limit"}, the one failure the client knows
+    (EXCEED_FAVORITES_LIMIT); the row is left out and the rest still applies."""
+    st = _state()
+    slot = _default_slot(st)
+    favs = coach_favorites(next(c for c in st["coaches"] if c["slot"] == slot))
+    try:
+        req = json.loads(body or b"{}")
+    except ValueError:
+        req = {}
+    changed = False
+    ops = (("remove", req.get("remove")), ("add", req.get("add"))) if isinstance(req, dict) else ()
+    for op, rows in ops:
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, list) or not row:
+                continue
+            key = (int(row[0]), int(row[1]) if len(row) > 1 and row[1] else 1)
+            hit = next((f for f in favs if (f["spid"], f["grade"]) == key), None)
+            if op == "remove":
+                if hit is not None:
+                    favs.remove(hit)
+                    changed = True
+            elif hit is None:
+                if len(favs) >= FAVORITE_MAX:
+                    if changed:
+                        _save(st)
+                    return _json({"result": False, "reason": "exceed favorites limit"})
+                favs.append({"spid": key[0], "grade": key[1]})
+                changed = True
+    if changed:
+        _save(st)
+    if not (body or b"").strip():  # a GET, not one of the two writes
+        return _json(favs)
+    return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
 
 def add_player(team, spid, grade=1):
@@ -10202,6 +10257,7 @@ ENDPOINTS.update({
     "/league2/leader/cup": lambda q, b: _json({k: [] for k in (*LINES, "ratings", "goals", "assists", "tackles", "passes", "saves")}),
     "/cup/list": ep_cup_list, "/cup/record": ep_cup_record, "/cup/new": ep_cup_new,
     "/transfer/offer": ep_transfer_offer, "/transfer/my/offer/list": ep_offer_list,
+    "/transfer/favorites": ep_transfer_favorites,
     "/transfer/my/boostfactor": lambda q, b: _json(NO_BOOST),
     "/players/trade/proposal": ep_trade_proposal, "/players/trade/contract": ep_trade_contract,
     "/players/trade2/proposal": lambda q, b: trade_proposal(b, trade2_props), "/players/trade2/contract": ep_trade_contract,

@@ -444,6 +444,12 @@ Added, passing the tests but not yet checked in the client:
   longer lists the engine cards the Liga and Cup AI clubs play with ('17 badge, rated up to 127,
   e.g. L. Messi 125; they could not be bought anyway): their season 0 left `/static/roster`, whose
   "default" entry is now the client's own '17 season (88), so "2017" shows once in the season list.
+- **Market favorites** (the star on a Market row and the *Favorit* tab): `POST /transfer/favorites`
+  `{add|remove: [[spid, grade]]}` (TransferUtil) keeps the cards on the manager as
+  `coach.transferfavorites` (`[{spid, grade}]`, 30 at most, else `reason: "exceed favorites
+  limit"`) and `/coach/me` serves that list back as `transferfavorites`. The endpoint was not
+  served at all, so the star answered the stub's `{result: true}`, nothing was stored and the tab
+  stayed empty.
 - **Every tradeable card** is on the Market, in the trades and in a pack: a card counts when
   fifaaddict lists it or the game itself marks it tradeable (`permid.transferable`). fifaaddict
   alone left out 6,599 cards (4,313 of them '17); the Market now holds 44,703. The new
