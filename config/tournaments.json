@@ -78,10 +78,10 @@
     "card_grade": 1,
     "cpu_difficulty": {
       "0": {"grade": 1, "level": 1},
-      "1": {"grade": 2, "level": 6},
-      "2": {"grade": 4, "level": 11},
-      "3": {"grade": 6, "level": 17},
-      "4": {"grade": 8, "level": 23}
+      "1": {"grade": 3, "level": 6},
+      "2": {"grade": 5, "level": 11},
+      "3": {"grade": 8, "level": 17},
+      "4": {"grade": 10, "level": 23}
     },
     "matchcount": 7,
     "reward": 6000000,
