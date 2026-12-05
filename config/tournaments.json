@@ -26,6 +26,16 @@
     "team_overrides 按国家队 teamid 覆盖 card_sources，其余队仍用杯自己的 card_sources。",
     "card_grade    生成的球员卡等级（+N）。AI 阵容是从 fifadb 现拼的，不带 grade = +0（无强化",
     "              加成，赛前阵容和卡价都按 0 算），所以默认 +1；改 0 就是全部裸卡。",
+    "              现在它只是【兜底】：难度在 cpu_difficulty 里没有条目时才用它。",
+    "cpu_difficulty 按难度配 CPU 阵容的卡等级（+N 强化）和球员等级（EXP LV），键是建杯时客户端",
+    "              传的 difficulty —— AI 等级 0 业余 .. 4 终极（gs.difficulty 同一个号，cupwins",
+    "              也是 5 档）。每条 {\"grade\": +N, \"level\": LV}：",
+    "                grade  卡强化，0..10（GRADE_BOOST 表），省略 = 用 card_grade；",
+    "                level  球员 EXP 等级 1..23，省略 = 0 = 保持生成阵容的 LV.1；",
+    "              两边都加固定值：totalBonus = level - 1 + GRADE_BOOST[grade]，赛前阵容的",
+    "              属性/卡价、比赛的静态数据都吃这个（和联赛难度的 cpu_grade/cpu_level 同口径）。",
+    "              国家队杯两端都是现拼阵容，所以【两边同吃】；俱乐部杯（scope=club）我方是自己",
+    "              的球队，只有 AI 那一侧吃。写 * 当所有难度的通配（如 {\"*\": {\"grade\": 2}}）。",
     "teamselect    选队界面显示「谁的球员」。authentic = 接管一支授权球队：选队屏右侧的球员滚轮",
     "              预览**这支球队自己的阵容**（走 /static/info/authentic/team/licensed/<id>，",
     "              连阵容页的「一键续约」都会隐藏）；nation 只是打开同一个三级滚轮，滚轮里仍是",
@@ -66,6 +76,13 @@
     "skin": "66",
     "quality": 4,
     "card_grade": 1,
+    "cpu_difficulty": {
+      "0": {"grade": 1, "level": 1},
+      "1": {"grade": 2, "level": 6},
+      "2": {"grade": 4, "level": 11},
+      "3": {"grade": 6, "level": 17},
+      "4": {"grade": 8, "level": 23}
+    },
     "matchcount": 7,
     "reward": 6000000,
     "format": {
@@ -138,6 +155,13 @@
       },
       "format": {
         "knockout_pairs": [[0, 3], [4, 7], [8, 11], [12, 15], [2, 1], [6, 5], [10, 9], [14, 13]]
+      },
+      "cpu_difficulty": {
+      "0": {"grade": 1, "level": 1},
+      "1": {"grade": 1, "level": 1},
+      "2": {"grade": 1, "level": 1},
+      "3": {"grade": 1, "level": 1},
+      "4": {"grade": 1, "level": 1}
       }
     },
     {

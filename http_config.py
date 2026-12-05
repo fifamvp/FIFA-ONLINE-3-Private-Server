@@ -3369,7 +3369,9 @@ CUPS = [cup_meta(1, tr("CUPS.1.name", "European Champions Cup"), "66", 4, 6, 16,
 # Cup AI sides field +1 cards. An AI squad is built straight from fifadb (gen_teams), and a raw
 # card list carries no grade, which the client reads as +0 -- an unenhanced card with no boost.
 # The player's own club-cup side is his stored team (it keeps whatever grade he gave those cards);
-# a tournament side is generated on both ends, so both take the event's card_grade instead.
+# a tournament side is generated on both ends, so both take the event's boost instead: card_grade
+# here is only the fallback, config/tournaments.json `cpu_difficulty` maps the cup's AI level to a
+# (grade, level) pair (modules/tournaments.tournament_cpu_boost).
 CUP_AI_GRADE = 1
 
 # 放弃比赛 (the in-match forfeit) ends the match with "forfeits": 1 in matchStats while every
@@ -3417,13 +3419,24 @@ def debug_forfeit():
         return None
 
 
-def set_card_grade(team, grade):
-    """A copy of a generated squad with every card at grade +N, made before owned_team copies it
-    into the match side: the pre-match squad list (Attr), the card price and the native boost all
-    read it. A copy, because tournament squads are cached and shared between matches."""
-    if not (team and grade):
+def set_card_grade(team, grade, level=0):
+    """A copy of a generated squad with every card at grade +N (and, when `level` is given, at
+    that EXP level), made before owned_team copies it into the match side: the pre-match squad
+    list (Attr), the card price and the native boost all read it. A copy, because tournament
+    squads are cached and shared between matches.
+
+    grade and level are the same two knobs a league opponent gets (graded_roster_team, from
+    cpu_grade / cpu_level); a tournament reads them off its `cpu_difficulty` table."""
+    grade, level = max(0, int(grade or 0)), max(0, int(level or 0))
+    if not (team and (grade or level)):
         return team
-    return dict(team, players=[dict(p, grade=int(grade)) for p in team.get("players") or ()])
+    players = []
+    for p in team.get("players") or ():
+        q = dict(p, grade=grade)
+        if level:
+            q["levelinfo"] = {"level": level, "exp": 0}
+        players.append(q)
+    return dict(team, players=players)
 
 
 def cup_club_ids(min_players=16):

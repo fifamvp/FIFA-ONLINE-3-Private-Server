@@ -66,6 +66,8 @@ def reset_config():
 def check_config():
     cup_json = {
         "defaults": {"trophy": "9", "quality": 3, "card_grade": 2,
+                     "cpu_difficulty": {"2": {"grade": 4, "level": 12},
+                                        "3": {"level": 7}},
                      "format": {"group_names": "AB", "group_size": 2, "group_rounds": 1}},
         "cups": [
             {"metaid": 90001, "name": "Test Cup", "_comment": "dropped",
@@ -73,6 +75,7 @@ def check_config():
              "format": {"best_thirds": 5}},
             {"metaid": 90002, "name": "Disabled", "enabled": False},
             {"metaid": 90003, "name": "Pots Only", "joinable_teams": "pots", "card_grade": 0,
+             "cpu_difficulty": {"2": {"grade": 7, "level": 3}},
              "pots": [{"teams": [[5, "E"]]}, {"teams": [[6, "F"]]}]},
         ],
     }
@@ -90,6 +93,19 @@ def check_config():
         entry, pots_only = cups
         assert "_comment" not in entry  # underscore keys are notes, not fields
         assert entry["card_grade"] == 2 and pots_only["card_grade"] == 0  # per-cup over defaults
+        # cpu_difficulty: the difficulty the client sent picks the (grade, level) pair; a per-cup
+        # table replaces the defaults' one wholesale, a missing key falls back to card_grade/LV.1
+        assert tournaments.tournament_cpu_boost(entry, 2) == (4, 12)
+        assert tournaments.tournament_cpu_boost(entry, 3) == (2, 7)   # grade left out = card_grade
+        assert tournaments.tournament_cpu_boost(entry, 0) == (2, 0)   # not listed = old behaviour
+        assert tournaments.tournament_cpu_boost(pots_only, 2) == (7, 3)
+        assert tournaments.tournament_cpu_boost(pots_only, 0) == (0, 0)  # its card_grade is 0
+        assert tournaments.tournament_cpu_boost({"card_grade": 3}, 4) == (3, 0)  # no table at all
+        assert tournaments.tournament_cpu_boost({"cpu_difficulty": {"*": {"level": 8}}}, 4) == \
+            (hc.CUP_AI_GRADE, 8)  # "*" catches every difficulty, grade still card_grade
+        assert tournaments.tournament_cpu_boost({"cpu_difficulty": {"4": {"grade": 10, "level": 23}}},
+                                                9) == (10, 23)  # clamped to the last AI level
+        assert tournaments.tournament_cpu_boost({"cpu_difficulty": {"4": {"grade": 10}}}, 4) == (10, 0)
         assert entry["trophy"] == "9" and entry["quality"] == 3
         assert entry["format"] == {"group_names": "AB", "group_size": 2, "group_rounds": 1,
                                    "best_thirds": 5}, entry["format"]  # format merges key by key
@@ -182,6 +198,19 @@ def check_shipped_config():
         assert tournaments.tournament_teamids(e), e["name"]
         # +N must be a real grade: set_card_grade ignores 0, the client shows 0 as unenhanced
         assert 0 <= int(e.get("card_grade") or 0) <= 10, e["name"]
+        # cpu_difficulty: AI level 0..CUP_LEVELS-1 (or "*") -> {"grade": 0..10, "level": 0..23},
+        # and every shipped cup must resolve a pair for every difficulty the client can send
+        table = e.get("cpu_difficulty") or {}
+        for key, spec in table.items():
+            assert key == "*" or 0 <= int(key) < hc.CUP_LEVELS, (e["name"], key)
+            assert isinstance(spec, dict) and set(spec) <= {"grade", "level"}, (e["name"], spec)
+            if "grade" in spec:
+                assert 0 <= int(spec["grade"]) <= 10, (e["name"], spec)
+            if "level" in spec:
+                assert 0 <= int(spec["level"]) <= hc.PLAYER_MAX_LEVEL, (e["name"], spec)
+        for d in range(hc.CUP_LEVELS):
+            g, lv = tournaments.tournament_cpu_boost(e, d)
+            assert 0 <= g <= 10 and 0 <= lv <= hc.PLAYER_MAX_LEVEL, (e["name"], d, g, lv)
         # legs: 1 or 2 per round, and `scope` is the only thing that says clubs or nations
         assert e.get("scope", "nation") in ("nation", "club"), e["name"]
         assert int(fmt.get("knockout_legs") or 1) in (1, 2), e["name"]
@@ -455,8 +484,10 @@ def check_lineup():
            "captain": kept["captain"], "kickers": kept["kickers"]}
     side = tournaments.cup_lineup_side(cup, req)
     assert side is not None
-    assert {p["grade"] for p in side["players"]} == {int(entry["card_grade"])}, \
-        "my cards dropped to +0 on the pre-match PUT (2026-11-26)"
+    grade, level = tournaments.tournament_cpu_boost(entry, 0)
+    assert {p["grade"] for p in side["players"]} == {grade} and \
+        {p["levelinfo"]["level"] for p in side["players"]} == {max(1, level)}, \
+        "my cards dropped to the event's boost on the pre-match PUT (2026-11-26)"
     assert side["squad"]["formation"] == 63
     assert (cup["lineup"] or {}).get("formation") == 63, "the cup did not keep the XI"
     assert tournaments.cup_lineup_side(cup, {"squad": {"positions": []}}) is None
@@ -626,7 +657,9 @@ def check_club_endpoints(tmp):
     assert {str(p["spid"]) for p in sides[mine]["players"]} == \
         {str(p["spid"]) for p in own["players"]}, "my side must be my own club, not a generated one"
     opp = next(t for tid, t in sides.items() if tid != mine)
-    assert {p["grade"] for p in opp["players"]} == {int(entry["card_grade"])}
+    opp_grade, opp_level = tournaments.tournament_cpu_boost(entry, 2)
+    assert {p["grade"] for p in opp["players"]} == {opp_grade}
+    assert {p["levelinfo"]["level"] for p in opp["players"]} == {max(1, opp_level)}
     assert sum(1 for p in opp["squad"]["positions"] if p["pos"] < hc.POS_SUB) == 11
 
     # the pre-match XI of a club cup lands on my club (like any other match), not on the cup
@@ -899,7 +932,7 @@ def check_endpoints(tmp):
     new_state_with_coach(tmp)
     entry = tournaments.tournament_config()[0]
     mine = tournaments.tournament_teamids(entry)[0]
-    grade = int(entry["card_grade"])
+    grade, level = tournaments.tournament_cpu_boost(entry, 2)  # the difficulty POST /cup/new sends
 
     # /cup/list: the native WC list holds only the national-team tournaments (a scope-"club" cup
     # is reached through the ordinary cup flow); the front screen also gets CUPS
@@ -930,7 +963,7 @@ def check_endpoints(tmp):
     cup_body = call("/cup/%s" % cupid)
     assert cup_body["_id"] == cupid and cup_body["trophy"] == entry["trophy"] and cup_body["skin"]
 
-    # /cup/<id>/match: both sides from the cup's card sources, both at the event's grade
+    # /cup/<id>/match: both sides from the cup's card sources, both at the difficulty's boost
     match = call("/cup/%s/match" % cupid)["resources"][0]["body"]
     assert match["type"] == "Cup_PvE", match["type"]  # not WorldCup_PvE: that flow throws #1009
     assert match["gamesettings"].get("drawMode") == 0  # group stage: a draw stands
@@ -938,6 +971,7 @@ def check_endpoints(tmp):
     assert {s["teamid"] for s in sides.values()} and mine in {s["teamid"] for s in sides.values()}
     for t in sides.values():
         assert {p["grade"] for p in t["players"]} == {grade}, (t["teamid"], t["players"][:1])
+        assert {p["levelinfo"]["level"] for p in t["players"]} == {max(1, level)}
         assert sum(1 for p in t["squad"]["positions"] if p["pos"] < hc.POS_SUB) == 11
 
     # the pre-match squad screen: a new formation lands on the cup, not on my club, and the next
@@ -951,6 +985,8 @@ def check_endpoints(tmp):
     assert saved["result"], saved
     back = saved["resources"][0]["body"]["side"][side_key]["team"]
     assert back["squad"]["formation"] == 63 and {p["grade"] for p in back["players"]} == {grade}
+    assert {p["levelinfo"]["level"] for p in back["players"]} == {max(1, level)}, \
+        "the pre-match PUT dropped the difficulty's EXP level"
     # _mine is what ep_match_end leaves for /next (my result of the match just played); forcing
     # 5-0 keeps the rest of this check independent of the simulated scores
     st = hc._state()
@@ -961,6 +997,7 @@ def check_endpoints(tmp):
     my_side = next(v["team"] for v in nxt["side"].values() if v["team"]["teamid"] == mine)
     assert my_side["squad"]["formation"] == 63, "the next round lost the formation"
     assert {p["grade"] for p in my_side["players"]} == {grade}
+    assert {p["levelinfo"]["level"] for p in my_side["players"]} == {max(1, level)}
 
     # through the remaining group rounds, then a knock-out tie plays extra time (drawMode 2).
     # Stop as soon as the bracket exists: letting the engine simulate my R16 could knock me out,

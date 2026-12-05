@@ -18,8 +18,9 @@ import time
 
 from modules import hc  # http_config, resolved lazily (see modules/__init__.py)
 from modules.tournaments import (apply_cup_lineup, cup_or_tournament_meta, is_club_cup, lineup_tactic,
-                                 new_tournament_cup, tournament_config, tournament_entry,
-                                 tournament_meta, tournament_play_round, tournament_squad)
+                                 new_tournament_cup, tournament_config, tournament_cpu_boost,
+                                 tournament_entry, tournament_meta, tournament_play_round,
+                                 tournament_squad)
 
 
 def ep_cup_list(query, body):
@@ -190,9 +191,11 @@ def ep_cup_match(cupid, query, body):
         # StartSingleMatch ("Cannot access a property or method of a null object reference at
         # LeagueCupGameSettingScreen/onPlaying", 2026-11-23). A Cup_PvE match keeps the same cup
         # data and rules (drawMode 2 extra time, cup_pending scoring) without that branch.
-        # +N cards: a generated squad carries no grade (= +0), so an AI side would show every card
-        # unenhanced. Both ends of a tournament are generated, so both take the event's card_grade.
-        grade = (entry or {}).get("card_grade", hc.CUP_AI_GRADE)
+        # +N cards and the EXP level: a generated squad carries neither (grade = +0, LV.1), so an
+        # AI side would show every card unenhanced. Both ends of a national-team cup are generated,
+        # so both take the event's boost for this difficulty (config `cpu_difficulty`, see
+        # tournament_cpu_boost); a club cup keeps my own club on my side and boosts only the AI.
+        grade, level = tournament_cpu_boost(entry, cup.get("difficulty"))
         if club_cup:
             # A scope-"club" cup is my own club against the draw's clubs: my side is the club I
             # built (its own cards, formations and grades -- ep_match_squad keeps writing the XI
@@ -205,13 +208,14 @@ def ep_cup_match(cupid, query, body):
             # copy, because tournament_squad is cached and shared with the draw and the rounds.
             mine = copy.deepcopy(tournament_squad(entry, teamid))
             apply_cup_lineup(mine, cup.get("lineup"))
-            mine_side = hc.match_side(hc.set_card_grade(mine, grade), teamid, user,
+            mine_side = hc.match_side(hc.set_card_grade(mine, grade, level), teamid, user,
                                       hc._tactics(st)[1])
-        # The CPU side gets what my side gets: the event's +N cards, the team colors its XI meets
-        # (match_side leaves an AI side empty on purpose -- "an AI side is a whole club, +4 for
-        # free" -- so a World Cup opponent played without the club / nation / season bonuses) and
-        # the tactic board configured for it (lineup_tactic; the default board otherwise).
-        theirs = hc.match_side(hc.set_card_grade(tournament_squad(entry, opp), grade), opp,
+        # The CPU side gets what my side gets: the event's +N cards and EXP level, the team colors
+        # its XI meets (match_side leaves an AI side empty on purpose -- "an AI side is a whole
+        # club, +4 for free" -- so a World Cup opponent played without the club / nation / season
+        # bonuses) and the tactic board configured for it (lineup_tactic; the default board
+        # otherwise).
+        theirs = hc.match_side(hc.set_card_grade(tournament_squad(entry, opp), grade, level), opp,
                                tactics=[lineup_tactic(entry, opp)])
         theirs["team"]["teamcolors"] = hc.active_teamcolors(theirs["team"])
         match = hc.new_match("Cup_PvE", mine_side, theirs)

@@ -68,6 +68,8 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        "teamselect": "authentic", "trophy": "66", "skin": "66", "quality": 4,
                        # card_grade is filled in by tournament_config(): it is the host's
                        # CUP_AI_GRADE, and nothing may read the host at import time (see _Host).
+                       # It is the fallback only: `cpu_difficulty` (config/tournaments.json)
+                       # gives the +N and the EXP level per AI level, see tournament_cpu_boost.
                        "matchcount": 7, "reward": 6000000, "format": {}}
 _TOUR_CACHE = {"mtime": None, "cups": []}
 _TOUR_SQUADS = {}
@@ -105,6 +107,29 @@ def tournament_entry(metaid):
     except (TypeError, ValueError):
         return None
     return next((e for e in tournament_config() if int(e.get("metaid") or 0) == metaid), None)
+
+
+def tournament_cpu_boost(entry, difficulty):
+    """(grade, level) the CPU's cards carry at this cup's AI level -- config `cpu_difficulty`.
+
+    The key is the difficulty the client sent to POST /cup/new (0 amateur .. 4 legendary, the same
+    number match.gamesettings.difficulty gets), clamped to CUP_LEVELS. An entry is
+    {"grade": +N, "level": LV}; either may be left out (grade falls back to the cup's card_grade,
+    level to 0 = keep the generated roster's LV.1). A difficulty the table does not list -- or a
+    config with no table at all -- therefore behaves exactly like a cup did before it existed:
+    card_grade at LV.1. "*" is the catch-all for every difficulty.
+
+    Both ends of a national-team cup are generated squads, so both take this (ep_cup_match and
+    cup_lineup_side); a scope-"club" cup fields my own club on my side, so only the AI takes it.
+    The boost is the same one a league opponent gets (cpu_grade / cpu_level): owned_team() adds
+    level - 1 + GRADE_BOOST[grade] to every stat and prices the card at its grade."""
+    d = max(0, min(hc.CUP_LEVELS - 1, int(difficulty or 0)))
+    table = (entry or {}).get("cpu_difficulty") or {}
+    spec = table.get(str(d)) or table.get("*") or {}
+    grade = spec.get("grade")
+    if grade is None:
+        grade = (entry or {}).get("card_grade", hc.CUP_AI_GRADE)
+    return max(0, int(grade or 0)), max(0, int(spec.get("level") or 0))
 
 
 def is_club_cup(cup):
@@ -1266,10 +1291,11 @@ def cup_lineup_side(cup, req):
     base = copy.deepcopy(tournament_squad(entry, cup.get("nation")))
     if not base:
         return None
-    # +N as `ep_cup_match` does it: this path rebuilds the side from the raw squad (grade 0), so
-    # without the grade every pre-match squad PUT downgraded my XI back to +0 while the AI kept
-    # its +1 (2026-11-26).
-    team = hc.owned_team(hc.set_card_grade(base, (entry or {}).get("card_grade", hc.CUP_AI_GRADE)))
+    # +N / LV.n as `ep_cup_match` does it: this path rebuilds the side from the raw squad (grade 0,
+    # LV.1), so without the boost every pre-match squad PUT downgraded my XI while the AI kept the
+    # event's cards (2026-11-26 for the grade; the level comes from the same cpu_difficulty entry).
+    grade, level = tournament_cpu_boost(entry, cup.get("difficulty"))
+    team = hc.owned_team(hc.set_card_grade(base, grade, level))
     apply_cup_lineup(team, cup.get("lineup"))
     if not hc.apply_squad(team, req):
         return None
