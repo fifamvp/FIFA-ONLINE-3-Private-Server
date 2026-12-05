@@ -142,13 +142,62 @@ def _hc():
     return m if hasattr(m, "ROLE_WEIGHTS") else __import__("http_config")
 
 
+_NATION_CODES = None
+NATIONS_JSON = os.path.join(HERE, "config", "nations.json")
+
+
+def _nation_entry(value):
+    """A ``config/nations.json`` row -> its nationality code, or None.
+
+    Rows are ``{"nation": 8, "name": "波黑"}``; the bare ``8`` form of the first draft is still
+    accepted so an older file keeps working. ``name`` is a note for whoever reads the file -- the
+    code never looks at it, so renaming a team in chi.big can never change a roster."""
+    if isinstance(value, dict):
+        value = value.get("nation")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def nation_codes():
+    """{teamid: nationality code} of the national sides, from config/nations.json.
+
+    Deliberately NOT derived from the client's naming tables: TEAMNAMES_CHI maps a teamid to a
+    *display* string, and one side can carry two ids with two translations (Bosnia: 105013
+    "波斯尼亚黑塞可维亚" next to 14105013 "波黑"), so a name lookup silently emptied the squad of a
+    side whose cards keep no nationalteamid -- 11 of them (France 1335, Croatia 1328, Bosnia
+    105013, ...). Ids are stable, strings are not: renaming a team in chi.big must never decide
+    whether a roster exists. The file's own ``name`` column is a comment, never read. {} when the
+    file is missing, which leaves those 11 sides unbuildable but breaks nothing else."""
+    global _NATION_CODES
+    if _NATION_CODES is None:
+        try:
+            with open(NATIONS_JSON, encoding="utf-8") as fh:
+                data = json.load(fh)
+            rows = (data.get("teams") or {}).items() if hasattr(data, "get") else ()
+            codes = {}
+            for teamid, value in rows:
+                code = _nation_entry(value)
+                if code is not None:
+                    codes[int(teamid)] = code
+            _NATION_CODES = codes
+        except (OSError, ValueError, TypeError, AttributeError):
+            _NATION_CODES = {}
+    return _NATION_CODES
+
+
 def national_code(c, teamid):
     """A national team's nationality code: fifadb links the two 1:1 (England 1318 -> 14), but only
     on the cards that kept the link -- 547 of the 1040 14W cards carry nationalteamid -1 and
-    Italy's 49 carry none at all, so the code is read from the cards that do have it."""
+    Italy's 49 carry none at all, so the code is read from the cards that do have it. A side whose
+    cards lost it completely is looked up by its teamid in config/nations.json (France 1335 -> 18):
+    the pool is filtered by nationality anyway, the id link was only ever a way to find the code."""
     r = c.execute("""SELECT nationality FROM players WHERE nationalteamid = ?
                      GROUP BY nationality ORDER BY count(*) DESC, nationality LIMIT 1""", (teamid,)).fetchone()
-    return r[0] if r else None
+    return r[0] if r else nation_codes().get(int(teamid))
 
 
 def _team_filter(teamid, nation):
