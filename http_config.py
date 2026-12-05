@@ -34,7 +34,8 @@ import gen_teams
 # listed; the cup engines are reached from the modules themselves, not from here.
 from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_match, ep_cup_new,
                              ep_cup_next, ep_cup_record, ep_cup_resume)
-from modules.localization import LANGUAGE, localize_pack_terms, localize_tuple_table, tr, trf
+from modules.localization import (LANGUAGE, localize_pack_terms, localize_tuple_table,
+                                  name_table as locale_name_table, tr, trf)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam)
 from modules.tournaments import cup_lineup_side, is_club_cup
@@ -1092,11 +1093,11 @@ def price_formula(ovr):
 
 
 def name_table():
-    """Player-name table for the server language (FO3_LANGUAGE): nameschi for Chinese,
-    namesind for the original Indonesian server.  The Chinese table is maintained by `merge`,
-    so new cards enter the Market automatically -- no need to hand-edit namesind."""
-    lang = str(LANGUAGE).lower().replace("-", "_")
-    return "nameschi" if lang.startswith(("zh", "chi")) else "namesind"
+    """Player-name table for the server language (FO3_LANGUAGE); delegates to
+    localization.name_table() so gen_teams.jersey_name() uses the same rule.  The
+    Chinese table is maintained by `merge`, so new cards enter the Market without
+    hand-editing namesind."""
+    return locale_name_table()
 
 
 @functools.lru_cache(maxsize=None)
@@ -3856,7 +3857,7 @@ def add_player(team, spid, grade=1):
     admin page all add through here. Returns it."""
     with closing(_db()) as c:
         r = c.execute("SELECT playerid FROM players WHERE spid = ?", (int(spid),)).fetchone()
-        name = gen_teams.jersey_name(c, r[0]) if r else ""
+        name = gen_teams.jersey_name(c, r[0], spid) if r else ""
     used = {p.get("jersey") for p in team["players"]}
     p = {"_id": new_iid(), "spid": int(spid), "expandme": "player", "grade": int(grade),
          "jersey": next((n for n in range(12, 100) if n not in used), 99), "jerseyname": name, "team2": True}
@@ -7545,7 +7546,7 @@ def vm_squad(vid, day):
                 c[5] = min(lmax, c[5] + 1)
     with closing(_db()) as c:
         players = [{"spid": spid, "expandme": "player", "price": ovr, "jersey": n + 1, "grade": g,
-                    "levelinfo": {"level": lv, "exp": 0}, "jerseyname": gen_teams.jersey_name(c, pid)}
+                    "levelinfo": {"level": lv, "exp": 0}, "jerseyname": gen_teams.jersey_name(c, pid, spid)}
                    for n, (_, ovr, spid, pid, g, lv) in enumerate(chosen)]
     # his cards' growth (Player Growth): points by his rating, 0 for a beginner up to a card's
     # limit at Legendary, on the stats of the card's role at its slot (the bench: its own position)

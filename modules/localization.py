@@ -23,6 +23,17 @@ LOCALIZATION_FILE = os.path.join(ROOT, "responses", "localization.json")
 _LOCALIZATION = None
 
 
+def name_table():
+    """fifadb player-name table for the server language (FO3_LANGUAGE).
+
+    Chinese uses nameschi (the table `merge` maintains); every other locale uses
+    the original Indonesian namesind.  Callers that need a jersey/short name must
+    go through this instead of hardcoding namesind.
+    """
+    lang = str(LANGUAGE).lower().replace("-", "_")
+    return "nameschi" if lang.startswith(("zh", "chi", "sc", "cn")) else "namesind"
+
+
 def localization():
     """{language: {dotted_key: text}} from responses/localization.json (lazy, cached)."""
     global _LOCALIZATION

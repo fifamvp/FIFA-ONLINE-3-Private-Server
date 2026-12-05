@@ -79,8 +79,30 @@ def formation_slots(form=None):
     return FORMATION
 
 
-def jersey_name(c, playerid):
-    r = c.execute("SELECT jersey FROM namesind WHERE playerid = ?", (playerid,)).fetchone()
+def jersey_name(c, playerid, spid=None):
+    """Short name on the shirt, from the name table of the server language.
+
+    Chinese (FO3_LANGUAGE=chi) reads nameschi, every other locale namesind.  New
+    season cards are keyed by their 8-digit spid in nameschi while classic cards
+    use the bare playerid, so try both and prefer the card-specific (8-digit) row.
+    """
+    from modules.localization import name_table
+    ids = [int(x) for x in (spid, playerid) if x]
+    if not ids:
+        return ""
+    table = name_table()
+    q = ",".join("?" for _ in ids)
+    r = c.execute("SELECT jersey FROM %s WHERE playerid IN (%s) "
+                  "ORDER BY playerid DESC LIMIT 1" % (table, q), ids).fetchone()
+    if not r and playerid:
+        # Callers that only have the bare id: the card's 8-digit spid is the key
+        # nameschi uses for added seasons (e.g. 79 cards), the bare id is for
+        # classic cards.  Look the spid up rather than returning an empty shirt.
+        card = c.execute("SELECT spid FROM players WHERE playerid=? "
+                         "ORDER BY spid DESC LIMIT 1", (int(playerid),)).fetchone()
+        if card:
+            r = c.execute("SELECT jersey FROM %s WHERE playerid=? ORDER BY "
+                          "playerid DESC LIMIT 1" % table, (card[0],)).fetchone()
     return r[0] if r else ""
 
 
@@ -436,7 +458,8 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     numbers = {p["spid"]: i + 1 for i, p in enumerate(positions)}
     subs = iter(range(12, 99))
     players = [{"spid": r["spid"], "expandme": "player", "price": r["overallrating"],
-                "jersey": numbers.get(r["spid"]) or next(subs), "jerseyname": jersey_name(c, r["playerid"])}
+                "jersey": numbers.get(r["spid"]) or next(subs),
+                "jerseyname": jersey_name(c, r["playerid"], r["spid"])}
                for r in rows]
     # kickers is an Array indexed by Enums.KICKER_TYPES (leftcorner, rightcorner, freekick,
     # penalty, freekick2); an Object here fails "Type Coercion ... to Array"

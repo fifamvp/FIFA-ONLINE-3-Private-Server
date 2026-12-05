@@ -557,7 +557,7 @@ def apply_lineup(team, entry, teamid):
             if p is None:  # a configured player neither the 30-card cut nor the pool offers
                 r = rows[spid]
                 p = {"spid": r["spid"], "expandme": "player", "price": r["overallrating"],
-                     "jersey": 0, "jerseyname": jersey.get(spid) or gen_teams.jersey_name(c, r["playerid"])}
+                     "jersey": 0, "jerseyname": jersey.get(spid) or gen_teams.jersey_name(c, r["playerid"], spid)}
                 team["players"].append(p)
                 by_spid[spid] = p
             return p
@@ -578,7 +578,7 @@ def apply_lineup(team, entry, teamid):
                         if spid not in rows:
                             rows[spid] = r
                             pid_spids.setdefault(pid, []).append(spid)
-                            jersey.setdefault(spid, gen_teams.jersey_name(c, pid))
+                            jersey.setdefault(spid, gen_teams.jersey_name(c, pid, spid))
                 if spid is None and season is None:
                     spid = next(iter(pid_spids.get(pid) or ()), None)
                 if spid is None:  # not in this side's pool (or another season was forced)
@@ -588,7 +588,7 @@ def apply_lineup(team, entry, teamid):
                         if spid not in rows:
                             rows[spid] = r
                             pid_spids.setdefault(pid, []).append(spid)
-                            jersey.setdefault(spid, gen_teams.jersey_name(c, pid))
+                            jersey.setdefault(spid, gen_teams.jersey_name(c, pid, spid))
             if spid is None:
                 if str(ref) not in warned:
                     warned.add(str(ref))
