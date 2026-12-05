@@ -1494,6 +1494,49 @@ def module_with_market_clubs(gfx):
     return _module_patched(gfx, "TransferUtil", market_club_abc)
 
 
+def name_aliases_abc(d, p):
+    """(start, end, new bytes) of the ABC block at p (PlayerListUtil's) with the NAMES cache
+    callback also indexing each 8-digit name row by its bare playerid, or None when done.
+
+    spidToPlayerId() deliberately returns 79-season spids unchanged, so `cachingPlayerStaticData`
+    loads DB.NAMES with 8-digit keys.  `fillPlayerStaticData` reads `DB.PLAYERS[spid].playerid`,
+    which is bare for our migrated WC cards, and misses.  Adding a second cache key fixes the
+    squad/selection screens without changing spidToPlayerId(), the database rows or HUD/market.
+    """
+    a = _Abc(d, p)
+    cls = next(c for c in a.classes if c[0] == "PlayerListUtil")
+    assert any(name == "cachingPlayerStaticData" for name, kind, ref in cls[2]), \
+        "PlayerListUtil.cachingPlayerStaticData not found"
+    start, end, head, (c0, c1), exc, (t0, t1) = a.bodies[43]
+    code = a.d[c0:c1]
+
+    # The shipped callback is `results[row.playerid] = row; return;` with these exact names.
+    find_results = b"\x5d" + _u30(226)
+    get_results = b"\x66" + _u30(226)
+    get_pid = b"\x66" + _u30(241)
+    set_late = b"\x61" + _u30(140)
+    old = find_results + get_results + b"\xd1" + get_pid + b"\xd1" + set_late + b"\x47"
+    if code.count(set_late) >= 2:
+        return None
+    assert code == old, "PlayerListUtil NAMES cache callback changed (unknown client version)"
+
+    pub = next(i for i, n in enumerate(a.ns) if n and n[0] == 0x16 and a.strs[n[1]] == "")
+    multiplier = a.qname(pub, "SEASON_MULTIPLIER")
+    assert multiplier is not None, "PlayerListUtil.SEASON_MULTIPLIER not found"
+    new = (old[:-1] + find_results + get_results + b"\xd1" + get_pid
+           + b"\x5d" + _u30(multiplier) + b"\x66" + _u30(multiplier) + b"\xa4"
+           + b"\xd1" + set_late + b"\x47")
+    body = (_u30(43) + _u30(max(head[0], 4)) + _u30(head[1]) + _u30(head[2]) + _u30(head[3])
+            + _u30(len(new)) + new + _u30(len(exc))
+            + b"".join(_u30(v) for e in exc for v in e) + a.d[t0:t1])
+    return p, a.end, a.d[p:start] + body + a.d[end:a.end]
+
+
+def module_with_name_aliases(gfx):
+    """Module.gfx (CFX) with 8-digit NAMES aliased to bare playerids, or None if already done."""
+    return _module_patched(gfx, "PlayerListUtil", name_aliases_abc)
+
+
 # --- install / restore -------------------------------------------------------------------------
 # The client reads cards from data_0.big data/db2/fifadb.db.db2 and, per UI language, names /
 # club names / league names from data/db2/<lang>.db.db2 (PlayerListUtil: "SELECT * FROM names
@@ -1527,7 +1570,7 @@ def _originals(game):
     return [_original(os.path.join(game, p)) for p in (os.path.join("data", "data_0.big"), LABEL_BIG, MODULE_BIG)]
 
 
-MODULE_PATCHES = (module_with_match_seasons, module_with_market_clubs)
+MODULE_PATCHES = (module_with_match_seasons, module_with_market_clubs, module_with_name_aliases)
 
 
 def _patch_module(module):
