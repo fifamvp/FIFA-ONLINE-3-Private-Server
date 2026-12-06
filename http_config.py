@@ -571,15 +571,17 @@ def ep_match_squad(mid, side, query, body):
     """PUT /match/<id>/side/<side>/squad {squad, kickers, captain} from the pre-match squad screen
     (SquadScreenHandler.sendSquadToServer: a swap, a sub, a formation). It had no handler, so the
     generic {result: true} brought no new squad back and every change undid itself (issue #16).
-    Saved to my club like Tim > Formasi; my side is rebuilt from it and comes back in the match
-    resource, which the screen reads (side.<mine>.team.squad). result false shows reason.
+    My side is rebuilt from the submitted squad and comes back in the match resource, which the
+    screen reads (side.<mine>.team.squad). result false shows reason.
 
-    A tournament cup is different: my side is the NATIONAL team the draw gave me, not my club, so
-    the changes are saved on the cup (cup["lineup"], see stored_lineup) and the side is rebuilt
-    from that cup's own card sources -- otherwise the club squad came back and the World Cup match
-    started with my club's 4-4-2 (2026-11-26). A scope-"club" cup (a Champions League) is the
-    exception: there I coach my own club, so it takes the club branch below and the XI is saved on
-    the club like any other match."""
+    A tweak to MY OWN club is for this match only: it is applied to a copy of the match side,
+    never to st["teams"] (Tim > Formasi has its own PUT). Otherwise the league's pre-match screen
+    silently overwrote the club's saved XI. A FIXED side has no stored club to fall back on, so
+    its tweak is kept for the next round instead: a tournament nation on the cup
+    (cup["lineup"], see stored_lineup), an exhibition's other club on the match side itself --
+    otherwise the World Cup match started with my club's 4-4-2 (2026-11-26). A scope-"club" cup
+    (a Champions League) coaches my own club, so it takes the same no-write branch as the league.
+    """
     st = _state(); slot = _default_slot(st); match = st.get("match") or {}
     s = (match.get("side") or {}).get(side) if match.get("id") == mid else None
     if not s or not s["players"]:
@@ -594,7 +596,10 @@ def ep_match_squad(mid, side, query, body):
             return _json({"result": False,
                           "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
     else:
-        team = (s or {}).get("team") if exhibition else st["teams"].get(str(slot))
+        # My own club (league, club cup): copy the side so apply_squad's XI / captain / kickers
+        # only live on this match. The saved club squad is left alone. An exhibition's side is
+        # already a detached copy of the other club, so it can be edited in place.
+        team = s["team"] if exhibition else copy.deepcopy(s["team"])
         if team is None or not apply_squad(team, req):
             return _json({"result": False,
                           "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
