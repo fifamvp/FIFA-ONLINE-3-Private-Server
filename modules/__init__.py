@@ -5,6 +5,7 @@ module per feature, and http_config imports it back at the top so every call sit
 before:
 
     localization.py  responses/localization.json: LANGUAGE, tr() / trf(), the table overlays
+    player_status.py squad/match condition grades, post-match injury & stamina write-back
     team_picker.py   the nation -> league -> club wheels (SORTNATION / SORTLEAGUE / SORTTEAM) and
                      the authentic-squad preview behind them
     tournaments.py   event cups (World Cup / Euro): config, draw, squads, format, instance

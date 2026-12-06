@@ -36,6 +36,14 @@ from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_ma
                              ep_cup_next, ep_cup_record, ep_cup_resume)
 from modules.localization import (LANGUAGE, localize_pack_terms, localize_tuple_table,
                                   name_table as locale_name_table, tr, trf)
+# re-exported here so the call sites below (and any tool importing http_config) still see the
+# old names; the rules themselves live in the module.
+from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHTS,
+                                   FITNESS_PREFIXES, INJURY_ENABLED, INJURY_REST_MATCHES,
+                                   SQUAD_CONDITION_DEFAULT, SQUAD_STAMINA_DEFAULT,
+                                   STAMINA_ENABLED, STAMINA_REST_GAIN,
+                                   match_condition_grade, roll_match_conditions,
+                                   store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam)
 from modules.tournaments import cup_lineup_side, is_club_cup
@@ -713,6 +721,9 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False):
     modules/cup_api.ep_cup_match). It stays off by default because an AI side is a whole club, so
     its club color is +4 for free."""
     team = owned_team(raw)
+    # HUD grades go on the match side only -- owned_team() (squad / market / pre-match
+    # lists) keeps its float OVR multiplier. See modules/player_status.py.
+    roll_match_conditions(team)
     # the 18 first, the reserves after: in a match native names a card by its player id and the
     # HUD's season badge takes the first card of that player here (tools/fo4_season.py's getSeason
     # patch), so a reserve 26 LIVE Mbappe came before the WC18 one on the pitch and showed 26 (user:
@@ -2052,8 +2063,13 @@ def owned_team(raw):
     # stamina 0..1: Liga's player lists draw it as a bar (PlayerListItemTeamColorRenderer in
     # ZONE_LEAGUE; without it the bar was empty, issue #16) and SquadUtil.getPositionScore weighs
     # it for the best XI. ponytail: always full, no fatigue kept between Liga matches.
+    # condition 0..1: SquadUtil.getPositionScore multiplies calcPosOvr by it when present; with it
+    # undefined the client skips the condition factor. Default to 1.0 (no state), stored overrides win.
+    # The 5 match-HUD grades are applied later by match_side() only; this squad-side field stays a
+    # float so the client's best-XI / team-rating math is not wrecked by an integer grade code.
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
-    team["players"] = [{**({} if p.get("team2") and iid(p) not in in18 else {"state": "first"}), "grade": 0, "life": 100, "stamina": 1,
+    team["players"] = [{**({} if p.get("team2") and iid(p) not in in18 else {"state": "first"}), "grade": 0, "life": 100,
+                        "stamina": SQUAD_STAMINA_DEFAULT, "condition": SQUAD_CONDITION_DEFAULT,
                         **{k: v for k, v in p.items() if k != "team2"}, "levelinfo": player_levelinfo(p),
                         "_id": iid(p), "id": iid(p), "price": card_price(p["spid"], grade_of(p))}
                        for p in team["players"]]
@@ -3317,6 +3333,7 @@ def ep_match_end(mid, query, body):
     forfeit = int(req.get("forfeits") or 0)
     if match is not None and match.get("stage") != "closed":  # credit once
         fill_players(match, req)
+        store_match_fitness(st, match, req)
         match["result"] = {k: v for k, v in req.items() if k != "_method"}
         if forfeit:
             mine_side = req.get("myTeam") if req.get("myTeam") in ("home", "away") else "home"
