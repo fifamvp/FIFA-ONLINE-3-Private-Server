@@ -89,11 +89,13 @@ def club_index():
         # A club with no table row (e.g. a newly injected local team) falls back to its cards'
         # league; national teams are keyed by nationalteamid as before.
         tl = _team_league_lookup()
+        blocked = gen_teams.ng_blocked_teams()  # docs/NG数据库限制.md: engine bare gap -> AS3 #1010
         squads, nats = {}, {}
         for spid, card_lid, tid, ntid, nat, ovr in rows:
             lid = tl.get(tid, card_lid)
-            squads.setdefault((lid, tid), {})[spid] = ovr
-            if ntid > 0:  # -1 / 0 = none
+            if tid not in blocked:
+                squads.setdefault((lid, tid), {})[spid] = ovr
+            if ntid > 0 and ntid not in blocked:  # -1 / 0 = none
                 squads.setdefault((gen_teams.NATIONAL_LEAGUE, ntid), {})[spid] = ovr
             nats.setdefault(lid, collections.Counter())[nat] += 1
         power = {k: sum(sorted(v.values())[-11:]) / 11 for k, v in squads.items()

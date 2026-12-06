@@ -619,6 +619,17 @@ def ep_team_role(kicker, query, body):
     return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
 
+def safe_lineup(team, rebuild):
+    """Drop engine-less cards a hand-written lineup re-added (gen_teams.drop_unsafe_cards),
+    then regenerate when fewer than eleven starters remain. Shared by roster() and the cup
+    path so the XI floor is checked the same way in both."""
+    gen_teams.drop_unsafe_cards(team)
+    sq = team.get("squad") or {}
+    if sum(1 for s in sq.get("positions", ()) if s.get("pos", 0) < POS_SUB) < 11:
+        return rebuild()
+    return team
+
+
 def roster(teamid):
     """{summary, team} of a club: the gen_teams.py roster file if there is one (2017 squads, so
     not while 26 LIVE is the current season), else built the same way straight from fifadb.
@@ -657,6 +668,15 @@ def roster(teamid):
             pass
     if t:
         apply_configured_lineup(t["team"], teamid)  # gen_teams.team hands back {summary, team}
+
+        def rebuild():
+            with closing(_db()) as c:
+                fresh = gen_teams.team(c, teamid)
+            return (fresh["team"] if fresh and sum(1 for s in fresh["team"]["squad"]["positions"]
+                                                  if s.get("pos", 0) < POS_SUB) >= 11
+                    else t["team"])
+
+        t["team"] = safe_lineup(t["team"], rebuild)
     return t or {"summary": {}, "team": {"players": [], "squad": {"positions": [], "kickers": []}}}
 
 
@@ -671,7 +691,10 @@ def apply_configured_lineup(team, teamid):
 
 
 def roster_team(teamid):
-    """A club as a stored team, for AI opponents."""
+    """A club as a stored team, for AI opponents. Squad queries omit cards whose engine ng row is
+    missing -- the client's getBestEleven() would otherwise dereference an empty player object
+    (docs/NG数据库限制.md). The player's own team comes from stored state via owned_team(), so it
+    is never filtered here."""
     return roster(teamid)["team"]
 
 
@@ -3458,7 +3481,10 @@ def cup_club_ids(min_players=16):
                             GROUP BY p.teamid HAVING COUNT(*) >= ?
                             ORDER BY MAX(p.overallrating) DESC, p.teamid""",
                          (gen_teams.CURRENT_SEASON, min_players)).fetchall()
-    return [r[0] for r in rows]
+    # docs/NG数据库限制.md: these clubs cannot field 11 engine-backed cards; fielding them
+    # makes the client's getBestEleven() throw #1010. Keep them out of every cup pool.
+    blocked = gen_teams.ng_blocked_teams()
+    return [r[0] for r in rows if r[0] not in blocked]
 
 
 def cup_pool(metaid, mine):

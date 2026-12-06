@@ -755,7 +755,9 @@ def tournament_roster(teamid, entry=None):
                               squad_size=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
                               formation=form)
     if team:
+        generated = copy.deepcopy(team)
         apply_lineup(team["team"], entry, teamid)
+        team["team"] = hc.safe_lineup(team["team"], lambda: generated["team"])
     return team
 
 

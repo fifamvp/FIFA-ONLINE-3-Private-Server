@@ -167,6 +167,70 @@ def _hc():
 _NATION_CODES = None
 NATIONS_JSON = os.path.join(HERE, "config", "nations.json")
 
+# NG engine bare gaps: `players` are cards hidden from CPU squads (the player's own
+# team is left alone), `teams` are squads too short even after that -- excluded from
+# league/cup opponents. A bare missing from the client's eadb CZUM makes getBestEleven()
+# throw #1010 (see docs/NG数据库限制.md). Both lists live in one JSON exported by
+# tools/ng_blocked.py. Loaded lazily so importing this module reads nothing off the host.
+_NG_BLOCKED = None
+NG_BLOCKED_JSON = os.path.join(HERE, "config", "ng_blocked.json")
+
+
+def _ng_blocked():
+    global _NG_BLOCKED
+    if _NG_BLOCKED is None:
+        try:
+            with open(NG_BLOCKED_JSON, encoding="utf-8") as fh:
+                data = json.load(fh)
+            _NG_BLOCKED = (set(int(b) for b in data.get("players", ())),
+                           {int(t["teamid"] if isinstance(t, dict) else t)
+                            for t in data.get("teams", ())})
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            _NG_BLOCKED = (set(), set())
+    return _NG_BLOCKED
+
+
+def ng_blocked_teams():
+    """{teamid} that must never be fielded as an opponent (engine bare gap). {} if absent."""
+    return _ng_blocked()[1]
+
+
+def ng_blocked_bares():
+    """{spid % 1e6} whose engine row is missing; hidden from CPU squads only."""
+    return _ng_blocked()[0]
+
+
+_NG_SQL = None
+
+
+def _ng_sql():
+    """SQL fragment appended to every squad query: omit cards whose bare has no engine row.
+    Kept as a stable string so sqlite's statement cache still hits, and cached because the
+    list is immutable for the life of the process (reload by restarting the server)."""
+    global _NG_SQL
+    if _NG_SQL is None:
+        bares = sorted(ng_blocked_bares())
+        _NG_SQL = (" AND p.spid %% 1000000 NOT IN (%s)" % ",".join(map(str, bares))) if bares else ""
+    return _NG_SQL
+
+
+def drop_unsafe_cards(team):
+    """Last line of defence for a generated squad: a hand-written lineup can put a card back
+    into squad.positions that the SQL pools excluded. Drop it there and from players; callers
+    regenerate the squad when fewer than eleven starters are left."""
+    blocked = ng_blocked_bares()
+    if not blocked or not team:
+        return team
+    bad = {p["spid"] for p in team["players"] if int(p["spid"]) % 1000000 in blocked}
+    if not bad:
+        return team
+    team["players"] = [p for p in team["players"] if p["spid"] not in bad]
+    kept = [s for s in (team.get("squad") or {}).get("positions", ())
+            if int(s.get("id") or s["spid"]) % 1000000 not in blocked]
+    if len(kept) >= 11:
+        team["squad"]["positions"] = kept
+    return team
+
 
 def _nation_entry(value):
     """A ``config/nations.json`` row -> its nationality code, or None.
@@ -235,10 +299,11 @@ def current_rows(c, teamid, nation=None):
     """The normal squad pool: the team's current-season cards (as on fifaaddict) plus 2017 ones,
     older ones only for players who have no current card. With 26 LIVE current, a player who has
     a 26 LIVE card plays for that card's club only (his 2017 card is at his 2017 club).
-    `nation` selects the pool by nationality instead (a national team)."""
+    `nation` selects the pool by nationality instead (a national team). Cards whose bare has no
+    engine row are excluded at the SQL level (see _ng_sql)."""
     cond, args = _team_filter(teamid, nation)
     return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                         WHERE {cond}
+                         WHERE {cond}{_ng_sql()}
                          AND (? = ? OR p.spid / 1000000 = ?
                               OR p.playerid NOT IN (SELECT playerid FROM players WHERE spid / 1000000 = ?))
                          ORDER BY (p.spid / 1000000 != ?), (p.spid / 1000000 != ?), (p.spid < 1000000), p.spid""",
@@ -257,7 +322,7 @@ def _source_rows(c, teamid, src, nation=None):
         return current_rows(c, team, nat)
     cond, args = _team_filter(team, nat)
     return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                         WHERE {cond} AND p.spid / 1000000 = ?
+                         WHERE {cond}{_ng_sql()} AND p.spid / 1000000 = ?
                          ORDER BY p.overallrating DESC""",
                      args + (int(src["season"]),)).fetchall()
 
@@ -332,7 +397,7 @@ def fill_lines(c, teamid, sources, rows, mins, nation=None):
                 cond, args = _team_filter(teamid, nation)
                 pool = c.execute(f"""SELECT p.* FROM players p
                                      JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                                     WHERE {cond}
+                                     WHERE {cond}{_ng_sql()}
                                      ORDER BY p.overallrating DESC""", args).fetchall()
             for r in pool:
                 if short <= 0:
@@ -401,7 +466,8 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     and asks for a few spare cards so the cut can drop surplus keepers; `by_nation` builds a
     national squad from its players' nationality instead of nationalteamid (which half the 14W
     cards lost); `formation` is the shape the XI lines up in -- a client formation entry, see
-    formation_slots; None is the 4-4-2 below."""
+    formation_slots; None is the 4-4-2 below. Cards whose bare has no engine row are excluded by
+    every squad query (see _ng_sql); a player's own team is read from stored state, not built here."""
     hc = _hc()
     if teamid <= 0:  # no card has one; nationalteamid -1 = none (would match 53k cards)
         return None
