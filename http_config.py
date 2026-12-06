@@ -642,9 +642,13 @@ def roster(teamid):
     A club is laid out in the shape the client gives it (club_formation) instead of the generated
     4-4-2, and one with a hand-written lineup in config/squads.json gets that too -- so a league AI
     side lines up like the club does, not 4-4-2 with the best-rated players wherever they fit."""
+    from modules import tournaments  # local: the module imports this one
+    sources = tournaments.league_card_sources(teamid)
     f = os.path.join(RESPONSES, f"static_info_authentic_team_all_{teamid}.json")
     canned = None
-    if os.path.isfile(f) and gen_teams.CURRENT_SEASON == gen_teams.LEGACY_SEASON:
+    # An explicit card_sources config must win over the canned 2017 roster file.
+    if (not sources and os.path.isfile(f)
+            and gen_teams.CURRENT_SEASON == gen_teams.LEGACY_SEASON):
         if not club_formation(teamid):
             with open(f) as fh:
                 return json.load(fh)
@@ -657,9 +661,9 @@ def roster(teamid):
         form = club_formation(teamid)
         if form and gen_teams.national_code(c, teamid) is not None:
             form = None  # a national side keeps the generated 4-4-2, as in a cup (scope "nation")
-        t = (gen_teams.team(c, teamid, formation=form,
+        t = (gen_teams.team(c, teamid, sources=sources, formation=form,
                             min_lines=formation_lines(form) if form else None)
-             or gen_teams.team(c, teamid, national=True, by_nation=True))
+             or gen_teams.team(c, teamid, sources=sources, national=True, by_nation=True))
     if t and canned:
         try:
             with open(canned) as fh:
@@ -671,7 +675,7 @@ def roster(teamid):
 
         def rebuild():
             with closing(_db()) as c:
-                fresh = gen_teams.team(c, teamid)
+                fresh = gen_teams.team(c, teamid, sources=sources)
             return (fresh["team"] if fresh and sum(1 for s in fresh["team"]["squad"]["positions"]
                                                   if s.get("pos", 0) < POS_SUB) >= 11
                     else t["team"])

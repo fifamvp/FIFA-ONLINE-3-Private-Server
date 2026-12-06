@@ -845,9 +845,12 @@ def check_squads():
         wang = next(iter(tournaments.lineup_entry(entry, 1413)["players"].values()))
         assert tournaments._fallback_card(c, wang, [81, 88])["spid"] // 1000000 == 81
 
-    # a team with no entry keeps what gen_teams makes (4-4-2, XI only) -- and still gets a legal 23
+    # a team with no entry keeps what gen_teams makes (4-4-2, XI + 7 role-shaped subs) -- and
+    # still gets a legal 23
     plain = tournaments.tournament_roster(1322, entry)["team"]  # Austria: not in the config
-    assert plain["squad"]["formation"] == 1 and len(plain["squad"]["positions"]) == 11
+    assert plain["squad"]["formation"] == 1
+    assert sum(p["pos"] < hc.POS_SUB for p in plain["squad"]["positions"]) == 11
+    assert sum(p["pos"] == hc.POS_SUB for p in plain["squad"]["positions"]) == 7
     assert len(plain["players"]) == int(entry["squad_size"]), "the generated roster is not 23"
     with closing(hc._db()) as c:
         got = {"GK": 0, "DF": 0, "MF": 0, "FW": 0}

@@ -6,7 +6,8 @@ and calls PlayerListUtil.createPlayerList(item.team, false). Players are sent as
 {"spid", "expandme": "player"}: ResourceController.expandResource collects every object with
 `expandme` and builds `staticdata` from the client's own DB (its `stats` is an Array with named
 keys, which JSON cannot express). squad.positions = [{spid, pos}] with pos an index into
-Enums.PLAYERPOSITION; players not in positions become reserves. The detail button reads
+Enums.PLAYERPOSITION: 0..27 are the eleven starters, 28 (SUB) the seven role-shaped substitutes
+(bench_rows), the rest of `players` are reserves. The detail button reads
 /static/info/authentic/team/all/<teamid> as {summary, team}. Rosters are the real teamid
 links in fifadb (base cards preferred); a national team's are its players' nationalteamid.
 
@@ -35,6 +36,17 @@ FITS = {0: {0}, 3: {3, 2}, 4: {4, 5, 1}, 6: {6, 5, 1}, 7: {7, 8}, 12: {12, 23}, 
         15: {15, 14, 10, 11, 9, 18}, 16: {16, 27}, 24: {24, 25, 21, 20, 22, 23}, 26: {26, 25, 21, 22, 20, 27}}
 FIT_BONUS = 4  # a natural player keeps the slot unless an out-of-position one rates 4+ higher
 FORMATION_ID = 1
+# The seven-sub bench the client expects. Six role slots (Enums.PLAYERPOSITION indices), then
+# the best card left by rating. A card fits a slot through ANY of preferredposition1..4, so a
+# player's natural second/third position counts (a RB who also plays CB can cover the CB slot).
+BENCH_ROLES = (
+    (0,),                               # GK
+    (4, 5, 6),                          # CB
+    (2, 3, 7, 8),                       # RB / LB / RWB / LWB
+    (9, 10, 11, 13, 14, 15),            # CDM / CM
+    (12, 16, 23, 27),                   # LM / RM / RW / LW (WM + W)
+    (20, 21, 22, 24, 25, 26),           # ST / CF
+)
 # starting = [attacking participation, defensive participation, x, y]; 1 = medium
 PARTICIPATION = 1
 # The squad screen lets a player's participation go up to his own work rate and no higher
@@ -296,31 +308,83 @@ def _team_filter(teamid, nation):
 
 
 def current_rows(c, teamid, nation=None):
-    """The normal squad pool: the team's current-season cards (as on fifaaddict) plus 2017 ones,
-    older ones only for players who have no current card. With 26 LIVE current, a player who has
-    a 26 LIVE card plays for that card's club only (his 2017 card is at his 2017 club).
-    `nation` selects the pool by nationality instead (a national team). Cards whose bare has no
-    engine row are excluded at the SQL level (see _ng_sql)."""
+    """The team's current-season cards (licensed, NG-safe) -- strictly season `CURRENT_SEASON`.
+    While no 26 LIVE is installed CURRENT == LEGACY == 88, so this is exactly the 88 cards: it is
+    NOT the full-season pool. Every licensed season is the explicit {"allseason": True} opt-in
+    (see _source_rows); using one SQL for both made `current` silently mean "all seasons" because
+    its `? = ?` guard was always true, and left `allseason` with no effect at all.
+
+    Once 26 LIVE is installed (CURRENT != LEGACY), a player with a current card plays for the club
+    of that card, and one without falls back to older seasons. `nation` selects the pool by
+    nationality instead (a national team). Cards whose bare has no engine row are excluded at the
+    SQL level (see _ng_sql)."""
     cond, args = _team_filter(teamid, nation)
+    if CURRENT_SEASON == LEGACY_SEASON:
+        return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                             WHERE {cond}{_ng_sql()} AND p.spid / 1000000 = ?
+                             ORDER BY p.overallrating DESC, p.spid""",
+                         args + (CURRENT_SEASON,)).fetchall()
     return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
                          WHERE {cond}{_ng_sql()}
-                         AND (? = ? OR p.spid / 1000000 = ?
+                         AND (p.spid / 1000000 = ?
                               OR p.playerid NOT IN (SELECT playerid FROM players WHERE spid / 1000000 = ?))
                          ORDER BY (p.spid / 1000000 != ?), (p.spid / 1000000 != ?), (p.spid < 1000000), p.spid""",
-                     args + (CURRENT_SEASON, LEGACY_SEASON, CURRENT_SEASON, CURRENT_SEASON,
-                             CURRENT_SEASON, LEGACY_SEASON)).fetchall()
+                     args + (CURRENT_SEASON, CURRENT_SEASON, CURRENT_SEASON, LEGACY_SEASON)).fetchall()
 
 
 def _source_rows(c, teamid, src, nation=None):
     """The cards one card source offers, best first, licensed only (an unlicensed card -- the
     fake-name / no-likeness ones -- never joins a squad). {"team": T} means T's own cards whatever
     the squad is (a club's, e.g. China's "2016 中国最强"); anything else follows the squad's own
-    key -- nationality for a national team, teamid for a club (see _team_filter)."""
+    key -- nationality for a national team, teamid for a club (see _team_filter). `allseason`
+    means every licensed season, not just the current one (see squad_rows)."""
     team = int(src["team"]) if src.get("team") else teamid
     nat = None if src.get("team") else nation
     if src.get("current"):
         return current_rows(c, team, nat)
     cond, args = _team_filter(team, nat)
+    if src.get("allseason"):
+        # Every season of this club's cards, plus the career cards of players who once played
+        # here. Two membership paths, deliberately OR'd:
+        #   p.teamid = team          -> cards filed at this club; kept regardless of historyopen
+        #                               (the flag is a client "club career" display switch, not
+        #                               a card-validity mark: 96% of 88 cards have historyopen=0)
+        #   history = team AND historyopen = 1 -> old cards of former players filed at another
+        #                               club / nation / REST_OF_WORLD; the flag keeps only cards
+        #                               the client's career view accepts.
+        # A national side has no club career in playerhistory, so it still selects by nationality
+        # (see _team_filter). {"team": T} picks T's own teamid + history, whatever the squad is.
+        #   seasons: [88, 85, ...] = fill from 88 first, then 85, ... (one card per player,
+        #     the earlier season wins); the caller's card_sources array works the same way
+        #     across sources, so this is the same "supplement in order" rule inside one source.
+        #   default (no seasons) = each player's best-rated card, squad ordered by rating.
+        if nat is not None:
+            hcond, hargs = "p.nationality = ?", (int(nat),)
+        else:
+            hcond = ("(p.teamid = ? OR (p.historyopen = 1 AND p.playerid IN "
+                     "(SELECT playerid FROM playerhistory WHERE teamid = ?)))")
+            hargs = (int(team), int(team))
+        seasons = src.get("seasons")
+        if seasons:
+            out, seen = [], set()
+            for s in seasons:
+                rows = c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                                     WHERE {hcond}{_ng_sql()} AND p.spid / 1000000 = ?
+                                     ORDER BY p.overallrating DESC, p.spid DESC""",
+                                 hargs + (int(s),)).fetchall()
+                for r in rows:
+                    if r["playerid"] not in seen:
+                        seen.add(r["playerid"])
+                        out.append(r)
+            return out
+        rows = c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                             WHERE {hcond}{_ng_sql()}""", hargs).fetchall()
+        best = {}
+        for r in rows:
+            pid = r["playerid"]
+            if pid not in best or (r["overallrating"], r["spid"]) > (best[pid]["overallrating"], best[pid]["spid"]):
+                best[pid] = r
+        return sorted(best.values(), key=lambda r: (-r["overallrating"], -r["spid"]))
     return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
                          WHERE {cond}{_ng_sql()} AND p.spid / 1000000 = ?
                          ORDER BY p.overallrating DESC""",
@@ -342,7 +406,11 @@ def squad_rows(c, teamid, sources=None, min_players=SELECTABLE, nation=None):
       _team_filter). {"season": N, "team": T} = another team's cards of that season -- China's best
       squad is "2016 中国最强" (team 113395, 39 cards), filed under that club, not under
       nationalteamid 1413.
-    - {"current": True} = the normal pool (current season + 2017, see current_rows).
+    - {"current": True} = strictly the current season (88 while no 26 LIVE, see current_rows).
+    - {"allseason": True} = every season of the club's own cards (p.teamid = team, no historyopen
+      filter) plus career cards of former players (playerhistory + historyopen = 1); by nationality
+      for a national side. Each player's best-rated card, squad by rating.
+      {"allseason": True, "seasons": [88, 85]} = fill from season 88, then 85, ... in that order.
 
     Sources are concatenated in order and de-duplicated by player (first source wins), so the
     earlier entries are the ones that make the squad; later ones only top it up to `min_players`.
@@ -368,6 +436,45 @@ def squad_rows(c, teamid, sources=None, min_players=SELECTABLE, nation=None):
 def player_line(pos):
     """Enums.PLAYERPOSITION index -> the line it belongs to."""
     return "GK" if pos == 0 else ("DF" if pos in LINES["DF"] else ("MF" if pos in LINES["MF"] else "FW"))
+
+
+def bench_rows(rows, used, count=7):
+    """Row indices of the seven substitutes. One card per BENCH_ROLES slot (a card fits when
+    any of preferredposition1..4 is one of the slot's positions), then the best cards left
+    by rating. `rows` are in priority/rating order, so the first fit is the highest-rated;
+    `used` is the set of row indices already in the XI and is updated with the picks.
+
+    The client used to fill an AI side's bench with the next seven cards by rating, which
+    gave benches of seven midfielders or seven strikers. Sending the sub slots explicitly
+    (pos = Enums.PLAYERPOSITION.SUB, see http_config.POS_SUB) makes the squad screen show a
+    real 1 GK / 1 CB / 1 FB / 1 CM / 1 W / 1 ST shape; a hand-written squads.json lineup
+    still replaces these with its own named bench (modules/tournaments.apply_lineup)."""
+    out = []
+    for slots in BENCH_ROLES:
+        best = None
+        for i, r in enumerate(rows):
+            if i in used:
+                continue
+            # A natural fit in that role wins over a higher-rated card who only lists it
+            # as a second/third position; rows are in rating order, so the first of equal
+            # fitness is the best-rated one.
+            primary = r["preferredposition1"] in slots
+            any_pos = any(r[f"preferredposition{k}"] in slots for k in (1, 2, 3, 4))
+            if not any_pos:
+                continue
+            key = (primary, r["overallrating"])
+            if best is None or key > best[0]:
+                best = (key, i)
+        if best is not None:
+            used.add(best[1])
+            out.append(best[1])
+    for i in range(len(rows)):
+        if len(out) >= count:
+            break
+        if i not in used:
+            used.add(i)
+            out.append(i)
+    return out[:count]
 
 
 def slot_rating(row, pos):
@@ -560,6 +667,10 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
                "name": name,
                "league": league_info, "nation": {"id": nation, "name": NATION_NAMES.get(nation, "")},
                "rival": {"name": rival}, "ovr": line, "teamgrade": team_grade(sum(ovr.values()) / len(ovr))}
+    # The bench is appended last so ovr/line/teamgrade above stay the XI's numbers. An explicit
+    # SUB slot keeps the client from re-filling the bench with the next seven cards by rating;
+    # a configured squads.json lineup overwrites the whole positions list with its own bench.
+    positions += [{"spid": rows[i]["spid"], "pos": hc.POS_SUB} for i in bench_rows(rows, set(pick.values()))]
     return {"teamid": teamid, "summary": summary,
             "team": {"teamid": teamid, "squad": squad, "players": players, "formations": formations}}
 

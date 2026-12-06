@@ -651,7 +651,8 @@ def main():
             st.pop(k, None)
         hc._save(st)
         city = body(hc.route("/static/info/authentic/team/licensed/10")("", b""))
-        assert city["teamid"] == 10 == city["summary"]["id"] and len(city["team"]["squad"]["positions"]) == 11
+        assert city["teamid"] == 10 == city["summary"]["id"] and sum(
+            p["pos"] < hc.POS_SUB for p in city["team"]["squad"]["positions"]) == 11
         assert city["team"]["captain"] in {p["id"] for p in city["team"]["players"]}
         assert hc.roster(243)["summary"]["teamgrade"] == 5.0 and hc.roster(243)["summary"]["id"] == 243
         # a league AI club is laid out in the shape the client gives it (hc.club_formation), and a

@@ -1,13 +1,17 @@
 {
   "_comment": [
-    "PvE 赛事杯配置：一个杯 = 一条 cups 项。世界杯/欧洲杯/美洲杯都放这里——抽签、分组、",
-    "淘汰赛、卡源的逻辑完全一样，差别全在数据里，所以不分成多个文件。",
+    "PvE 赛事配置：一个杯 = 一条 cups 项；联赛的卡源默认值放 leagues。世界杯/欧洲杯/美洲杯",
+    "和联赛都在这里——抽签、分组、淘汰赛、卡源的逻辑完全一样，差别全在数据里。",
     "服务端按 mtime 重读本文件，改完不用重启；但已建好的杯实例存了自己的赛制副本",
     "（cup.format），只有新建的杯才用新配置。",
     "",
     "defaults      所有杯的公共默认值，可被 cups[] 的同名键逐个覆盖；format 是浅合并（按子键）。",
     "              这里故意不含赛季卡源：14W 是 77，2018 是别的代号，写进 defaults 会让以后",
     "              每个杯都上 14W 球员。card_sources 的兜底只是常规卡池，每个杯要自己声明。",
+    "",
+    "leagues       联赛卡源默认值：defaults 是全局默认，下面用联赛 id 覆盖（53 西甲 / 2012 中超）。",
+    "              优先级低于 config/squads.json 的 teams.<teamid>.card_sources；",
+    "              不写或没有对应联赛时联赛走 defaults，整个 leagues 都不存在时走常规卡池。",
     "",
     "card_sources  赛季卡源，数组即优先级：第一个源全取，不够 squad_size 才往后找。",
     "              {\"season\": 77}               = 该队 77 赛季的卡。对国家队按【国籍】取，",
@@ -16,7 +20,14 @@
     "                                           按队 id 筛会把这半套卡静默丢掉。",
     "              {\"season\": 81, \"team\": T}    = 另一支球队 T 的 81 赛季卡（中国的",
     "                                           「2016 中国最强」挂在 team 113395，不在 1413）。",
-    "              {\"current\": true}            = 常规卡池（当前赛季 + 2017，见 gen_teams.current_rows）",
+    "              {\"current\": true}            = 严格当前赛季卡（现在没装 26 LIVE，就是 88，",
+    "                                           见 gen_teams.current_rows）；老赛季卡不进池",
+    "              {\"allseason\": true}          = 全赛季卡池：俱乐部 = 该队 teamid 名下的卡（不受",
+    "                                           historyopen 限制）∪ 履历里效力过该队且 historyopen=1 的",
+    "                                           人的卡；国家队仍按国籍。默认每个球员取自己评分最高的卡、",
+    "                                           全队按评分排；配 seasons 则按",
+    "                                           指定赛季顺序补充（先 88 的卡，不够再下一赛季）：",
+    "                                           {\"allseason\": true, \"seasons\": [88, 85, 79]}。",
     "squad_size    整份名单的人数，默认 23（11 首发 + 7 替补 + 5 后备，见 config/squads.json），",
     "              也是客户端 numofselectableplayers。卡源累加到这个人数就停。",
     "min_players   硬下限：某队凑不到这个人数就不能踢，抽签时用 reserves 同档顶替。",
@@ -95,6 +106,11 @@
       "final_legs": 1,
       "knockout_pairs": []
     }
+  },
+  "leagues": {
+    "defaults": {"card_sources": [{"current": true}]},
+    "53": {"card_sources": [{"current": true}]},
+    "2012": {"card_sources": [{"current": true}]}
   },
   "cups": [
     {

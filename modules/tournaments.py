@@ -71,14 +71,14 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        # It is the fallback only: `cpu_difficulty` (config/tournaments.json)
                        # gives the +N and the EXP level per AI level, see tournament_cpu_boost.
                        "matchcount": 7, "reward": 6000000, "format": {}}
-_TOUR_CACHE = {"mtime": None, "cups": []}
+_TOUR_CACHE = {"mtime": None, "cups": [], "leagues": {}}
 _TOUR_SQUADS = {}
 
 
 def tournament_config():
-    """The enabled cups of config/tournaments.json with the defaults merged in, re-read when the
-    file's mtime changes: a config edit needs no server restart for the NEXT cup created. A cup
-    already in progress keeps the copy of the format stored on it (cup["format"])."""
+    """The enabled cups and league config of config/tournaments.json, re-read when the file's
+    mtime changes: a config edit needs no server restart for the NEXT cup / match. A cup already
+    in progress keeps the copy of the format stored on it (cup["format"])."""
     try:
         mtime = os.stat(tournament_config_file()).st_mtime
     except OSError:
@@ -95,7 +95,7 @@ def tournament_config():
             d = dict(base, **{k: v for k, v in e.items() if not k.startswith("_")})
             d["format"] = dict(base.get("format") or {}, **(e.get("format") or {}))
             cups.append(d)
-        _TOUR_CACHE.update(mtime=mtime, cups=cups)
+        _TOUR_CACHE.update(mtime=mtime, cups=cups, leagues=cfg.get("leagues") or {})
         _TOUR_SQUADS.clear()
     return _TOUR_CACHE["cups"]
 
@@ -257,11 +257,40 @@ def cup_or_tournament_meta(metaid):
 
 
 def tournament_card_sources(entry, teamid):
-    """The card sources of one tournament team: its own override in the cup config, else the cup's
-    (the event's own card season first, topped up with the current pool), else the current pool."""
+    """The card sources of one tournament team: config/squads.json's per-team card_sources
+    (which already merges defaults -> teams -> cups.<metaid>.teams), else its own override in the
+    cup config, else the cup's, else the current pool."""
+    sq = lineup_entry(entry, teamid)
+    if sq and sq.get("card_sources"):
+        return sq["card_sources"]
     ov = ((entry or {}).get("team_overrides") or {}).get(str(teamid)) or {}
     return (ov.get("card_sources") or (entry or {}).get("card_sources")
             or TOURNAMENT_DEFAULTS["card_sources"])
+
+
+def league_card_sources(teamid):
+    """The card sources of a league AI side: config/squads.json's per-team card_sources
+    (defaults -> teams.<id>), else that league's entry in config/tournaments.json's `leagues`,
+    else `leagues.defaults`, else None (the caller then uses the plain current pool)."""
+    sq = lineup_entry(None, teamid)
+    if sq and sq.get("card_sources"):
+        return sq["card_sources"]
+    tournament_config()  # refresh the cache (and its `leagues` copy) on mtime change
+    cfg = _TOUR_CACHE.get("leagues") or {}
+    lid = None
+    try:
+        from modules.team_picker import team_league  # lazy: team_picker imports this module
+        tl = team_league()
+        tid = int(teamid)
+        lid = next((int(k) for k, v in tl.items()
+                    if tid in (v.get("teamids") or ())), None)
+    except (TypeError, ValueError, ImportError, AttributeError):
+        lid = None
+    if lid is not None:
+        entry = cfg.get(str(lid)) or {}
+        if entry.get("card_sources"):
+            return entry["card_sources"]
+    return (cfg.get("defaults") or {}).get("card_sources")
 
 
 # --- configured squads (config/squads.json) -------------------------------- #
