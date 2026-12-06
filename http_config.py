@@ -1140,21 +1140,25 @@ def name_table():
 
 @functools.lru_cache(maxsize=None)
 def market_spids():
-    """Every tradeable card (Market, packs, trades): every card with a name in the server
+    """Every tradeable card (Market, packs, trades): a card with a name in the server
     language's table (name_table(): nameschi in Chinese, namesind otherwise; season 0 = engine
-    cards) of any season, plus each one fifaaddict lists. fifaaddict alone left out 6,599
-    cards, 4,313 of them '17 (user: "jangan sampai ada pemain yang tidak ada di pack, trade, dan
-    market"); FO3's untradeable event cards (permid.transferable = 0: Cafu's legends, season 26)
-    came in later (user: "session special tidak ada dimarket pack dan trading sepeti cafu"):
-    fo4_season's install marks them transferable in the client too, which its Market search needs
-    (TransferUtil.searchInLocalDatabase). Prices come from the rating either way (card_price). In
-    the classic world none of the added seasons (user: "Jika classic tidak ada session tambahan di
-    pack market trading"): only the admin page gives them."""
+    cards) or one fifaaddict lists, AND marked transferable in permid. fifaaddict alone left out
+    6,599 cards, 4,313 of them '17 (user: "jangan sampai ada pemain yang tidak ada di pack, trade,
+    dan market"), so the name table is the wider source; but the name table alone also admits
+    FO3's untradeable event cards (permid.transferable = 0: Cafu's legends, season 26, and the
+    1,175 migrated '79 World Cup cards), which then showed up in /transfer/top/50 and the packs
+    (user: "session special tidak ada dimarket pack dan trading sepeti cafu"). The client's BIG
+    marks those 0 too, so check the same flag here. Prices come from the rating either way
+    (card_price). In the classic world none of the added seasons (user: "Jika classic tidak ada
+    session tambahan di pack market trading"): only the admin page gives them."""
     with closing(_db()) as c:
-        own = {s for (s,) in c.execute("""SELECT spid FROM players
-            WHERE spid >= 1000000 AND playerid IN (SELECT playerid FROM %s)""" % name_table())}
+        own = {s for (s,) in c.execute("""SELECT p.spid FROM players p
+            JOIN permid m ON m.spid = p.spid
+            WHERE p.spid >= 1000000 AND m.transferable = 1
+              AND p.playerid IN (SELECT playerid FROM %s)""" % name_table())}
+        tradeable = {s for (s,) in c.execute("SELECT spid FROM permid WHERE transferable = 1")}
     added = ADDED_SEASONS if gen_teams.WORLD == "classic" else ()
-    return frozenset(s for s in own | set(fa_prices()) if s // 1000000 not in added)
+    return frozenset(s for s in own | (set(fa_prices()) & tradeable) if s // 1000000 not in added)
 
 
 def on_market(spid):
