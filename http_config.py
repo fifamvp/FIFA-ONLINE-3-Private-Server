@@ -3234,16 +3234,23 @@ def my_side_is_own_club(st, mid):
     return not (lp.get("id") == mid and lp.get("kind") == "exhibition")
 
 
-def match_cards(st, stats):
-    """[(my card, its matchStats player)] for my side's players. fill_players() normalises each
-    report spid to the FULL card number of the card that actually played, so match on that first:
-    a bare-playerid fallback alone credits a DIFFERENT season's card of the same player -- the
-    generated World Cup national side has no stored instances, yet its '79 Messi (79158023)
-    levelled up my club's '17 Messi (88158023). Only a genuinely bare spid (an old client, or a
-    caller that never ran fill_players) falls back to playerid; a card in the squad still wins
-    over another copy of the same card."""
+def match_cards(st, stats, squad=False):
+    """[(my card, its matchStats player)] for my side's reported players. `squad=True` also reads
+    the substitutes list (for the 18-man reward); the default stays players-only so league season
+    records keep counting only men who actually took the pitch.
+
+    fill_players() normalises each report spid to the FULL card number of the card that actually
+    played, so match on that first: a bare-playerid fallback alone credits a DIFFERENT season's
+    card of the same player -- the generated World Cup national side has no stored instances, yet
+    its '79 Messi (79158023) levelled up my club's '17 Messi (88158023). Only a genuinely bare spid
+    (an old client, or a caller that never ran fill_players) falls back to playerid; a card in the
+    squad still wins over another copy of the same card."""
     team, done, out = st["teams"].get(str(_default_slot(st))) or {"players": []}, set(), []
-    for s in (stats.get(stats.get("myTeam", "home")) or {}).get("players") or []:
+    side = stats.get(stats.get("myTeam", "home")) or {}
+    entries = list(side.get("players") or [])
+    if squad:
+        entries += list(side.get("substitutes") or [])
+    for s in entries:
         spid = int(s.get("spid") or 0)
         if not spid:
             continue
@@ -3255,6 +3262,31 @@ def match_cards(st, stats):
         if p is not None:
             done.add(iid(p))
             out.append((p, s))
+    return out
+
+
+def match_squad_cards(st, stats):
+    """[(my card, its matchStats row or None, starter)] for all 18 men on the team sheet.
+
+    Subs who never came on have no matchStats row, but still earn a reduced share of the base
+    player exp. `squad.positions` is the source of truth (11 pitch slots + 7 at POS_SUB), so
+    reserves outside the 18 get nothing and a duplicate card in two slots is credited once.
+    """
+    team = st["teams"].get(str(_default_slot(st))) or {"players": []}
+    cards = {iid(p): p for p in team.get("players") or []}
+    reports = {iid(p): s for p, s in match_cards(st, stats, squad=True)}
+    out, seen = [], set()
+    for slot in (team.get("squad") or {}).get("positions") or []:
+        pid = str(slot.get("id") or slot.get("spid") or "")
+        p = cards.get(pid)
+        if p is None or pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            starter = int(slot.get("pos", POS_SUB)) < POS_SUB
+        except (TypeError, ValueError):
+            starter = False
+        out.append((p, reports.get(pid), starter))
     return out
 
 
@@ -3271,6 +3303,21 @@ MATCH_REWARD_DEFAULT = {
                "loss": {"ep": 500, "coach": 100, "player": 60}},
     "cards": [[30, {"ep": 1000}], [25, {"ep": 3000}], [15, {"ep": 5000}], [8, {"ep": 10000}],
               [10, 92000000], [7, 92000014], [5, 501]]}  # Semua Pemain, '14 Top 200, Lucky EP
+# Player exp: everyone in the 18-man squad gets a share. Unused subs get half the base result exp;
+# starters get 0.5 + rating/10 (rating 5 = baseline, 10 = 1.5x), plus goals/assists. No env knob.
+PLAYER_SUB_EXP_FACTOR = 0.5
+PLAYER_RATING_BASE = 5.0
+
+
+def player_exp_factor(report, starter):
+    """Multiplier on the result's base player exp for one of the 18 men on the team sheet."""
+    if not starter:
+        return PLAYER_SUB_EXP_FACTOR
+    try:
+        rating = float((report or {}).get("rating") or PLAYER_RATING_BASE)
+    except (TypeError, ValueError):
+        rating = PLAYER_RATING_BASE
+    return max(0.5, min(1.5, 0.5 + rating / 10.0))
 
 
 def match_reward_cfg():
@@ -3300,9 +3347,9 @@ def match_cards_reward(st):
 def match_reward(st, stats, own=True, live=True):
     """match.reward for PostMatchRewardDefaultScene.onRewardReceived (paths it reads) and its
     player list (PlayerRewardListItemRenderer: id, spid, prev, current, reward.detail.extra).
-    Credits EP, coach exp and exp for every player of mine in matchStats (in-match spid = the
-    card's player id, i.e. spid % 1e6), plus a reward card, and the tactic points of a live match
-    of my own side (growth_after_match). ponytail: flat exp by result + goals/assists."""
+    Credits EP, coach exp and exp for all 18 men on my team sheet (unused subs included), plus a
+    reward card and the tactic points of a live match of my own side (growth_after_match).
+    ponytail: flat exp by result, halved for subs, rating-weighted for starters, plus goals/assists."""
     me, opp = stats.get("myTeam", "home"), stats.get("opponentTeam", "away")
     g = lambda s: int((stats.get(s) or {}).get("score") or 0)
     won, drew = g(me) > g(opp), g(me) == g(opp)
@@ -3313,8 +3360,11 @@ def match_reward(st, stats, own=True, live=True):
     coach = reward(cexp, "MATCH_PLUS_COACHEXP")
     prev, cur = coach_gain_exp(st, coach["total"])
     players = []
-    for p, s in match_cards(st, stats) if own else ():
-        n = reward(pexp + 20 * int(s.get("goals") or 0) + 10 * int(s.get("assists") or 0), "MATCH_PLUS_PLAYEREXP_ALL")
+    for p, s, starter in match_squad_cards(st, stats) if own else ():
+        s = s or {}
+        base = round(pexp * player_exp_factor(s, starter))
+        n = reward(base + 20 * int(s.get("goals") or 0) + 10 * int(s.get("assists") or 0),
+                   "MATCH_PLUS_PLAYEREXP_ALL")
         pprev, pcur = gain_exp(p, n["total"], player_need, PLAYER_MAX_LEVEL)
         players.append({"id": iid(p), "spid": p["spid"], "prev": pprev, "current": pcur, "reward": n})
     return {"matchRewardBackType": 0, **match_cards_reward(st),
