@@ -42,6 +42,8 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    FITNESS_PREFIXES, INJURY_ENABLED, INJURY_REST_MATCHES,
                                    SQUAD_CONDITION_DEFAULT, SQUAD_STAMINA_DEFAULT,
                                    STAMINA_ENABLED, STAMINA_REST_GAIN,
+                                   apply_cup_kickoff_recovery, apply_fitness,
+                                   apply_league_kickoff_recovery, randomize_cpu_fitness,
                                    match_condition_grade, roll_match_conditions,
                                    store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
@@ -2094,7 +2096,8 @@ def owned_team(raw):
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
     team["players"] = [{**({} if p.get("team2") and iid(p) not in in18 else {"state": "first"}), "grade": 0, "life": 100,
                         "stamina": SQUAD_STAMINA_DEFAULT, "condition": SQUAD_CONDITION_DEFAULT,
-                        **{k: v for k, v in p.items() if k != "team2"}, "levelinfo": player_levelinfo(p),
+                        **{k: v for k, v in p.items() if k not in ("team2", "_last_match_played")},
+                        "levelinfo": player_levelinfo(p),
                         "_id": iid(p), "id": iid(p), "price": card_price(p["spid"], grade_of(p))}
                        for p in team["players"]]
     sq = dict(team["squad"])
@@ -2835,13 +2838,22 @@ def league_match_body(st, req, playtype):
     opp = req["away"] if req["home"] == teamid else req["home"]
     user = {"id": me["id"], "name": me["name"], "levelinfo": me["levelinfo"]}
     lg = st["league2"]
+    # Recover the stored club's stamina for THIS kickoff (60% played / 80% rested). Doing it here
+    # rather than at the previous match's end means an abandoned match (no /match/<id>/end) still
+    # gets its recovery before the next round.
+    apply_league_kickoff_recovery(st)
     grade = cpu_grade(lg.get("difficultyselect", 10))  # normal: +0 cards at LV.1..23 (rising per tier)
     level = cpu_level(lg.get("difficultyselect", 10))  # master: +N cards, every one at LV.23
+    # No CPU fitness is persisted: the server only sees matches I actually play, so an AI
+    # club's other fixtures cannot be tracked. Roll a fresh 0.9..1.0 bar each kickoff, on a
+    # private copy so a cached roster object never gets mutated.
+    cpu_raw = copy.deepcopy(graded_roster_team(opp, grade, level))
+    randomize_cpu_fitness(cpu_raw)
     match = new_match("League_2_league_MGR" if playtype == "mgr" else "League_2_league",
                       match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1]),
                       # colors=True: the CPU club plays with the club / nation / grade bonuses its
                       # XI meets, the way my side does (it used to play with none at all)
-                      match_side(graded_roster_team(opp, grade, level), opp, colors=True))
+                      match_side(cpu_raw, opp, colors=True))
     gs = match["gamesettings"]
     gs["home"] = req["home"] == teamid  # I am always the left side
     gs["kit"] = ["home", "away"] if gs["home"] else ["away", "home"]
@@ -3386,7 +3398,11 @@ def ep_match_end(mid, query, body):
     forfeit = int(req.get("forfeits") or 0)
     if match is not None and match.get("stage") != "closed":  # credit once
         fill_players(match, req)
-        store_match_fitness(st, match, req)
+        # The cup is still pending here (it is popped below): a fixed/system side has no stored
+        # instances, so its fitness is written to cup["fitness"] instead of st.teams.
+        cp = st.get("cup_pending") or {}
+        cup = (st.get("cups") or {}).get(cp.get("cupid") or "") if cp.get("id") == mid else None
+        store_match_fitness(st, match, req, cup=cup)
         match["result"] = {k: v for k, v in req.items() if k != "_method"}
         if forfeit:
             mine_side = req.get("myTeam") if req.get("myTeam") in ("home", "away") else "home"

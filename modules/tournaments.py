@@ -1053,7 +1053,9 @@ def new_tournament_cup(st, entry, difficulty, mine_teamid, seed=None):
     cupid = f"{int(time.time()):08x}{os.urandom(8).hex()}"
     cup = {"_id": cupid, "metaid": entry["metaid"], "name": entry["name"], "type": "wcpve",
            "nation": mine_teamid, "difficulty": difficulty, "scope": entry.get("scope") or "nation",
-           "format": fmt, "current": {"phase": 0, "round": 0, "leg": 0},
+           # Per-cup accumulated stamina / injuries, keyed by spid; filled in by
+           # player_status.store_cup_fitness() after the first match.
+           "fitness": {}, "format": fmt, "current": {"phase": 0, "round": 0, "leg": 0},
            "phases": [{"system": "round-robin", "name": "PVECUP_PROG_LEAGUE", "maxrounds": nrounds, "groups": groups}],
            "coaches": [{"_id": hc.coach_id(hc._default_slot(st)), "state": "playing"}],
            "teams": [hc.cup_team(st, t[0], mine_teamid) for grp in teams for t in grp]}
@@ -1328,6 +1330,8 @@ def cup_lineup_side(cup, req):
     grade, level = tournament_cpu_boost(entry, cup.get("difficulty"))
     team = hc.owned_team(hc.set_card_grade(base, grade, level))
     apply_cup_lineup(team, cup.get("lineup"))
+    hc.apply_cup_kickoff_recovery(cup)  # cup percentages at kickoff; clears the played/rested stamp
+    hc.apply_fitness(team, cup.get("fitness"))  # carry accumulated stamina across rounds
     if not hc.apply_squad(team, req):
         return None
     cup["lineup"] = stored_lineup(team["squad"])  # the next round starts from this XI

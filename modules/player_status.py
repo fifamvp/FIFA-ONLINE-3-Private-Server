@@ -40,21 +40,63 @@ CONDITION_GRADE_FIXED = os.environ.get("FO3_CONDITION_GRADE_FIXED") or None
 # roll, so these are server-side ranges/gains, not a hidden switch.
 INJURY_REST_MATCHES = {0: (0, 0), 1: (0, 0), 2: (1, 3), 3: (4, 7)}
 STAMINA_REST_GAIN = 0.25
-FITNESS_PREFIXES = ("", "ranked", "es2")  # kept in sync: match_side nulls rankedcards for my side
+FITNESS_PREFIXES = ("", "ranked", "es2")  # stored club cards: match_side nulls rankedcards for my side
+# Generated cup/national squads have no rankedcard/es2card variants -- the client never reads
+# those fields for a system-provided side. Keep ONE stamina/injury set per cup card instead.
+CUP_FITNESS_PREFIXES = ("",)
+# Liga kickoff recovery: a FRACTION OF THE MISSING bar, restored before each league match.
+# Played the previous round -> 60%, rested -> 80%; s' = s + p*(1-s), capped at 1. No week counter,
+# no round history, and deliberately no env override -- this is a gameplay rule, not a debug knob.
+LEAGUE_PLAYED_RECOVERY = 0.60
+LEAGUE_RESTED_RECOVERY = 0.80
+# Cup rounds are much closer together than league rounds, so the same rule uses lower percentages.
+CUP_PLAYED_RECOVERY = 0.30
+CUP_RESTED_RECOVERY = 0.50
+# CPU sides are rebuilt from the roster every match. The server only receives /match/<id>/end for
+# matches the player actually plays, so an AI club's other fixtures can never be tracked. Give
+# each CPU card a one-off random bar at kickoff rather than pretending to accumulate fatigue.
+CPU_STAMINA_MIN = 0.9
+CPU_STAMINA_MAX = 1.0
+
+# Independent switches. Off means: write the DEFAULT instead of the matchStats value -- injuries
+# off clears every injury field and the rest counter, stamina off pins every stamina variant and
+# longTermStamina to 1.0 (an orange injury's 50% cap no longer applies). Gameplay constants only:
+# edit them here when needed, no environment override.
+INJURY_ENABLED = True
+STAMINA_ENABLED = True
 
 
-def _env_flag(name, default=True):
-    """Read an on/off switch from the environment; unset means `default`."""
-    raw = os.environ.get(name)
-    return default if raw is None else raw.strip().lower() not in ("0", "false", "no", "off")
+def _recover_fraction(value, fraction):
+    """Close `fraction` of the gap between `value` and a full bar. Snap to exactly 1 near the
+    top so a couple of rested rounds really leave the card at full stamina."""
+    try:
+        v = max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        v = 1.0
+    v = 1.0 - (1.0 - v) * (1.0 - max(0.0, min(1.0, fraction)))
+    return 1.0 if v >= 0.995 else round(v, 6)
 
 
-# Independent switches. Off means: write the DEFAULT instead of the matchStats value --
-# injuries off clears every injury field and the rest counter, stamina off pins every
-# stamina variant and longTermStamina to 1.0 (an orange injury's 50% cap no longer applies).
-# FO3_INJURY_ENABLED=0 / FO3_STAMINA_ENABLED=0 do the same without editing this file.
-INJURY_ENABLED = _env_flag("FO3_INJURY_ENABLED")
-STAMINA_ENABLED = _env_flag("FO3_STAMINA_ENABLED")
+def randomize_cpu_fitness(team):
+    """Give a freshly generated CPU side a one-off 0.9..1.0 bar at kickoff, in place.
+
+    Called for BOTH league and cup opponents. Nothing is saved: the next match builds a new
+    roster and rolls again, because the server never sees the AI's other fixtures.
+    """
+    for p in (team.get("players") or ()) if team else ():
+        v = round(random.uniform(CPU_STAMINA_MIN, CPU_STAMINA_MAX), 6)
+        p["stamina"] = v
+        p["longTermStamina"] = v
+        p["injurytype"] = 0
+        p["injurypart"] = 0
+        p["injured"] = False
+        p["injury_rest_matches"] = 0
+
+
+# Older call sites / tools used this name when the league CPU side did accumulate. It no longer
+# does -- keep the alias so they keep working, with st/teamid accepted and ignored.
+def apply_league_cpu_fitness(team, st=None, teamid=None):
+    randomize_cpu_fitness(team)
 
 
 def match_condition_grade(saved=None):
@@ -83,20 +125,231 @@ def roll_match_conditions(team):
         p["condition"] = match_condition_grade(saved)
 
 
-def store_match_fitness(st, match, stats):
+def fitness_for_card(inst, entry, prefixes=FITNESS_PREFIXES, rest_gain=STAMINA_REST_GAIN):
+    """Write one card's post-match injuries / stamina into `inst` (in place), stamping whether
+    it played so the NEXT kickoff can apply the league/cup percentage recovery.
+
+    `inst` is either a stored club instance (st.teams) or an entry in a cup's `fitness` map.
+    `entry` is that card's matchStats row, or None when it rested this match day. Shared by
+    store_match_fitness() and store_cup_fitness() so the two paths cannot drift apart.
+    `prefixes` selects the card variants to write: all three for a stored club card, just the
+    bare fields for a generated cup card (ranked/es2 have no meaning for a system side).
+
+    `rest_gain` is the flat recovery for a rested card; league/cup pass 0 because their recovery
+    is applied at match START by apply_kickoff_recovery() (so an abandoned match still recovers),
+    while other match types keep the old +0.25 here. Played cards always take the client report.
+    """
+    rest = int(inst.get("injury_rest_matches") or 0)
+    if entry is not None:
+        inj = entry.get("injure") or [0, 0]
+        try:
+            grade = max(0, min(3, int(inj[0])))
+            part = max(0, int(inj[1])) if len(inj) > 1 else 0
+        except (TypeError, ValueError):
+            grade, part = 0, 0
+        if grade > 0 and (int(inst.get("injurytype") or 0) != grade or rest <= 0):
+            lo, hi = INJURY_REST_MATCHES.get(grade, (0, 0))
+            rest = random.randint(lo, hi) if hi > lo else lo
+        elif grade == 0:
+            rest = 0
+        try:
+            lt = max(0.0, min(1.0, float(entry.get("longTermStamina", 1))))
+        except (TypeError, ValueError):
+            lt = 1.0
+        stamina = lt
+    else:
+        rest = max(0, rest - 1)
+        grade = int(inst.get("injurytype") or 0) if rest else 0
+        part = int(inst.get("injurypart") or 0) if rest else 0
+        try:
+            stamina = max(0.0, min(1.0, float(inst.get("stamina", 1))))
+        except (TypeError, ValueError):
+            stamina = 1.0
+        stamina = min(1.0, stamina + rest_gain)
+    lt = stamina
+    if not rest:
+        grade, part = 0, 0
+    if not INJURY_ENABLED:
+        rest, grade, part = 0, 0, 0  # default: healthy, no countdown
+    if not STAMINA_ENABLED:
+        stamina = lt = 1.0  # default: full bar, whatever matchStats said
+    for prefix in prefixes:
+        inst[prefix + "injurytype"] = grade
+        inst[prefix + "injurypart"] = part
+        inst[prefix + "injured"] = bool(grade)
+        # Orange: can still play but only at 50% stamina until the rest counter expires.
+        # With stamina switched off the default 1.0 wins over that cap.
+        inst[prefix + "stamina"] = round(min(stamina, 0.5) if grade == 2 and STAMINA_ENABLED else stamina, 6)
+    inst["longTermStamina"] = lt
+    inst["injury_rest_matches"] = rest
+    inst["_last_match_played"] = entry is not None
+
+
+def apply_kickoff_recovery(inst, played, fractions):
+    """Close `fractions[0]` (played) / `fractions[1]` (rested) of the missing bar at kickoff.
+
+    Called when the NEXT match is built, not at the previous match's end: a match the player
+    quits without /match/<id>/end still leaves its stamp untouched, so the following league or
+    cup match recovers normally. The stamp is set to None ("consumed") here so repeated squad
+    screens / aborted starts cannot recover twice.
+    """
+    if not inst or not fractions:
+        return
+    fraction = fractions[0] if played else fractions[1]
+    for k in ("stamina", "rankedstamina", "es2stamina", "longTermStamina"):
+        if k in inst:
+            inst[k] = _recover_fraction(inst[k], fraction)
+    inst["_last_match_played"] = None
+
+
+def _pending_kickoff(inst):
+    """Whether a card still owes a kickoff recovery. Old saves have no stamp: treat them as
+    rested once; None means the recovery already ran for this match."""
+    mark = inst.get("_last_match_played", False)
+    return mark is not None
+
+
+def apply_league_kickoff_recovery(st):
+    """Apply Liga's kickoff percentages to the coach's stored cards before match_side()."""
+    team = (st.get("teams") or {}).get(str(hc._default_slot(st))) if isinstance(st, dict) else None
+    for inst in (team.get("players") or ()) if team else ():
+        if _pending_kickoff(inst):
+            apply_kickoff_recovery(inst, bool(inst.get("_last_match_played")),
+                                   (LEAGUE_PLAYED_RECOVERY, LEAGUE_RESTED_RECOVERY))
+
+
+def apply_cup_kickoff_recovery(cup):
+    """Apply the cup's (lower) kickoff percentages to the generated national XI's fitness map."""
+    if not isinstance(cup, dict):
+        return
+    for inst in (cup.get("fitness") or {}).values():
+        if _pending_kickoff(inst):
+            apply_kickoff_recovery(inst, bool(inst.get("_last_match_played")),
+                                   (CUP_PLAYED_RECOVERY, CUP_RESTED_RECOVERY))
+
+
+def apply_fitness(team, fitness_map):
+    """Put a cup's persisted fitness on a freshly generated squad, keyed by spid (the stable
+    key a tournament lineup also uses). Called after apply_cup_lineup so both the pre-match
+    squad screen and the match side carry over the same stamina / injury. Only the bare fields
+    are used: a system-provided side has no rankedcard/es2card variant, so old saved
+    `rankedstamina` / `es2stamina` entries are neither written nor read here. Cards with no
+    saved entry keep the defaults owned_team() gives them (full bar, healthy)."""
+    if not fitness_map:
+        return
+    for p in team.get("players") or ():
+        saved = fitness_map.get(str(p.get("spid")))
+        if not saved:
+            continue
+        for k in ("stamina", "longTermStamina", "injurytype", "injurypart", "injured",
+                  "injury_rest_matches"):
+            if k in saved:
+                p[k] = saved[k]
+
+
+def _report_label(stats, match, mine=True):
+    """Which matchStats side (home/away) is mine. `myTeam` is authoritative when present;
+    otherwise match the report's teamid against the match side (a stale myTeam would write
+    CPU numbers onto my cards). mine=False returns the opponent's label."""
+    sides = match.get("side") or {}
+    label = stats.get("myTeam")
+    if label not in ("home", "away"):
+        def side_of(key):
+            tid = str((stats.get(key) or {}).get("id"))
+            hits = [s for s, v in sides.items() if str((v.get("team") or {}).get("teamid")) == tid]
+            return hits[0] if len(hits) == 1 else ("left" if key == "home" else "right")
+        label = "home" if side_of("home") == "left" else "away"
+    return label if mine else ("away" if label == "home" else "home")
+
+
+def _played_by_spid(stats, match, mine=True):
+    """{full spid: matchStats row} for one side. spid is already normalised by fill_players().
+    mine=True is the player's side; mine=False is the CPU side (for its own fitness map). Both
+    sides report longTermStamina, so CPU fitness normally uses real numbers rather than a roll."""
+    report = stats.get(_report_label(stats, match, mine)) or {}
+    played = {}
+    for e in list(report.get("players") or []) + list(report.get("substitutes") or []):
+        if isinstance(e, dict) and e.get("spid"):
+            try:
+                played[int(e["spid"])] = e
+            except (TypeError, ValueError):
+                pass
+    return played
+
+
+def _store_generated_fitness(fitness, side_data, played):
+    """Reconcile the player's generated cup XI's spid-keyed fitness map with this match's report.
+
+    tournament_squad() cards have no stored instance, so only the player's national side is
+    persisted here (cup["fitness"]). CPU cards are deliberately NOT accumulated: the server
+    never sees an AI team's other fixtures, and cup HUDs do not read the stamina fields anyway.
+    """
+    live = {str(p.get("spid")) for p in (side_data.get("players") or [])}
+    for spid in list(fitness):  # drop cards no longer in this cup's squad
+        if spid not in live:
+            fitness.pop(spid, None)
+    for p in side_data.get("players") or ():
+        spid = str(p.get("spid"))
+        if spid and spid not in fitness:
+            fitness[spid] = {"stamina": 1.0, "longTermStamina": 1.0, "injurytype": 0,
+                             "injurypart": 0, "injured": False, "injury_rest_matches": 0}
+    for spid, inst in fitness.items():
+        try:
+            entry = played.get(int(spid))
+        except (TypeError, ValueError):
+            entry = None
+        # Old saves stored three variants per cup card. Drop the dead ones on the next match
+        # so a cup's fitness map really holds a single stamina / injury set.
+        for prefix in FITNESS_PREFIXES[1:]:
+            for k in ("stamina", "injurytype", "injurypart", "injured"):
+                inst.pop(prefix + k, None)
+        fitness_for_card(inst, entry, CUP_FITNESS_PREFIXES, rest_gain=0)
+    return len(fitness)
+
+
+def store_cup_fitness(cup, match, stats):
+    """Persist the player's generated cup XI's post-match fitness on the CUP, keyed by spid.
+
+    tournament_squad() has no stored instances (its iid is the spid itself), so the club path
+    has nothing to write. The cup instance is the per-cup state that survives a restart, and
+    cup["lineup"] already keys its XI by spid. This keeps stamina / injuries across a cup's
+    rounds while different cups stay isolated. CPU fitness is no longer stored -- those sides
+    get a fresh random bar every time they are generated.
+    """
+    my_side = ((match.get("side") or {}).get("left") or {}).get("team") or {}
+    mine = _store_generated_fitness(cup.setdefault("fitness", {}), my_side,
+                                    _played_by_spid(stats, match, mine=True))
+    print("[match] persisted cup fitness: %d my card(s)" % mine, flush=True)
+
+
+def store_league_cpu_fitness(st, match, stats):
+    """No-op kept for older callers: CPU fitness is never persisted any more."""
+    return 0
+
+
+def store_match_fitness(st, match, stats, cup=None):
     """Write the player's own post-match injuries, remaining rest matches and stamina back.
 
     Cards are matched by the full spid that fill_players() normalised in the report and the
     instance id that owned_team()/match_side() put on the match-side card. matchStats has no
     instance id, so two copies of the same card cannot be told apart. A card absent from the
     report rested this match day: its injury countdown ticks down and its stamina recovers.
+    Liga / cup stamp `_last_match_played` here; the percentage recovery runs when the NEXT match
+    is built (apply_league_kickoff_recovery / apply_cup_kickoff_recovery), so quitting a match
+    without an end report cannot skip it. No week/round history is kept.
 
-    Only the player's own stored team is written: the CPU's report, generated cup /
-    tournament squads (no stored instance) and Friendly matches are skipped. All three
-    card variants are kept in sync because match_side nulls rankedcards.
+    `cup` is the running cup when this match belongs to one. A fixed/system side (teamselect
+    != "user") has no stored instances, so its fitness goes to cup["fitness"] instead. CPU
+    fitness is never persisted (their other fixtures never reach the server); Friendly matches
+    are skipped entirely. All three card variants of a stored club card stay in sync because
+    match_side nulls rankedcards.
     """
     if str(match.get("type", "")).startswith("Friendly"):
         return  # friendly matches consume no stamina and leave no persistent injury
+    if cup is not None and not hc.cup_uses_own_club(cup):
+        store_cup_fitness(cup, match, stats)
+        return
+    league = str(match.get("type", "")).startswith("League_2_league")
     sides = match.get("side") or {}
     left = (sides.get("left") or {}).get("team") or {}
     cards = {hc.iid(p): p for p in (left.get("players") or [])}
@@ -106,23 +359,7 @@ def store_match_fitness(st, match, stats):
     if not team:
         return
     instances = {hc.iid(p): p for p in (team.get("players") or [])}
-    # Prefer the label native sent; fall back to whichever stats side carries the left team's
-    # teamid (the same match-up fill_players uses), so a stale myTeam never writes CPU numbers.
-    label = stats.get("myTeam")
-    if label not in ("home", "away"):
-        def side_of(key):
-            tid = str((stats.get(key) or {}).get("id"))
-            hits = [s for s, v in sides.items() if str((v.get("team") or {}).get("teamid")) == tid]
-            return hits[0] if len(hits) == 1 else ("left" if key == "home" else "right")
-        label = "home" if side_of("home") == "left" else "away"
-    report = stats.get(label) or {}
-    played = {}
-    for e in list(report.get("players") or []) + list(report.get("substitutes") or []):
-        if isinstance(e, dict) and e.get("spid"):
-            try:
-                played[int(e["spid"])] = e
-            except (TypeError, ValueError):
-                pass
+    played = _played_by_spid(stats, match)
     saved = 0
     for inst_id, inst in instances.items():
         card = cards.get(inst_id)
@@ -132,50 +369,8 @@ def store_match_fitness(st, match, stats):
             spid = int(card["spid"])
         except (TypeError, ValueError):
             continue
-        entry = played.get(spid)
-        rest = int(inst.get("injury_rest_matches") or 0)
-        if entry is not None:
-            inj = entry.get("injure") or [0, 0]
-            try:
-                grade = max(0, min(3, int(inj[0])))
-                part = max(0, int(inj[1])) if len(inj) > 1 else 0
-            except (TypeError, ValueError):
-                grade, part = 0, 0
-            if grade > 0 and (int(inst.get("injurytype") or 0) != grade or rest <= 0):
-                lo, hi = INJURY_REST_MATCHES.get(grade, (0, 0))
-                rest = random.randint(lo, hi) if hi > lo else lo
-            elif grade == 0:
-                rest = 0
-            try:
-                lt = max(0.0, min(1.0, float(entry.get("longTermStamina", 1))))
-            except (TypeError, ValueError):
-                lt = 1.0
-            stamina = lt
-        else:
-            rest = max(0, rest - 1)
-            grade = int(inst.get("injurytype") or 0) if rest else 0
-            part = int(inst.get("injurypart") or 0) if rest else 0
-            try:
-                stamina = max(0.0, min(1.0, float(inst.get("stamina", 1))))
-            except (TypeError, ValueError):
-                stamina = 1.0
-            stamina = min(1.0, stamina + STAMINA_REST_GAIN)
-            lt = stamina
-        if not rest:
-            grade, part = 0, 0
-        if not INJURY_ENABLED:
-            rest, grade, part = 0, 0, 0  # default: healthy, no countdown
-        if not STAMINA_ENABLED:
-            stamina = lt = 1.0  # default: full bar, whatever matchStats said
-        for prefix in FITNESS_PREFIXES:
-            inst[prefix + "injurytype"] = grade
-            inst[prefix + "injurypart"] = part
-            inst[prefix + "injured"] = bool(grade)
-            # Orange: can still play but only at 50% stamina until the rest counter expires.
-            # With stamina switched off the default 1.0 wins over that cap.
-            inst[prefix + "stamina"] = round(min(stamina, 0.5) if grade == 2 and STAMINA_ENABLED else stamina, 6)
-        inst["longTermStamina"] = lt
-        inst["injury_rest_matches"] = rest
+        fitness_for_card(inst, played.get(spid),
+                         rest_gain=0 if league else STAMINA_REST_GAIN)
         saved += 1
     if saved:
         print("[match] persisted fitness for %d own card(s)" % saved, flush=True)

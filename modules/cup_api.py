@@ -208,6 +208,12 @@ def ep_cup_match(cupid, query, body):
             # copy, because tournament_squad is cached and shared with the draw and the rounds.
             mine = copy.deepcopy(tournament_squad(entry, teamid))
             apply_cup_lineup(mine, cup.get("lineup"))
+            # Cup percentages apply at kickoff, not at the previous match's end, so an abandoned
+            # match still recovers. Stamps are cleared here, so this cannot double-recover later.
+            hc.apply_cup_kickoff_recovery(cup)
+            # Carry this cup's accumulated stamina / injuries onto the generated cards so the
+            # pre-match squad screen and the match side do not reset to a full bar each round.
+            hc.apply_fitness(mine, cup.get("fitness"))
             mine_side = hc.match_side(hc.set_card_grade(mine, grade, level), teamid, user,
                                       hc._tactics(st)[1])
         # The CPU side gets what my side gets: the event's +N cards and EXP level, the team colors
@@ -215,7 +221,11 @@ def ep_cup_match(cupid, query, body):
         # club, +4 for free" -- so a World Cup opponent played without the club / nation / season
         # bonuses) and the tactic board configured for it (lineup_tactic; the default board
         # otherwise).
-        theirs = hc.match_side(hc.set_card_grade(tournament_squad(entry, opp), grade, level), opp,
+        theirs_squad = copy.deepcopy(tournament_squad(entry, opp))  # cached: never mutate in place
+        # CPU fitness is not persisted: only my own fixtures reach the server, so the AI's
+        # other matches can never be accounted for. Give it a fresh random bar each kickoff.
+        hc.randomize_cpu_fitness(theirs_squad)
+        theirs = hc.match_side(hc.set_card_grade(theirs_squad, grade, level), opp,
                                tactics=[lineup_tactic(entry, opp)])
         theirs["team"]["teamcolors"] = hc.active_teamcolors(theirs["team"])
         match = hc.new_match("Cup_PvE", mine_side, theirs)
