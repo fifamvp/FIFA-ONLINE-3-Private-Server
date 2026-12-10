@@ -3158,6 +3158,28 @@ def ep_l2_end(query, body):
     return _json(out)
 
 
+def _refresh_unsafe_vm_side(st, match):
+    """A ladder match saved before the NG gap list was widened can still carry an opponent card
+    whose bare has no engine row -- restarting the server alone will not rewrite that stored
+    side. Rebuild only that VM side at kickoff, from the same day-seeded squad but with the new
+    card pool. My own cards are never filtered; an exhibition borrows a real club instead."""
+    lp = st.get("ladder_pending") or {}
+    if lp.get("id") != match.get("id") or not lp.get("opponent") or lp.get("kind") == "exhibition":
+        return
+    blocked = gen_teams.ng_blocked_bares()
+    if not blocked:
+        return
+    cards = (((match.get("side") or {}).get("right") or {}).get("team") or {}).get("players") or []
+    if not any(int(c.get("spid") or 0) % 1000000 in blocked for c in cards):
+        return
+    vm = vm_by_id(lp["opponent"])
+    if vm is None:
+        return
+    fresh = vm_side(vm)
+    fresh["ready"] = ((match.get("side") or {}).get("right") or {}).get("ready", False)
+    match["side"]["right"] = fresh
+
+
 def match_step(mid, body, step):
     """Apply step(match, request) to the live league match (state["match"]) and answer with
     the updated /match/<id> resource; MatchController re-runs processMatchStageResource."""
@@ -3166,6 +3188,8 @@ def match_step(mid, body, step):
     if not match or match["id"] != mid:
         return _json({"result": False})
     step(match, req)
+    if match.get("stage") == "playing":
+        _refresh_unsafe_vm_side(st, match)
     _save(st)
     return _json({"result": True, "resources": [{"uri": f"/match/{mid}", "body": match}]})
 
@@ -7461,6 +7485,11 @@ def vm_card_pool():
     classic world FO3's own seasons only): what a virtual manager's squad is drawn from (rating,
     ids, club, nation, height, birth year, reputation and the stat groups the squad themes rank by)."""
     pool, added = {}, ADDED_SEASONS if gen_teams.WORLD == "classic" else ()
+    # VM opponent squads are built from Market cards rather than gen_teams' SQL squad pools, so
+    # without this they can still draw a card whose bare has no fifa_ng_db.players row (e.g. the
+    # season-10 Adriano 10106019). Client getBestEleven() then dereferences an empty player and
+    # crashes on kickoff. Same list as the CPU squad queries; a player's own club is never filtered.
+    blocked = gen_teams.ng_blocked_bares()
     born = "CAST(substr(p.birthdate, instr(p.birthdate, ' ') - 4, 4) AS INTEGER)"
     with closing(_db()) as c:
         for r in c.execute(f"""SELECT p.spid, p.playerid, p.preferredposition1, {POSOVR}, p.teamid, p.nationality,
@@ -7469,7 +7498,8 @@ def vm_card_pool():
                 (p.shortpassing + p.vision + p.longpassing) / 3, (p.standingtackle + p.marking + p.interceptions) / 3,
                 (p.finishing + p.shotpower + p.longshots) / 3, (p.gkreflexes + p.gkdiving) / 2, p.stamina FROM players p"""):
             spid, pid, pos, *rest = r
-            if 0 <= pos < POS_SUB and on_market(spid) and spid // 1000000 not in added:
+            if (0 <= pos < POS_SUB and on_market(spid) and spid // 1000000 not in added
+                    and spid % 1000000 not in blocked):
                 pool.setdefault(POS_ROLE[pos], []).append(VmCard(rest[0], spid, pid, *rest[1:]))
     return pool
 
