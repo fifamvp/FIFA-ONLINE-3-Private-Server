@@ -34,6 +34,11 @@ import gen_teams
 # listed; the cup engines are reached from the modules themselves, not from here.
 from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_match, ep_cup_new,
                              ep_cup_next, ep_cup_record, ep_cup_resume)
+# 更衣室（LOCKERROOMITEM / 造型 / 号码）相关功能已转由 modules/locker_room.py 实现；
+# 下方 #region ... #endregion 里的旧实现仅作留档、不再生效。
+from modules import language_patches
+from modules.locker_room import (LR_TICKET_ITEM, ep_lockerroom_itemset, ep_lockerroom_jersey,
+                                 lockerroom_items)
 from modules.localization import (LANGUAGE, localize_pack_terms, localize_tuple_table,
                                   name_table as locale_name_table, tr, trf)
 # re-exported here so the call sites below (and any tool importing http_config) still see the
@@ -985,7 +990,6 @@ LANG_FIXES = {b'"COMMON_TIME_DAY": "Waktu"': b'"COMMON_TIME_DAY": "Siang"',
 LANG_FIXED = os.path.join(HERE, "gamedata", f"language_{LANGUAGE}.big")
 LANG_LOCK = threading.Lock()
 
-
 def lang_missing(raw):
     """raw (a LANGUAGESTRING json) with the keys it lacks put first: LANG_ADD's, else the Indonesian pack's."""
     have = json.loads(raw.decode("utf-8-sig"))
@@ -1005,7 +1009,7 @@ def language_pack(src):
         ind = asset_path(LANG_IND[0])
         si = os.stat(ind) if ind else None
         key = repr((os.path.abspath(src), s.st_size, s.st_mtime_ns, si and (si.st_size, si.st_mtime_ns),
-                    sorted(LANG_FIXES.items()), sorted(LANG_ADD.items()))).encode()
+                    language_patches.cache_key(), sorted(LANG_FIXES.items()), sorted(LANG_ADD.items()))).encode()
         with LANG_LOCK:
             if os.path.isfile(LANG_FIXED) and os.path.isfile(LANG_FIXED + ".key"):
                 with open(LANG_FIXED + ".key", "rb") as f:
@@ -1013,6 +1017,7 @@ def language_pack(src):
                         return LANG_FIXED
             raw = client_big(src, LANG_ENTRY)
             fixed = lang_missing(raw) if raw else b""
+            fixed = language_patches.apply_all(fixed)
             for old, new in LANG_FIXES.items():
                 fixed = fixed.replace(old, new)
             if not raw or fixed == raw:
@@ -5034,143 +5039,149 @@ def ep_trade3_info(query, body):
     return _json({"result": True, "resources": coach_me_resources(st, _default_slot(st))})
 
 
-# --------------------------------------------------------------------------- #
-# Locker room (Tim > Locker room, issue #13) dresses a Tim inti player and changes shirt numbers.
-# ItemController fills its panels from GET /static/db/LOCKERROOMITEM {lockerroomid: item}: Atas
-# takes type TOP, Bawah PANTS, Boots SHOES, each only with visible true; LockerRoomController
-# localizes itemname and splits color at ","; each stepper is sorted by order. With no table every
-# stepper was empty and the boots panel threw (ItemPanelShoes.onStepperBrandChanged). Steppers:
-#   TOP: TATTOO (tattocode), UNIFORMKIND (jerseystylecode; option FIT sets jerseyfit),
-#        UNIFORMARM (jerseysleevlengthcode; option WINTERGEAR), WRIST, GLOVE
-#   PANTS: SOCKS (socklengthcode), KNEE
-#   SHOES: shoecode; option = brand, the brand stepper's LOCKERROOM_SHOES_BRAND_<option>
-# WRIST, KNEE and GLOVE option PLAYERGLOVE are accessory meshes (0 = none): id [asset],
-# [asset + 1] or both for left, right or both, colour = the LOCKERROOM_COLOR_<c> picked from
-# `color`, minus 1. GLOVE option GKGLOVE (keepers only): mesh [asset, asset + 1], texture color[0].
-# Only the client's own meshes are used (its default look: wrist 67, glove 6, knee 1, keeper
-# glove 18 with the LOCKERROOM_GLOVEGK_<gkglovetypecode> textures); the ids of the other wrist,
-# glove and knee kinds are not in the client.
-# A look is saved as the card's lr {lockerroomid: {id, pos?, clr?}} (PUT /lockerroom/<_id>/itemset
-# on player or panel change and on exit), which getPlayerAssetsFromLockerRoomItems turns into the
-# 3D player in matches, only while the coach holds a running ticket: the first item with itemid
-# 801 (LockerRoomController._lockerRoomItemID), createat set and expireat (ms) in the future. The
-# shirt number needs the ticket too (LOCKERROOM_TICKET_BACKNUMBER_OVER).
-# --------------------------------------------------------------------------- #
-LR_TICKET = 801  # the client's own icon externalAssets/shop/801.png (a shirt and boots)
-# The Item saya tile prints staticdata.name verbatim -- no client language key is involved (the
-# locker room's own labels are LOCKERROOM_TICKET_*, this one is server data) -- so it follows the
-# server language: tr() reads LOCKERROOM.ticket.name from responses/localization.json and keeps
-# the Indonesian literal for the packs that have no entry. Chinese uses the client's own wording
-# for the ticket (LOCKERROOM_TICKET_DISC / LOCKERROOM_BACKNUMBER_USE_TICKET_TOP: 更衣室使用券).
-LR_TICKET_ITEM = {"_id": "lockerroomticket", "id": "lockerroomticket", "itemid": LR_TICKET, "remains": 1, "count": 1,
-                  "expireable": True, "expired": False, "createat": 1483228800000, "expireat": VIP_UNTIL,
-                  "staticdata": {"itemid": LR_TICKET, "productid": LR_TICKET,
-                                 "name": tr("LOCKERROOM.ticket.name", "Tiket locker room"),
-                                 "category": "LOCKERROOM", "type": "LOCKERROOM", "unit": "COUNT",
-                                 "itemicon": LR_TICKET}}
-LR_COLORS = ",".join(map(str, range(1, 11)))  # LOCKERROOM_COLOR_1..10
-LR_GK_GLOVES = (*range(1, 12), *range(91, 119))  # LOCKERROOM_GLOVEGK_<gkglovetypecode>
-LR_SHOES = {  # LOCKERROOM_SHOES_<shoecode> by brand (LOCKERROOM_SHOES_BRAND_<brand>; the rest ETC)
-    "ADIDAS": ('12 21-36 71-72 74-78 80-81 83-84 87 89 91-93 126-150 198-205 207-211 14085-14086 '
-               '14088 14090 14126-14129 14131-14158 14216 14500-14503 15021-15023 15026 15029 '
-               '15031-15032 15034-15035 15129-15160 15205-15213 15215-15227 16131 16147-16148 '
-               '17130-17142 17144-17158 18019-18025 18027-18034 18038-18044 18099 18108-18109 '
-               '18115 18123 18143 18209-18227'),
-    "NIKE": ('38-45 117 161 224 226 228-232 14101 14168-14181 15045-15047 15049-15062 15168-15181 '
-             '15230-15237 17173-17174 17176 17178-17180 17183 17185 18045-18048 18050-18058 18063 '
-             '18080 18181 18235-18243 18253 18343'),
-    "PUMA": ('47-51 109 170-178 14107 14185-14187 15063 15065 15184-15187 15238-15244 17189-17195 '
-             '18065 18067-18069 18232-18234'),
-    "MIZUNO": ('60-63 95-96 154-160 220 14162 14164 14167 15039-15042 15162 15164 15167 '
-               '15203-15204 15255 17167-17170 18093-18094 18096-18097 18244-18245'),
-    "UMBRO": ('52-57 70 182-183 185-186 188 212-217 14188-14193 15067-15070 15072-15073 '
-              '15188-15193 15245-15251 17196-17204 18071-18073 18077-18079 18250-18252'),
-    "UNDER ARMOUR": ('58-59 189-194 14194-14196 15075-15076 15078-15079 15081 15194-15196 '
-                     '15252-15254 17205-17208 18083-18086'),
-    "NEW BALANCE": ('15043-15044 17171-17172 18087-18090 18246-18249'),
-    "ASICS": ('17159-17161 18105-18106'),
-    "HUMMEL": ('15228-15229 18037'),
-    "JOMA": ('17163-17166 18036 18111-18112 18128'),
-    "LOTTO": ('37 73 152 14161 15161 17162 18018'),
-    "PIRMA": ('17186-17188 18016-18017'),
-    "ETC": ('0 15-20 46 64-69 153 196-197 218-219 14182-14183 14197-14202 15015-15020 15182-15183 '
-            '15197-15202'),
-}
+#region 更衣室旧实现（留档，已停用）
+# 相关功能已转由 modules/locker_room.py 实现（asset 值修正 + 球鞋收敛到原版 419 个 code，
+# 详见 docs/更衣室.md）。下面这段仅作历史留档，不在运行时执行；上方 import 的新函数生效。
+if False:
+    # --------------------------------------------------------------------------- #
+    # Locker room (Tim > Locker room, issue #13) dresses a Tim inti player and changes shirt numbers.
+    # ItemController fills its panels from GET /static/db/LOCKERROOMITEM {lockerroomid: item}: Atas
+    # takes type TOP, Bawah PANTS, Boots SHOES, each only with visible true; LockerRoomController
+    # localizes itemname and splits color at ","; each stepper is sorted by order. With no table every
+    # stepper was empty and the boots panel threw (ItemPanelShoes.onStepperBrandChanged). Steppers:
+    #   TOP: TATTOO (tattocode), UNIFORMKIND (jerseystylecode; option FIT sets jerseyfit),
+    #        UNIFORMARM (jerseysleevlengthcode; option WINTERGEAR), WRIST, GLOVE
+    #   PANTS: SOCKS (socklengthcode), KNEE
+    #   SHOES: shoecode; option = brand, the brand stepper's LOCKERROOM_SHOES_BRAND_<option>
+    # WRIST, KNEE and GLOVE option PLAYERGLOVE are accessory meshes (0 = none): id [asset],
+    # [asset + 1] or both for left, right or both, colour = the LOCKERROOM_COLOR_<c> picked from
+    # `color`, minus 1. GLOVE option GKGLOVE (keepers only): mesh [asset, asset + 1], texture color[0].
+    # Only the client's own meshes are used (its default look: wrist 67, glove 6, knee 1, keeper
+    # glove 18 with the LOCKERROOM_GLOVEGK_<gkglovetypecode> textures); the ids of the other wrist,
+    # glove and knee kinds are not in the client.
+    # A look is saved as the card's lr {lockerroomid: {id, pos?, clr?}} (PUT /lockerroom/<_id>/itemset
+    # on player or panel change and on exit), which getPlayerAssetsFromLockerRoomItems turns into the
+    # 3D player in matches, only while the coach holds a running ticket: the first item with itemid
+    # 801 (LockerRoomController._lockerRoomItemID), createat set and expireat (ms) in the future. The
+    # shirt number needs the ticket too (LOCKERROOM_TICKET_BACKNUMBER_OVER).
+    # --------------------------------------------------------------------------- #
+    LR_TICKET = 801  # the client's own icon externalAssets/shop/801.png (a shirt and boots)
+    # The Item saya tile prints staticdata.name verbatim -- no client language key is involved (the
+    # locker room's own labels are LOCKERROOM_TICKET_*, this one is server data) -- so it follows the
+    # server language: tr() reads LOCKERROOM.ticket.name from responses/localization.json and keeps
+    # the Indonesian literal for the packs that have no entry. Chinese uses the client's own wording
+    # for the ticket (LOCKERROOM_TICKET_DISC / LOCKERROOM_BACKNUMBER_USE_TICKET_TOP: 更衣室使用券).
+    LR_TICKET_ITEM = {"_id": "lockerroomticket", "id": "lockerroomticket", "itemid": LR_TICKET, "remains": 1, "count": 1,
+                      "expireable": True, "expired": False, "createat": 1483228800000, "expireat": VIP_UNTIL,
+                      "staticdata": {"itemid": LR_TICKET, "productid": LR_TICKET,
+                                     "name": tr("LOCKERROOM.ticket.name", "Tiket locker room"),
+                                     "category": "LOCKERROOM", "type": "LOCKERROOM", "unit": "COUNT",
+                                     "itemicon": LR_TICKET}}
+    LR_COLORS = ",".join(map(str, range(1, 11)))  # LOCKERROOM_COLOR_1..10
+    LR_GK_GLOVES = (*range(1, 12), *range(91, 119))  # LOCKERROOM_GLOVEGK_<gkglovetypecode>
+    LR_SHOES = {  # LOCKERROOM_SHOES_<shoecode> by brand (LOCKERROOM_SHOES_BRAND_<brand>; the rest ETC)
+        "ADIDAS": ('12 21-36 71-72 74-78 80-81 83-84 87 89 91-93 126-150 198-205 207-211 14085-14086 '
+                   '14088 14090 14126-14129 14131-14158 14216 14500-14503 15021-15023 15026 15029 '
+                   '15031-15032 15034-15035 15129-15160 15205-15213 15215-15227 16131 16147-16148 '
+                   '17130-17142 17144-17158 18019-18025 18027-18034 18038-18044 18099 18108-18109 '
+                   '18115 18123 18143 18209-18227'),
+        "NIKE": ('38-45 117 161 224 226 228-232 14101 14168-14181 15045-15047 15049-15062 15168-15181 '
+                 '15230-15237 17173-17174 17176 17178-17180 17183 17185 18045-18048 18050-18058 18063 '
+                 '18080 18181 18235-18243 18253 18343'),
+        "PUMA": ('47-51 109 170-178 14107 14185-14187 15063 15065 15184-15187 15238-15244 17189-17195 '
+                 '18065 18067-18069 18232-18234'),
+        "MIZUNO": ('60-63 95-96 154-160 220 14162 14164 14167 15039-15042 15162 15164 15167 '
+                   '15203-15204 15255 17167-17170 18093-18094 18096-18097 18244-18245'),
+        "UMBRO": ('52-57 70 182-183 185-186 188 212-217 14188-14193 15067-15070 15072-15073 '
+                  '15188-15193 15245-15251 17196-17204 18071-18073 18077-18079 18250-18252'),
+        "UNDER ARMOUR": ('58-59 189-194 14194-14196 15075-15076 15078-15079 15081 15194-15196 '
+                         '15252-15254 17205-17208 18083-18086'),
+        "NEW BALANCE": ('15043-15044 17171-17172 18087-18090 18246-18249'),
+        "ASICS": ('17159-17161 18105-18106'),
+        "HUMMEL": ('15228-15229 18037'),
+        "JOMA": ('17163-17166 18036 18111-18112 18128'),
+        "LOTTO": ('37 73 152 14161 15161 17162 18018'),
+        "PIRMA": ('17186-17188 18016-18017'),
+        "ETC": ('0 15-20 46 64-69 153 196-197 218-219 14182-14183 14197-14202 15015-15020 15182-15183 '
+                '15197-15202'),
+    }
 
 
-def _spans(text):
-    """'1-3 7' -> 1, 2, 3, 7."""
-    for s in text.split():
-        a, _, b = s.partition("-")
-        yield from range(int(a), int(b or a) + 1)
+    def _spans(text):
+        """'1-3 7' -> 1, 2, 3, 7."""
+        for s in text.split():
+            a, _, b = s.partition("-")
+            yield from range(int(a), int(b or a) + 1)
 
 
-def _lr_item(kind, category, name, asset, order, **extra):
-    return {"type": kind, "visible": True, "category": category, "itemname": "LOCKERROOM_" + name,
-            "asset": asset, "order": order, **extra}
+    def _lr_item(kind, category, name, asset, order, **extra):
+        return {"type": kind, "visible": True, "category": category, "itemname": "LOCKERROOM_" + name,
+                "asset": asset, "order": order, **extra}
 
 
-@functools.lru_cache(maxsize=None)
-def lockerroom_items():
-    """GET /static/db/LOCKERROOMITEM. Ids stay fixed (saved looks refer to them): the rows below
-    1-17, keeper gloves 1000 + texture, boots 100000 + shoecode."""
-    rows = (("TOP", "TATTOO", "TOP_TATTOOSHOW", 0, {}), ("TOP", "TATTOO", "TOP_TATTOOHIDDEN", -1, {}),
-            ("TOP", "UNIFORMKIND", "TOP_OUTSTYLE", 0, {}), ("TOP", "UNIFORMKIND", "TOP_INSTYLE", 1, {}),
-            ("TOP", "UNIFORMKIND", "TOP_TECHSTYLE", 1, {"option": "FIT"}),
-            ("TOP", "UNIFORMARM", "TOP_UNISHORT", 0, {}), ("TOP", "UNIFORMARM", "TOP_UNILONG", 1, {}),
-            ("TOP", "UNIFORMARM", "TOP_UNIWINTERGEAR", 1, {"option": "WINTERGEAR"}),
-            ("TOP", "WRIST", "TOP_WRISTHIDDEN", 0, {}), ("TOP", "WRIST", "TOP_WRISTSHORT", 67, {"color": LR_COLORS}),
-            ("TOP", "GLOVE", "TOP_GLOVEHIDDEN", 0, {"option": "PLAYERGLOVE"}),
-            ("TOP", "GLOVE", "TOP_GLOVEFIELD", 6, {"option": "PLAYERGLOVE", "color": LR_COLORS}),
-            ("PANTS", "SOCKS", "PANTS_SOCKSNORMAL", 0, {}), ("PANTS", "SOCKS", "PANTS_SOCKSSHORT", 1, {}),
-            ("PANTS", "SOCKS", "PANTS_SOCKSLONG", 2, {}),
-            ("PANTS", "KNEE", "PANTS_KNEEHIDDEN", 0, {}), ("PANTS", "KNEE", "PANTS_KNEEPAD", 1, {"color": LR_COLORS}))
-    items = {str(i): _lr_item(*row[:4], i, **row[4]) for i, row in enumerate(rows, 1)}
-    for i, n in enumerate(LR_GK_GLOVES):
-        items[str(1000 + n)] = _lr_item("TOP", "GLOVE", f"GLOVEGK_{n}", 18, i, option="GKGLOVE", color=str(n))
-    for b, (brand, codes) in enumerate(LR_SHOES.items()):
-        for k, code in enumerate(_spans(codes)):
-            items[str(100_000 + code)] = _lr_item("SHOES", "SHOES", f"SHOES_{code}", code, b * 1000 + k, option=brand)
-    return items
+    @functools.lru_cache(maxsize=None)
+    def lockerroom_items():
+        """GET /static/db/LOCKERROOMITEM. Ids stay fixed (saved looks refer to them): the rows below
+        1-17, keeper gloves 1000 + texture, boots 100000 + shoecode."""
+        rows = (("TOP", "TATTOO", "TOP_TATTOOSHOW", 0, {}), ("TOP", "TATTOO", "TOP_TATTOOHIDDEN", -1, {}),
+                ("TOP", "UNIFORMKIND", "TOP_OUTSTYLE", 0, {}), ("TOP", "UNIFORMKIND", "TOP_INSTYLE", 1, {}),
+                ("TOP", "UNIFORMKIND", "TOP_TECHSTYLE", 1, {"option": "FIT"}),
+                ("TOP", "UNIFORMARM", "TOP_UNISHORT", 0, {}), ("TOP", "UNIFORMARM", "TOP_UNILONG", 1, {}),
+                ("TOP", "UNIFORMARM", "TOP_UNIWINTERGEAR", 1, {"option": "WINTERGEAR"}),
+                ("TOP", "WRIST", "TOP_WRISTHIDDEN", 0, {}), ("TOP", "WRIST", "TOP_WRISTSHORT", 67, {"color": LR_COLORS}),
+                ("TOP", "GLOVE", "TOP_GLOVEHIDDEN", 0, {"option": "PLAYERGLOVE"}),
+                ("TOP", "GLOVE", "TOP_GLOVEFIELD", 6, {"option": "PLAYERGLOVE", "color": LR_COLORS}),
+                ("PANTS", "SOCKS", "PANTS_SOCKSNORMAL", 0, {}), ("PANTS", "SOCKS", "PANTS_SOCKSSHORT", 1, {}),
+                ("PANTS", "SOCKS", "PANTS_SOCKSLONG", 2, {}),
+                ("PANTS", "KNEE", "PANTS_KNEEHIDDEN", 0, {}), ("PANTS", "KNEE", "PANTS_KNEEPAD", 1, {"color": LR_COLORS}))
+        items = {str(i): _lr_item(*row[:4], i, **row[4]) for i, row in enumerate(rows, 1)}
+        for i, n in enumerate(LR_GK_GLOVES):
+            items[str(1000 + n)] = _lr_item("TOP", "GLOVE", f"GLOVEGK_{n}", 18, i, option="GKGLOVE", color=str(n))
+        for b, (brand, codes) in enumerate(LR_SHOES.items()):
+            for k, code in enumerate(_spans(codes)):
+                items[str(100_000 + code)] = _lr_item("SHOES", "SHOES", f"SHOES_{code}", code, b * 1000 + k, option=brand)
+        return items
 
 
-def _my_card(pid):
-    st = _state(); slot = _default_slot(st)
-    return st, slot, next((p for p in st["teams"][str(slot)]["players"] if iid(p) == pid), None)
+    def _my_card(pid):
+        st = _state(); slot = _default_slot(st)
+        return st, slot, next((p for p in st["teams"][str(slot)]["players"] if iid(p) == pid), None)
 
 
-def ep_lockerroom_itemset(pid, query, body):
-    """PUT /lockerroom/<_id>/itemset {itemset: {lockerroomid: {id, pos?, clr?}}} ({} = Reset): the
-    card's look. The reply's /coach/me gives the client the new lr, which it reads back when the
-    player is picked again."""
-    st, slot, p = _my_card(pid)
-    if p is None:
-        return _json({"result": False})
-    items = lockerroom_items()
-    itemset = json.loads(body or b"{}").get("itemset") or {}
-    lr = {k: v for k, v in itemset.items() if k in items and isinstance(v, dict)}
-    if lr:
-        p["lr"] = lr
-    else:
-        p.pop("lr", None)
-    _save(st)
-    return _json({"result": True, "resources": coach_me_resources(st, slot)})
+    def ep_lockerroom_itemset(pid, query, body):
+        """PUT /lockerroom/<_id>/itemset {itemset: {lockerroomid: {id, pos?, clr?}}} ({} = Reset): the
+        card's look. The reply's /coach/me gives the client the new lr, which it reads back when the
+        player is picked again."""
+        st, slot, p = _my_card(pid)
+        if p is None:
+            return _json({"result": False})
+        items = lockerroom_items()
+        itemset = json.loads(body or b"{}").get("itemset") or {}
+        lr = {k: v for k, v in itemset.items() if k in items and isinstance(v, dict)}
+        if lr:
+            p["lr"] = lr
+        else:
+            p.pop("lr", None)
+        _save(st)
+        return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
 
-def ep_lockerroom_jersey(pid, query, body):
-    """PUT /lockerroom/<_id>/jersey {desired, giverplayerid}: shirt number 1-99; the player who
-    wears it gets this player's old number."""
-    st, slot, p = _my_card(pid)
-    n = int(json.loads(body or b"{}").get("desired") or 0)
-    if p is None or not 1 <= n <= 99:
-        return _json({"result": False})
-    giver = next((x for x in st["teams"][str(slot)]["players"] if x is not p and x.get("jersey") == n), None)
-    if giver is not None:
-        giver["jersey"] = p.get("jersey", 0)
-    p["jersey"] = n
-    _save(st)
-    return _json({"result": True, "resources": coach_me_resources(st, slot)})
+    def ep_lockerroom_jersey(pid, query, body):
+        """PUT /lockerroom/<_id>/jersey {desired, giverplayerid}: shirt number 1-99; the player who
+        wears it gets this player's old number."""
+        st, slot, p = _my_card(pid)
+        n = int(json.loads(body or b"{}").get("desired") or 0)
+        if p is None or not 1 <= n <= 99:
+            return _json({"result": False})
+        giver = next((x for x in st["teams"][str(slot)]["players"] if x is not p and x.get("jersey") == n), None)
+        if giver is not None:
+            giver["jersey"] = p.get("jersey", 0)
+        p["jersey"] = n
+        _save(st)
+        return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
+
+#endregion
 
 # --------------------------------------------------------------------------- #
 # Shop > Pemain sells player packs for EP; Item saya > Pemain opens them one card at a time
