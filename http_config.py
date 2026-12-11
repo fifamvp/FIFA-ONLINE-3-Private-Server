@@ -627,6 +627,72 @@ def ep_match_squad(mid, side, query, body):
     return _json({"result": True, "resources": [{"uri": f"/match/{mid}", "body": match}] + coach_me_resources(st, slot)})
 
 
+def ep_match_condition_fix(mid, itemid, query, body):
+    """POST /match/<mid>/condition/<itemid>/use from SquadPlayerConditionFixPopup.
+
+    The pre-match squad screen sends {"side": "left"|"right", "targetid": <card iid>}; itemid is
+    the potion from STATICVALUES.condition_item_setting. It raises the target card's HUD-grade
+    `condition` and/or `stamina` on the match side, consumes one copy of the potion from the
+    coach's bag, and returns the before/after grades plus the running per-match use count that
+    the popup displays (conditionFixCount vs limit.condition_item_limit).
+
+    Only a side with real bag cards is editable: a fixed/system side (a tournament nation or an
+    exhibition opponent) has no cards to change, so it is refused. Stored club cards are not
+    touched -- like a squad tweak this is for this match only; the next kickoff rolls a fresh
+    condition. A missing/invalid card or item returns result false with the client's own tooltip.
+    """
+    st = _state(); slot = _default_slot(st); coach = my_coach(st)
+    match = st.get("match") or {}
+    if match.get("id") != mid or int(itemid) not in CONDITION_ITEMS:
+        return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP2"})
+    req = json.loads(body or b"{}")
+    side, target = req.get("side"), str(req.get("targetid") or "")
+    if side not in ("left", "right") or not target:
+        return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP3"})
+    s = (match.get("side") or {}).get(side) or {}
+    cards = (s.get("team") or {}).get("players") or []
+    p = next((c for c in cards if iid(c) == target), None)
+    if p is None:
+        return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP3"})
+    it = next((i for i in coach.get("items", []) if i["itemid"] == int(itemid) and i["remains"] > 0), None)
+    if it is None:
+        return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP2"})
+    used = int((match.get("conditionfix") or {}).get("used") or 0)
+    if used >= CONDITION_FIX_LIMIT:
+        return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP1"})
+    eff = ITEMS[int(itemid)][3]
+    want = eff.get("condition")
+    before = p.get("condition")
+    if want == "random":  # a random-grade potion: roll any of the five HUD grades
+        want = random.choice(tuple(CONDITION_GRADE_WEIGHTS))
+    if isinstance(want, int):
+        if int(p.get("condition", 0)) >= want:
+            return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP4"})
+        p["condition"] = want
+        p.pop("conditiongrade", None)  # a fixed grade wins over the roll at the next rebuild
+    after = p.get("condition")
+    if "stamina" in eff:  # full bar, both the match HUD and the long-term value the client reports
+        bar = round(max(0.0, min(1.0, float(eff["stamina"]))), 6)
+        p["stamina"] = bar
+        p["longTermStamina"] = bar
+    # PlayerListItemTeamColorRenderer.getConditionName() appends "_Buff" to the status frame
+    # whenever `_data.buffs != null`. Only a potion that actually changes the HUD grade gets
+    # this marker; a stamina-only item (6012) leaves the condition icon alone. Mark ONLY the
+    # card used here -- match_side() must not set it on every card (that lit all 18).
+    # Our potions are CONDITION_FIX, so the popup's other reader (Boolean(buffs) && type ==
+    # CONDITION_RANDOM) does not disable anything.
+    if "condition" in eff:
+        p["buffs"] = []
+    it["remains"] -= 1
+    if not it["remains"]:
+        coach["items"].remove(it)
+    match.setdefault("conditionfix", {})["used"] = used + 1
+    _save(st)
+    return _json({"result": True, "usedcount": used + 1,
+                  "condition_before": before, "condition_after": after,
+                  "resources": [{"uri": f"/match/{mid}", "body": push_match(match)}] + coach_me_resources(st, slot)})
+
+
 KICKERS = 5  # squad.kickers slots, Enums.KICKER_TYPES: left corner, right corner, free kick, penalty, free kick 2
 
 
@@ -765,6 +831,10 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False):
     team.update(teamid=teamid, summary=team_summary(dict(team, teamcolors=[], staffroles=[]), teamid), kit=team_kit(teamid))
     for p in team["players"]:  # "Pilihan terbaik" in a Rank squad screen: SquadUtil's best-XI filter
         p["rankedcards"] = None  # reads rankedcards.red/.yellow unless it is null (missing = TypeError)
+        # PlayerListItemTeamColorRenderer.isShowConditionFixButton() gates the little potion
+        # button on data.__conditionFixButtonVisible. The client only ever reads this field
+        # (nothing assigns it), so the pre-match side's card list has to carry it.
+        p["__conditionFixButtonVisible"] = True
     if user:  # the pre-match squad screen's formation list (side.<mine>.team.formations; was empty, issue #16)
         team["formations"] = team_formations(teamid)
     # ready: a user side starts unready -- MatchController.sendReady skips the PUT .../ready
@@ -973,6 +1043,10 @@ def new_match(mtype, left, right, **extra):
     match = {"id": mid, "type": mtype, "created": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "stage": "created", "side": {"left": left, "right": right},
              "elo": {"left": {"rating": 1000}, "right": {"rating": 1000}},
+             # SquadPlayerConditionFixPopup counts uses from MatchProxy.conditionFixCount, which
+             # the client only learns after its own /condition/<item>/use reply. Seed the match
+             # resource too: a stale client-side counter must not grey out a fresh match.
+             "conditionfix": {"used": 0},
              "result": None, "reward": None, "boostweekid": live_boost_weekid(),  # the client's LIVEBOOST weekid
              # native ApplyGameSettings gets this object as-is.
              # kit: [left uniform id, right uniform id] as STRINGS: AS3 reads them in
@@ -5430,8 +5504,25 @@ ITEMS = {  # itemid: (name, icon, type, effect, description)
            "EXP pemain +3.000, untuk pemain LV.10 ke bawah."),
     6005: ("EXP Capsule 2017", "ID50071", "PLAYER_EXP_CAPSULE", {"exp": 10_000, "season": 88},
            "EXP pemain +10.000, untuk pemain musim 2017."),
+    # Condition items (SquadPlayerConditionFixPopup: the "状态道具" panel on the pre-match squad
+    # screen). The client lists the itemids from STATICVALUES.condition_item_setting, counts how
+    # many of each the coach owns, and posts POST /match/<id>/condition/<itemid>/use
+    # {side, targetid}. `condition` is the 5-grade HUD code (5=极佳, 2=佳, 0=一般, -2=差, -5=极差);
+    # `stamina` 0..1 is the stamina bar. The grade potions (6010/6011) change ONLY the HUD grade;
+    # the stamina bar is a separate item (6012), so using a condition potion no longer refills it.
+    # Icons: the client cache has no condition-potion art; reuse the small EXP/plus graphics.
+    6010: ("Condition potion", 82233598, "CONDITION_FIX", {"condition": 2},
+           "Naikkan kondisi satu pemain menjadi 佳 (Baik)."),
+    6011: ("Premium condition potion", 82233597, "CONDITION_FIX", {"condition": 5},
+           "Naikkan kondisi satu pemain menjadi 极佳 (Sangat baik)."),
+    6012: ("Stamina recovery (single)", 82233599, "CONDITION_FIX", {"stamina": 1.0},
+           "Pulihkan stamina penuh satu pemain."),
 }
 SIM_COUPON = 2001
+# Condition-fix items shown on the pre-match squad screen (see ITEMS above). Kept as a tuple so
+# the STATICVALUES list and the use endpoint share one source of truth.
+CONDITION_ITEMS = (6010, 6011, 6012)
+CONDITION_FIX_LIMIT = 5  # STATICVALUES.limit.condition_item_limit: max uses of condition items per match
 PACKAGES = {  # itemid: (name, icon, [(itemid, count)], description); bought = contents to Item saya
     801: ("Paket Starter", 801, [(28006, 1), (28007, 1), (28008, 1), (28009, 1), (50020, 2)],
           "Pak FW/MF/DF/GK 60+ dan 2x EP +500.000."),
@@ -5498,6 +5589,9 @@ def use_item_def(itemid, prizes=True):
             **({"count": {"min": eff["ep"][0], "max": eff["ep"][1]}} if "ep" in eff else {}),
             # an EXP capsule's EXP and limits (GeneralInventoryTileItemRenderer.useUseItem)
             **{"capsule" + k: eff[k] for k in ("exp", "lv", "season") if eff.get(k)},
+            # the popup only reads staticdata.type (CONDITION_RANDOM disables reuse); the
+            # before/after icons come from /condition/<id>/use's condition_before/after.
+            **({"type": "CONDITION_RANDOM"} if eff.get("condition") == "random" else {}),
             # a random box's prizes: TeamManagementRandomCardScreen.SetItemBackground hands
             # staticdata.availables to its panel as item tiles (GeneralInventoryTileItemRenderer);
             # none crashed every box at "Gunakan" (issue #12). A box among the prizes shows no prizes
@@ -5589,7 +5683,7 @@ def product_category(itemid):
 # --------------------------------------------------------------------------- #
 SHOP_FILE = os.path.join(HERE, "gamedata", "shop.json")
 SHOP_ITEM_TYPES = ("EP_LOTTERY", "ITEM_LOTTERY", "COACHNAME_CHANGE", "TEAM_CHANGE", "ENHANCEMENT_BOOST", "LEAGUE_SIMULATION",
-                   "PLAYER_EXP_CAPSULE", "PLAYER_GROWTH_RESET")
+                   "PLAYER_EXP_CAPSULE", "PLAYER_GROWTH_RESET", "CONDITION_FIX")
 SHOP_ID_BASE = {"packs": 93_000_000, "items": 94_000_000, "packages": 95_000_000, "monthly": 96_000_000}
 SHOP_HIDDEN = frozenset()
 _SHOP_BASE = None
@@ -5632,7 +5726,9 @@ def item_from(v):
     eff = ({"ep": tuple(int(x) for x in v["ep"])} if t == "EP_LOTTERY"
            else {"prizes": [(int(w), ("ep", int(p["ep"])) if isinstance(p, dict) else int(p)) for w, p in v["prizes"]]}
            if t == "ITEM_LOTTERY" else {"boost": float(v["boost"])} if t == "ENHANCEMENT_BOOST"
-           else {k: int(v[k]) for k in ("exp", "lv", "season") if v.get(k)} if t == "PLAYER_EXP_CAPSULE" else {})
+           else {k: int(v[k]) for k in ("exp", "lv", "season") if v.get(k)} if t == "PLAYER_EXP_CAPSULE"
+           else ({k: v[k] for k in ("condition", "stamina") if v.get(k) not in (None, "")}
+                 if t == "CONDITION_FIX" else {}))
     return (str(v["name"]), v.get("icon") or "", t, eff, str(v.get("description") or ""))
 
 
@@ -5641,6 +5737,7 @@ def item_to(entry):
     return {"name": name, "icon": icon, "type": t, "description": desc,
             **({"ep": list(eff["ep"])} if "ep" in eff else {}), **({"boost": eff["boost"]} if "boost" in eff else {}),
             **{k: eff[k] for k in ("exp", "lv", "season") if k in eff},
+            **{k: eff[k] for k in ("condition", "stamina") if k in eff},
             **({"prizes": [[w, {"ep": p[1]} if isinstance(p, tuple) else p] for w, p in eff["prizes"]]}
                if "prizes" in eff else {})}
 
@@ -10108,6 +10205,7 @@ ROUTES = [
     (re.compile(r"/match/([0-9a-f]+)/player/ready"), ep_match_player_ready),
     (re.compile(r"/match/([0-9a-f]+)/side/(\w+)/ready"), ep_match_ready),
     (re.compile(r"/match/([0-9a-f]+)/side/(\w+)/squad"), ep_match_squad),
+    (re.compile(r"/match/([0-9a-f]+)/condition/(\d+)/use"), ep_match_condition_fix),
     (re.compile(r"/match/([0-9a-f]+)/end"), ep_match_end),
     (re.compile(r"/match/(\d+)/gameplay/event/(\d+)"), ep_gameplay_event),
     (re.compile(r"/match/([0-9a-f]+)/messages"), ep_match_messages),
@@ -10422,8 +10520,7 @@ ROUTES += [(re.compile(r"/chat/channel/(\d+)"), ep_channel_join),
 ENDPOINTS.update({"/static/db/LIVEBOOST": ep_liveboost_static, "/live/boost/info": ep_liveboost_info,
                   "/live/boost/collecting/rewards": ep_liveboost_reward})
 ENDPOINTS.update({  # King of the Hill (issue #36)
-    "/static/initialize": lambda q, b: _json({"resources": [
-        {"uri": "/static/db/ESPORTS2_BALANCING_DEFAULT", "body": {"divisions": ladder_divisions()}}]}),
+    "/static/initialize": lambda q, b: ep_static_initialize(q, b),
     "/static/db/ESPORTS2_BALANCING_DEFAULT": lambda q, b: _json({"divisions": ladder_divisions()}),
     "/esports2/region/seasons/presently": ep_koth_presently, "/esports2/region/igrregion": lambda q, b: _json({"result": True}),
     "/esports2/region/register": ep_koth_register, "/esports2/region/intro": ep_koth_intro, "/esports2/region/reward": ep_koth_reward})
@@ -10521,10 +10618,56 @@ def from_file(path):
 
 def static_values_out(raw):
     """/static/db/STATICVALUES with max_playerlevel: the Player Growth page lists the cards at that
-    level (int(undefined) = 0 listed none) and its cost formula uses the EXPPLAYER table's top."""
+    level (int(undefined) = 0 listed none) and its cost formula uses the EXPPLAYER table's top.
+
+    condition_item_setting / limit.condition_item_limit drive SquadPlayerConditionFixPopup:
+
+      * the popup walks the setting VALUES as bare itemids (`itemid = setting[key]`), so this
+        must be a flat list of ints -- an object there makes the client use an Object as an
+        itemid and throws a UI error on the squad screen;
+      * the per-match cap is read as `staticValues.limit.condition_item_limit` (see
+        createConditionItem in the decompiled popup), NOT as `condition_item_limit.limit`.
+        Writing the latter leaves _conditionFixLimit = int(undefined) = 0, so
+        `MatchProxy.instance.conditionFixCount >= _conditionFixLimit` is true for a fresh
+        match (0 >= 0) and every potion button is disabled with
+        CONDITIONITEM_NOTUSED_TOOLTIP1 ("already used the max number this match").
+
+    Keep the existing `limit` keys (preset_squad_count, pvecup_igr) intact."""
     d = json.loads(raw)
     d["max_playerlevel"] = PLAYER_MAX_LEVEL
+    d["condition_item_setting"] = list(CONDITION_ITEMS)
+    d.setdefault("limit", {})["condition_item_limit"] = CONDITION_FIX_LIMIT
     return json.dumps(d).encode()
+
+
+def static_initialize_resources():
+    """GET /static/initialize resources preloaded into StaticData._data (synchronous fetch).
+
+    StaticData.getData calls back synchronously when _data[uri] is already present, otherwise
+    it does a network GET. SquadPlayerConditionFixPopup.createConditionItem() runs
+    `StaticData.fetch("STATICVALUES")` and `expandItemsStaticData(_conditionItemList)` in
+    Async.parallel; the latter needs the former's result to fill _conditionItemList first.
+    With an async STATICVALUES fetch the item list is still empty, expandItemsStaticData()
+    no-ops, and every item's `staticdata` stays undefined -> `item.staticdata.type` in
+    checkUsable/resetConditionFixButton throws on the first panel open ("Kesalahan UI telah
+    terjadi"). Preloading makes the fetch synchronous, exactly like the KOTH balancing table.
+
+    MATCH_RULES is preloaded for a second, independent reason: SquadUtil.needToReject()
+    (reached from checkUsable via isRejectedPlayer) does `cards = param1.cards` then
+    `cards[...]` in the fetch callback with no null guard. The old stub had no such table,
+    so once the TOOLTIP1 short-circuit was fixed, opening the panel raised #1010
+    ("A term is undefined and has no properties") and the client showed a UI error.
+    """
+    resources = [{"uri": "/static/db/ESPORTS2_BALANCING_DEFAULT", "body": {"divisions": ladder_divisions()}}]
+    for uri in ("/static/db/STATICVALUES", "/static/db/MATCH_RULES"):
+        hit = from_file(uri)
+        if hit:
+            resources.append({"uri": uri, "body": json.loads(hit[1].decode("utf-8"))})
+    return resources
+
+
+def ep_static_initialize(query, body):
+    return _json({"resources": static_initialize_resources()})
 
 
 @functools.lru_cache(maxsize=None)
