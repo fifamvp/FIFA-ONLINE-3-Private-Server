@@ -4199,10 +4199,13 @@ def cup_play_round(st, cup, mine=None):
 # --------------------------------------------------------------------------- #
 LINES = {"GK": range(0, 1), "DF": range(1, 9), "MF": range(9, 20), "FW": range(20, 28)}  # Enums.PLAYERPOSITION
 MAX_PLAYERS = 200  # coach.limits.players (squad size; user: "max skuad naikan", was 60)
-# Tim inti (player state "first": Formasi lists only these) can hold the whole club ("Tim inti
-# x/200" in Skuad). Skuad's Tim column shows MAIN/SUB for the 18 of the squad, a green RES button
-# for the rest of Tim inti and "-" for Tim Cadangan; the button moves a card between the two.
-FIRST_TEAM_MAX = MAX_PLAYERS
+# Tim inti (player state "first": Formasi lists only these) holds 36 ("Tim inti x/36" in Skuad);
+# the rest wait in Tim Cadangan, which Tukar Scout trades from. Skuad's Tim column shows MAIN/SUB
+# for the 18 of the squad, a green RES button for the rest of Tim inti and "-" for Tim Cadangan.
+# Login (ep_default_coach -> balance_first_team) moves the cheapest non-squad cards back to Tim
+# Cadangan until the club is within the cap; ep_player_move refuses to promote past it and new
+# cards go straight to Tim Cadangan (add_player).
+FIRST_TEAM_MAX = 36
 
 
 def first_team_count(team):
