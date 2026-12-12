@@ -36,6 +36,7 @@ from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_ma
                              ep_cup_next, ep_cup_record, ep_cup_resume)
 # 更衣室（LOCKERROOMITEM / 造型 / 号码）相关功能已转由 modules/locker_room.py 实现；
 # 下方 #region ... #endregion 里的旧实现仅作留档、不再生效。
+from modules import ball_names as _ball_names  # registers ball-name language patch
 from modules import language_patches
 from modules.locker_room import (LR_TICKET_ITEM, ep_lockerroom_itemset, ep_lockerroom_jersey,
                                  lockerroom_items)
@@ -878,8 +879,15 @@ WEATHERS = (0, 1, 2, 3)
 WEATHERS_RANDOM = (0, 1, 3)  # "random": clear, rain or overcast (snow only when picked)
 HALF_LENGTHS = (30, 40, 50, 60)  # 6, 8, 10, 12 minutes: the Rank stepper's list
 # balls with a model (data_2.big ball_<id>.rx3; native plays ball 88 for a missing one), a name
-# (BALL_NAME_TYPE<id>) and a picture (externalAssets/balls/ball_<id>.png; 0 shows "not found")
-BALLS = (0, 6, 23, 34, 39, 40, 41, 45, 69)
+# Ball ids offered in the pre-match picker. Each has a name (BALL_NAME_TYPE<id> in the
+# language pack), a real pre-rendered PNG icon in assets/externalAssets/balls/ and a mesh/texture in the
+# Indonesian data_2.big. 39 ids qualify; 133 more meshes have a name but no icon PNG
+# and are intentionally left out (they would show "NOT FOUND").
+# Names are dispatched from config/ball_names.json (Indonesian batch, matching the mesh),
+# so the earlier name/mesh batch mismatch (e.g. id 25) no longer applies.
+BALLS = (0, 2, 3, 6, 21, 22, 23, 30, 31, 34, 39, 40, 41,
+         45, 48, 62, 66, 69, 169, 173, 179, 182, 187, 254,
+         255, 256, 257)
 MATCH_PREFS = {"stadium": STADIUMS_SAFE + ("home", "random"), "tod": TODS + ("random",),
                "weather": WEATHERS + ("random",), "halfLength": tuple(sorted({*HALF_LENGTHS, HALF_LENGTH})), "ball": BALLS}
 
