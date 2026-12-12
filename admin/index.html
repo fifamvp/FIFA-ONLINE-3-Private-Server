@@ -38,6 +38,8 @@
   nav button:hover { color: var(--ink); background: #243443; }
   nav button[aria-selected="true"] { color: var(--ink); border-left-color: var(--gold); background: #263749; }
   main { padding: 20px 24px 40px; max-width: 1180px; min-width: 0; }
+  /* builtin team-color editor is a wide two-column form; let it use the viewport */
+  main.bt-wide { max-width: none; }
   section[hidden] { display: none; }
   h2 { margin: 0 0 4px; font-size: 22px; font-weight: 600; font-stretch: condensed; }
   .lead { margin: 0 0 18px; color: var(--mute); max-width: 72ch; }
@@ -68,6 +70,24 @@
                               border: 1px solid var(--line); background: #11181f; }
 
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+  input:disabled { opacity: .6; cursor: not-allowed; }
+  .bt-columns { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(380px, .85fr); gap: 16px; align-items: start; }
+  .bt-list-col { min-width: 0; max-height: 78vh; display: flex; flex-direction: column; }
+  .bt-list-col > h3, .bt-list-col > .bt-toolbar { flex: none; }
+  .bt-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .bt-list-col .table-wrap { overflow-x: auto; }
+  .bt-list-col table { table-layout: fixed; min-width: 880px; }
+  .bt-list-col th, .bt-list-col td { overflow: hidden; }
+  .bt-ellipsis { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt-list-col .bt-col-name { width: 12%; }
+  .bt-list-col .bt-col-source, .bt-list-col .bt-col-state, .bt-list-col .bt-col-cards { width: 8%; }
+  .bt-list-col .bt-col-members { width: 20%; }
+  .bt-list-col .bt-col-boost { width: 26%; }
+  .bt-list-col .bt-col-actions { width: 18%; }
+  .bt-form-col { min-width: 0; }
+  .bt-toolbar { gap: 8px; background: var(--panel); padding: 4px 0; }
+  .bt-toolbar #btSearch { flex: 1 1 180px; }
+  .bt-toolbar #btPageInfo { white-space: nowrap; font-size: 13px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th { text-align: left; font-weight: 500; color: var(--mute); background: #1d2a36; padding: 8px 10px; white-space: nowrap; }
   td { padding: 6px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
@@ -163,8 +183,16 @@
   .crests figcaption { margin-bottom: 4px; color: var(--mute); font-size: 13px; }
   .crests img, .crests canvas { display: block; background: #11181f; border: 1px solid var(--line); }
   textarea.koth-text { display: block; width: 100%; min-height: 10em; line-height: 1.5; }
-  .picker { display: grid; align-content: start; gap: 3px; font-size: 13px; color: var(--mute); }
-  .picker .listbox { margin: 0; }
+  #btRows tr.bt-editing > td { background: #38321d; box-shadow: inset 0 2px var(--gold); color: var(--ink); }
+  #btRows tr.bt-editing > td:first-child { border-left: 3px solid var(--gold); }
+  .bt-hint { grid-column: 1 / -1; margin: -2px 0 8px; color: var(--mute); font-size: 12px; line-height: 1.5; }
+  .bt-pair { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
+  .bt-pair > label.f input { width: 100%; }
+  .bt-tier-head, .bt-tier, .bt-boost-head, .bt-boost { display: grid; grid-template-columns: 130px 130px 130px max-content; gap: 8px; align-items: center; }
+  .bt-tier-head, .bt-boost-head { margin: 2px 0 4px; color: var(--mute); font-size: 12px; }
+  .bt-tier, .bt-boost { margin: 4px 0; }
+  .picker, .bt-picker { display: grid; align-content: start; gap: 3px; font-size: 13px; color: var(--mute); }
+  .picker .listbox, .bt-picker .listbox { margin: 0; }
   .badge-prev, img.badge { width: 48px; height: 48px; object-fit: contain; background: #11181f; border: 1px solid var(--line); }
 
   @media (max-width: 760px) {
@@ -175,6 +203,8 @@
     main { padding: 16px; }
     .status { margin: -16px -16px 12px; padding: 8px 16px; }
     .wallet { margin-left: 0; }
+    .bt-columns { grid-template-columns: 1fr; }
+    .bt-list-col { max-height: none; }
   }
   @media (prefers-reduced-motion: no-preference) { nav button, .seg button { transition: background .12s, color .12s; } }
 </style>
@@ -588,26 +618,128 @@
     <section id="tc" hidden>
       <h2 data-i18n="tc_title"></h2>
       <p class="lead" id="tcLead"></p>
-      <div class="table-wrap"><table>
-        <thead><tr><th data-i18n="f_name"></th><th data-i18n="tc_members"></th><th data-i18n="tc_boost"></th><th class="num" data-i18n="th_cards"></th><th></th></tr></thead>
-        <tbody id="tcRows"></tbody>
-      </table></div>
-      <h3 id="tcFormTitle"></h3>
-      <div class="grid2">
-        <label class="f"><span data-i18n="f_name"></span><input id="tcName" maxlength="30"></label>
-        <label class="f"><span data-i18n="f_desc"></span><input id="tcDesc" maxlength="80"></label>
-        <div class="picker" data-k="seasons"><span data-i18n="f_seasons"></span><div class="listbox"></div><input list="tcSeasonList" data-i18n-ph="ph_pick"></div>
-        <div class="picker" data-k="clubs"><span data-i18n="f_club"></span><div class="listbox"></div><input list="tcClubList" data-i18n-ph="ph_pick"></div>
-        <div class="picker" data-k="nations"><span data-i18n="tc_nations"></span><div class="listbox"></div><input list="tcNationList" data-i18n-ph="ph_pick"></div>
-        <div class="picker" data-k="players"><span data-i18n="tc_players"></span><div class="listbox"></div><input list="tcPlayerList" data-i18n-ph="ph_player"></div>
-        <label class="f"><span data-i18n="tc_min_ovr"></span><input type="number" id="tcMinOvr" min="0" max="200" value="0"></label>
-        <label class="f"><span data-i18n="tc_best"></span><input type="number" id="tcBest" min="0" max="1000" value="0"></label>
-        <label class="f"><span data-i18n="th_pos"></span><select id="tcTarget"></select></label>
-        <label class="f"><span data-i18n="f_stats"></span><select id="tcStat"></select></label>
-        <label class="f"><span data-i18n="amount"></span><input type="number" id="tcAmount" min="1" max="20" value="3"></label>
+      <div class="seg" id="tcTabs" role="tablist">
+        <button type="button" role="tab" data-tc-tab="custom" aria-selected="true" data-i18n="bt_tab_custom"></button>
+        <button type="button" role="tab" data-tc-tab="builtin" aria-selected="false" data-i18n="bt_tab_builtin"></button>
       </div>
-      <div class="row"><button class="b primary" id="tcSave" data-i18n="save"></button><button class="b" id="tcNew" data-i18n="tc_new"></button></div>
-      <datalist id="tcSeasonList"></datalist><datalist id="tcClubList"></datalist><datalist id="tcNationList"></datalist><datalist id="tcPlayerList"></datalist>
+
+      <div id="tcCustomPane">
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="f_name"></th><th data-i18n="tc_members"></th><th data-i18n="tc_boost"></th><th class="num" data-i18n="th_cards"></th><th></th></tr></thead>
+          <tbody id="tcRows"></tbody>
+        </table></div>
+        <h3 id="tcFormTitle"></h3>
+        <div class="grid2">
+          <label class="f"><span data-i18n="f_name"></span><input id="tcName" maxlength="30"></label>
+          <label class="f"><span data-i18n="f_desc"></span><input id="tcDesc" maxlength="80"></label>
+          <div class="picker" data-k="seasons"><span data-i18n="f_seasons"></span><div class="listbox"></div><input list="tcSeasonList" data-i18n-ph="ph_pick"></div>
+          <div class="picker" data-k="clubs"><span data-i18n="f_club"></span><div class="listbox"></div><input list="tcClubList" data-i18n-ph="ph_pick"></div>
+          <div class="picker" data-k="nations"><span data-i18n="tc_nations"></span><div class="listbox"></div><input list="tcNationList" data-i18n-ph="ph_pick"></div>
+          <div class="picker" data-k="players"><span data-i18n="tc_players"></span><div class="listbox"></div><input list="tcPlayerList" data-i18n-ph="ph_player"></div>
+          <label class="f"><span data-i18n="tc_min_ovr"></span><input type="number" id="tcMinOvr" min="0" max="200" value="0"></label>
+          <label class="f"><span data-i18n="tc_best"></span><input type="number" id="tcBest" min="0" max="1000" value="0"></label>
+          <label class="f"><span data-i18n="th_pos"></span><select id="tcTarget"></select></label>
+          <label class="f"><span data-i18n="f_stats"></span><select id="tcStat"></select></label>
+          <label class="f"><span data-i18n="amount"></span><input type="number" id="tcAmount" min="1" max="20" value="3"></label>
+        </div>
+        <div class="row"><button class="b primary" id="tcSave" data-i18n="save"></button><button class="b" id="tcNew" data-i18n="tc_new"></button></div>
+        <datalist id="tcSeasonList"></datalist><datalist id="tcClubList"></datalist><datalist id="tcNationList"></datalist><datalist id="tcPlayerList"></datalist>
+      </div>
+
+      <div id="tcBuiltinPane" hidden>
+        <p class="lead" id="btLead"></p>
+        <p class="lead" id="btDebugOff" hidden></p>
+        <div id="tcBuiltinEditor" hidden>
+          <div class="seg" id="btFilters" role="tablist">
+            <button type="button" role="tab" data-bt-filter="config" aria-selected="true" data-i18n="bt_filter_config"></button>
+            <button type="button" role="tab" data-bt-filter="code" aria-selected="false" data-i18n="bt_filter_code"></button>
+            <button type="button" role="tab" data-bt-filter="grade" aria-selected="false" data-i18n="bt_filter_grade"></button>
+            <button type="button" role="tab" data-bt-filter="off" aria-selected="false" data-i18n="bt_filter_off"></button>
+          </div>
+          <div class="row">
+            <button class="b primary" id="btSave" data-i18n="save"></button>
+            <button class="b" id="btNewTeam" data-i18n="bt_new_team"></button>
+            <button class="b" id="btNewPlayer" data-i18n="bt_new_player"></button>
+            <button class="b danger" id="btReset" data-i18n="bt_reset"></button>
+            <button class="b danger" id="btResetAll" data-i18n="bt_reset_all"></button>
+          </div>
+          <div class="bt-columns">
+          <div class="bt-list-col">
+          <h3 data-i18n="bt_list_title"></h3>
+          <div class="row bt-toolbar">
+            <input id="btSearch" type="search" data-i18n-ph="bt_search_ph" placeholder="组合名称 / 球员名">
+            <button type="button" class="b small" id="btPrev" data-i18n="bt_prev"></button>
+            <span id="btPageInfo" class="muted"></span>
+            <button type="button" class="b small" id="btNext" data-i18n="bt_next"></button>
+          </div>
+          <div class="bt-list-scroll">
+          <div class="table-wrap"><table>
+            <colgroup><col class="bt-col-name"><col class="bt-col-source"><col class="bt-col-state"><col class="bt-col-members"><col class="bt-col-boost"><col class="bt-col-cards"><col class="bt-col-actions"></colgroup>
+            <thead><tr><th data-i18n="f_name"></th><th data-i18n="bt_source"></th><th data-i18n="bt_state"></th><th data-i18n="tc_members"></th><th data-i18n="tc_boost"></th><th class="num" data-i18n="th_cards"></th><th></th></tr></thead>
+            <tbody id="btRows"></tbody>
+          </table></div>
+          </div>
+          </div>
+          <div class="bt-form-col">
+          <h3 id="btFormTitle"></h3>
+          <div class="gs-block">
+            <h3 data-i18n="bt_base_info"></h3>
+            <div class="grid2">
+              <label class="f"><span data-i18n="bt_id"></span><input id="btId" type="number" min="0" max="80999"></label>
+              <p class="bt-hint" data-i18n="bt_id_hint"></p>
+              <label class="f"><span data-i18n="f_name"></span><input id="btName" maxlength="80"></label>
+              <label class="f"><span data-i18n="f_desc"></span><input id="btDesc" maxlength="200"></label>
+              <label class="f"><span data-i18n="bt_type"></span><select id="btType"></select></label>
+              <label class="f"><span data-i18n="bt_teamid"></span><input id="btTeamId" type="text" disabled></label>
+              <p class="bt-hint" data-i18n="bt_teamid_hint"></p>
+              <label class="check"><input type="checkbox" id="btEnabled" checked><span data-i18n="bt_enabled"></span></label>
+            </div>
+          </div>
+          <div class="gs-block" id="btTargetBlock">
+            <h3 data-i18n="bt_target"></h3>
+            <div class="grid2">
+              <div class="bt-picker" data-bt-k="seasons"><span data-i18n="f_seasons"></span><div class="listbox"></div><input list="btSeasonList" data-i18n-ph="ph_pick"></div>
+              <div class="bt-picker" data-bt-k="clubs"><span data-i18n="f_club"></span><div class="listbox"></div><input list="btClubList" data-i18n-ph="ph_pick"></div>
+              <div class="bt-picker" data-bt-k="nations"><span data-i18n="tc_nations"></span><div class="listbox"></div><input list="btNationList" data-i18n-ph="ph_pick"></div>
+              <div class="grid2 bt-pair">
+                <div class="bt-picker" data-bt-k="players"><span data-i18n="tc_players"></span><div class="listbox"></div><input list="btPlayerList" data-i18n-ph="ph_player"></div>
+                <label class="f"><span data-i18n="bt_stats"></span><input id="btStats" type="text" list="btStatList" placeholder="agility:80,stamina:70"></label>
+              </div>
+              <label class="f"><span data-i18n="tc_min_ovr"></span><input type="number" id="btMinOvr" min="0" max="200" value="0"></label>
+              <label class="f"><span data-i18n="tc_best"></span><input type="number" id="btBest" min="0" max="1000" value="0"></label>
+              <label class="check"><input type="checkbox" id="btHistory" checked><span data-i18n="bt_history"></span></label>
+              <label class="check"><input type="checkbox" id="btSpecialSeasons"><span data-i18n="bt_special_seasons"></span></label>
+            </div>
+          </div>
+          <div class="gs-block" id="btGradeBlock">
+            <h3 data-i18n="bt_grade_block"></h3>
+            <div class="grid2">
+              <label class="f"><span data-i18n="bt_grade"></span><input id="btGrade" type="number" min="0" max="20"></label>
+              <p class="bt-hint" data-i18n="bt_flags_hint"></p>
+            </div>
+          </div>
+          <div class="gs-block">
+            <h3 data-i18n="bt_tiers"></h3>
+            <div class="bt-tier-head"><span data-i18n="bt_tier_lo"></span><span data-i18n="bt_tier_hi"></span><span data-i18n="bt_tier_ovr"></span><span></span></div>
+            <div id="btTiers"></div>
+            <div class="row"><button class="b small" id="btAddTier" data-i18n="bt_add_tier"></button></div>
+          </div>
+          <div class="gs-block" id="btBoostBlock">
+            <h3 data-i18n="bt_boosts"></h3>
+            <div class="bt-boost-head"><span data-i18n="bt_boost_pos"></span><span data-i18n="bt_boost_stat"></span><span data-i18n="bt_boost_amount"></span><span></span></div>
+            <div id="btBoosts"></div>
+            <div class="row"><button class="b small" id="btAddBoost" data-i18n="bt_add_boost"></button></div>
+          </div>
+          <details>
+            <summary data-i18n="bt_raw"></summary>
+            <label class="f"><textarea id="btRaw" class="wide" rows="12" spellcheck="false"></textarea></label>
+            <div class="row"><button class="b" id="btRawSave" data-i18n="bt_raw_save"></button></div>
+          </details>
+          </div>
+          </div>
+        </div>
+        <datalist id="btSeasonList"></datalist><datalist id="btClubList"></datalist><datalist id="btNationList"></datalist><datalist id="btPlayerList"></datalist><datalist id="btStatList"></datalist>
+      </div>
     </section>
 
     <section id="missions" hidden>
@@ -1497,10 +1629,14 @@ $("#shopRows").addEventListener("click", e => {
 });
 
 /* ---------- navigation and the other tabs ---------- */
+function syncBtWide() {
+  $("main").classList.toggle("bt-wide", current === "tc" && !$("#tcBuiltinPane").hidden);
+}
 function show(tab) {
   current = tab;
   $$("nav [role=tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   $$("main > section").forEach(s => s.hidden = s.id !== tab);
+  syncBtWide();
   loaders[tab]().catch(e => say(t("load_failed") + e.message, "err"));
 }
 $$("nav [role=tab]").forEach(b => b.addEventListener("click", () => show(b.dataset.tab)));
@@ -1878,31 +2014,58 @@ $("#dbRows").addEventListener("click", e => {
     }, t("sn_removed", tg.dataset.drop));
 });
 
-/* ---------- Own team colors: members by season / club / nation / player / rating, one boost ---------- */
-let TC = null, tcEditing = null, tcTimer = null;
+/* ---------- Combination bonuses: player-owned colors + built-in/config editor ---------- */
+let TC = null, BT = null, tcEditing = null, btEditing = null, tcTimer = null, btTimer = null, btFilter = "config";
 const tcPick = {seasons: [], clubs: [], nations: [], players: []};  // kind -> [[id, label]]
-const tcLabel = (k, id) => k === "players" ? (TC.player_names[id] ?? String(id)) : (new Map(TC[k]).get(id) ?? String(id));
+const btPick = {seasons: [], clubs: [], nations: [], players: []};
+const tcLabel = (k, id) => k === "players" ? (TC?.player_names?.[id] ?? String(id)) : (new Map(TC?.[k] ?? []).get(id) ?? String(id));
+const btLabel = (k, id) => k === "players" ? (BT?.player_names?.[id] ?? String(id)) : (new Map(BT?.[k] ?? []).get(id) ?? String(id));
+const pickOpts = rows => (rows || []).map(([id, n]) => `<option value="${esc(n)} · ${id}"></option>`).join("");
+const statLabel = s => s === "ovr" ? "OVR" : (STAT_NAME[s] || s);
+
 loaders.tc = async () => {
   TC = await api("teamcolors");
+  BT = await api("builtin_teamcolors");
   $("#tcLead").textContent = t("tc_lead", TC.file);
-  const opts = rows => rows.map(([id, n]) => `<option value="${esc(n)} · ${id}"></option>`).join("");
-  $("#tcSeasonList").innerHTML = opts(TC.seasons); $("#tcClubList").innerHTML = opts(TC.clubs); $("#tcNationList").innerHTML = opts(TC.nations);
+  $("#tcSeasonList").innerHTML = pickOpts(TC.seasons);
+  $("#tcClubList").innerHTML = pickOpts(TC.clubs);
+  $("#tcNationList").innerHTML = pickOpts(TC.nations);
   $("#tcTarget").innerHTML = ["", "fw", "mf", "df", "gk"].map(v => `<option value="${v}">${v ? v.toUpperCase() : esc(t("tc_all_pos"))}</option>`).join("");
-  $("#tcStat").innerHTML = TC.stats.map(k => `<option value="${k}">${k === "ovr" ? "OVR" : STAT_NAME[k]}</option>`).join("");
+  $("#tcStat").innerHTML = TC.stats.map(k => `<option value="${k}">${statLabel(k)}</option>`).join("");
   $("#tcRows").innerHTML = TC.colors.map(c => `<tr><td>${esc(c.name)}<br><span class="muted">${esc(c.desc)}</span></td>
     <td class="muted">${esc(tcMembers(c))}</td><td>${esc(tcBoost(c))}</td><td class="num">${fmt(c.cards)} (${fmt(c.nplayers)})</td>
     <td><button class="b small" data-tcedit="${c.id}">${esc(t("edit"))}</button>
       <button class="b small danger" data-tcdel="${c.id}" data-name="${esc(c.name)}">${esc(t("delete"))}</button></td></tr>`).join("")
     || `<tr><td colspan="5" class="muted">${esc(t("tc_none"))}</td></tr>`;
-  tcForm(tcEditing && TC.colors.find(c => c.id === tcEditing.id));
+
+  const builtinTab = $('#tcTabs [data-tc-tab=builtin]');
+  builtinTab.hidden = !BT.enabled;
+  $("#btDebugOff").hidden = BT.enabled;
+  $("#btDebugOff").textContent = t("bt_debug_off", BT.debug_file);
+  if (!BT.enabled) {
+    $$("#tcTabs [data-tc-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tcTab === "custom"));
+    $("#tcCustomPane").hidden = false; $("#tcBuiltinPane").hidden = true;
+  } else {
+    $("#btLead").textContent = t("bt_lead", BT.file);
+    $("#tcBuiltinEditor").hidden = false;
+    $("#btSeasonList").innerHTML = pickOpts(BT.seasons);
+    $("#btClubList").innerHTML = pickOpts(BT.clubs);
+    $("#btNationList").innerHTML = pickOpts(BT.nations);
+    $("#btStatList").innerHTML = (BT.match_stats || []).map(s => `<option value="${esc(s)}"></option>`).join("");
+    renderBtRows();
+  }
+  tcForm(null);
+  btForm(null);
+  syncBtWide();
 };
+
 function tcMembers(c) {
-  const list = k => c[k].map(id => tcLabel(k, id)).join(", ");
-  return [c.seasons.length && `${t("f_seasons")}: ${list("seasons")}`, c.clubs.length && `${t("f_club")}: ${list("clubs")}`,
-          c.nations.length && `${t("tc_nations")}: ${list("nations")}`, c.players.length && `${t("tc_players")}: ${list("players")}`,
+  const list = k => (c[k] || []).map(id => tcLabel(k, id)).join(", ");
+  return [c.seasons?.length && `${t("f_seasons")}: ${list("seasons")}`, c.clubs?.length && `${t("f_club")}: ${list("clubs")}`,
+          c.nations?.length && `${t("tc_nations")}: ${list("nations")}`, c.players?.length && `${t("tc_players")}: ${list("players")}`,
           c.min_ovr && `OVR ≥ ${c.min_ovr}`, c.best && `${t("tc_best")}: ${c.best}`].filter(Boolean).join("; ") || t("tc_all_cards");
 }
-const tcBoost = c => `${c.stat === "ovr" ? "OVR" : STAT_NAME[c.stat]} +${c.amount}${c.target ? ` (${c.target.toUpperCase()})` : ""}`;
+const tcBoost = c => `${statLabel(c.stat)} +${c.amount}${c.target ? ` (${c.target.toUpperCase()})` : ""}`;
 function tcForm(c) {
   tcEditing = c || null;
   $("#tcFormTitle").textContent = c ? t("tc_edit", c.name) : t("tc_new");
@@ -1912,39 +2075,245 @@ function tcForm(c) {
   $("#tcTarget").value = c?.target ?? ""; $("#tcStat").value = c?.stat ?? "ovr"; $("#tcAmount").value = c?.amount ?? 3;
   renderPicks();
 }
+
+function btState(c) {
+  if (!c.enabled) return t("bt_filter_off");
+  return c.source === "config" ? t("bt_filter_config") : t("bt_filter_code");
+}
+function btMembers(c) {
+  const m = c.match || {};
+  const list = k => (m[k] || []).map(id => btLabel(k, id)).join(", ");
+  const out = [m.seasons?.length && `${t("f_seasons")}: ${list("seasons")}`, m.clubs?.length && `${t("f_club")}: ${list("clubs")}`,
+               m.nations?.length && `${t("tc_nations")}: ${list("nations")}`, m.players?.length && `${t("tc_players")}: ${list("players")}`,
+               m.min_ovr && `OVR ≥ ${m.min_ovr}`, m.best && `${t("tc_best")}: ${m.best}`,
+               m.special_seasons && t("bt_special_seasons")];
+  for (const [k, v] of Object.entries(m.stats || {})) out.push(`${statLabel(k)} ≥ ${v}`);
+  return out.filter(Boolean).join("; ") || t("tc_all_cards");
+}
+function btBoost(c) {
+  const tiers = (c.tiers || []).map(([lo, hi, n]) => `${lo}-${hi}:OVR+${n}`).join(" / ");
+  const boosts = (c.boosts || []).map(b => `${statLabel(b.stat)}+${b.amount}${b.target ? ` (${b.target.toUpperCase()})` : ""}`).join(", ");
+  return [tiers, boosts].filter(Boolean).join("; ") || "-";
+}
+const BT_PAGE_SIZE = 20;
+let btPage = 0, btQuery = "";
+function btMatchQuery(c, q) {
+  if (!q) return true;
+  if ((c.name || "").toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q)) return true;
+  const names = c.match?.players || [];
+  return names.some(pid => String(btLabel("players", pid)).toLowerCase().includes(q));
+}
+function renderBtRows() {
+  const all = BT?.colors || [];
+  const q = btQuery.trim().toLowerCase();
+  const rows = all.filter(c => (btFilter === "off" ? !c.enabled
+                    : btFilter === "grade" ? c.type === "grade"
+                    : btFilter === "code" ? c.source === "code" && c.type !== "grade" : c.source === "config")
+                    && btMatchQuery(c, q));
+  const pages = Math.max(1, Math.ceil(rows.length / BT_PAGE_SIZE));
+  btPage = Math.min(btPage, pages - 1);
+  const slice = rows.slice(btPage * BT_PAGE_SIZE, (btPage + 1) * BT_PAGE_SIZE);
+  $("#btPageInfo").textContent = t("bt_page", btPage + 1, pages, rows.length);
+  $("#btPrev").disabled = btPage === 0; $("#btNext").disabled = btPage >= pages - 1;
+  $("#btRows").innerHTML = slice.map(c => {
+    const members = btMembers(c), boost = btBoost(c);
+    return `<tr${btEditing && btEditing.id === c.id ? ' class="bt-editing"' : ''}><td><span class="bt-ellipsis" title="${esc(c.name)}">${esc(c.name)}</span><br><span class="muted">#${c.id}</span></td>
+    <td>${esc(c.source === "config" ? t("bt_filter_config") : t("bt_filter_code"))}</td>
+    <td>${esc(btState(c))}</td><td class="muted"><span class="bt-ellipsis" title="${esc(members)}">${esc(members)}</span></td>
+    <td><span class="bt-ellipsis" title="${esc(boost)}">${esc(boost)}</span></td>
+    <td class="num">${fmt(c.cards)} (${fmt(c.nplayers)})</td>
+    <td><button class="b small" data-btedit="${c.id}">${esc(t("edit"))}</button>
+      <button class="b small" data-btenable="${c.id}" data-on="${c.enabled}">${esc(t(c.enabled ? "bt_disable" : "bt_enable"))}</button>
+      <button class="b small danger" data-btreset="${c.id}" data-name="${esc(c.name)}">${esc(t("bt_reset"))}</button></td></tr>`;
+  }).join("")
+    || `<tr><td colspan="7" class="muted">${esc(t("bt_none"))}</td></tr>`;
+}
+
 function renderPicks() {
   $$("#tc .picker").forEach(box => {
     box.querySelector(".listbox").innerHTML = tcPick[box.dataset.k].map(([, label], i) =>
       `<span class="tag">${esc(label)}<button type="button" data-unpick="${i}" aria-label="${esc(t("remove"))} ${esc(label)}">×</button></span>`).join("");
   });
 }
-function tcTake(input, any) {  // "name · id" from the list (any: also typed by hand) becomes a chip
-  const box = input.closest(".picker"), v = input.value.trim(), m = /^(.*?)\s*·\s*(\d+)$/.exec(v);
-  if (!m || (!any && ![...input.list.options].some(o => o.value === v))) return;
-  const k = box.dataset.k, id = Number(m[2]);
-  if (!tcPick[k].some(([x]) => x === id)) tcPick[k].push([id, m[1]]);
-  input.value = ""; renderPicks();
+function renderBtPicks() {
+  $$("#tc .bt-picker").forEach(box => {
+    box.querySelector(".listbox").innerHTML = btPick[box.dataset.btK].map(([, label], i) =>
+      `<span class="tag">${esc(label)}<button type="button" data-bt-unpick="${i}" aria-label="${esc(t("remove"))} ${esc(label)}">×</button></span>`).join("");
+  });
+  syncBtTeamId();
 }
+function takePick(input, any, field, picks, render, key) {
+  const box = input.closest(`.${key}`), v = input.value.trim(), m = /^(.*?)\s*·\s*(\d+)$/.exec(v);
+  if (!m || (!any && ![...input.list.options].some(o => o.value === v))) return;
+  const id = Number(m[2]);
+  if (!picks[field].some(([x]) => x === id)) picks[field].push([id, m[1]]);
+  input.value = ""; render();
+}
+function tcTake(input, any) { takePick(input, any, input.closest(".picker").dataset.k, tcPick, renderPicks, "picker"); }
+function btTake(input, any) { takePick(input, any, input.closest(".bt-picker").dataset.btK, btPick, renderBtPicks, "bt-picker"); }
 $$("#tc .picker input").forEach(el => {
   el.addEventListener("input", () => tcTake(el, false));
   el.addEventListener("change", () => tcTake(el, true));
 });
-$("#tc .picker[data-k=players] input").addEventListener("input", e => {  // the search's players as the list
-  const q = e.target.value.trim();
-  clearTimeout(tcTimer);
-  if (q.length < 2 || /·\s*\d+$/.test(q)) return;
-  tcTimer = setTimeout(async () => {
-    const {rows} = await api("search?q=" + encodeURIComponent(q));
-    $("#tcPlayerList").innerHTML = [...new Map(rows.map(r => [r.spid % 1000000, r.name]))]
-      .map(([pid, n]) => `<option value="${esc(n)} · ${pid}"></option>`).join("");
-  }, 300);
+$$("#tc .bt-picker input").forEach(el => {
+  el.addEventListener("input", () => btTake(el, false));
+  el.addEventListener("change", () => btTake(el, true));
 });
+function wirePlayerSearch(inputSel, listSel, timer) {
+  $(inputSel).addEventListener("input", e => {
+    const q = e.target.value.trim();
+    clearTimeout(timer.value);
+    if (q.length < 2 || /·\s*\d+$/.test(q)) return;
+    timer.value = setTimeout(async () => {
+      const {rows} = await api("search?q=" + encodeURIComponent(q));
+      $(listSel).innerHTML = [...new Map(rows.map(r => [r.spid % 1000000, r.name]))]
+        .map(([pid, n]) => `<option value="${esc(n)} · ${pid}"></option>`).join("");
+    }, 300);
+  });
+}
+wirePlayerSearch("#tc .picker[data-k=players] input", "#tcPlayerList", {value: null});
+wirePlayerSearch("#tc .bt-picker[data-bt-k=players] input", "#btPlayerList", {value: null});
+
+function renderTiers(tiers) {
+  const fallback = btEditing?._kind === "player" ? [[3, 11, 1]] : [[5, 11, 3]];
+  const rows = tiers?.length ? tiers : fallback;
+  $("#btTiers").innerHTML = rows.map((tier, i) => `<div class="row bt-tier" data-i="${i}">
+    <input class="bt-lo" type="number" min="1" max="11" value="${tier[0]}">
+    <input class="bt-hi" type="number" min="1" max="11" value="${tier[1]}">
+    <input class="bt-ovr" type="number" min="0" max="20" value="${tier[2]}">
+    <button type="button" class="b small danger" data-bt-tier-del="${i}">${esc(t("remove"))}</button></div>`).join("");
+}
+function tierRows() {
+  return $$("#btTiers .bt-tier").map(row => [Number($(".bt-lo", row).value), Number($(".bt-hi", row).value), Number($(".bt-ovr", row).value)]);
+}
+function renderBoosts(boosts) {
+  const stats = BT?.stats || ["ovr"], targets = BT?.targets || [""];
+  const statOpts = s => stats.map(x => `<option value="${x}"${x === s ? " selected" : ""}>${statLabel(x)}</option>`).join("");
+  const targetOpts = v => targets.map(x => `<option value="${x}"${x === v ? " selected" : ""}>${x ? x.toUpperCase() : esc(t("tc_all_pos"))}</option>`).join("");
+  $("#btBoosts").innerHTML = (boosts || []).map((b, i) => `<div class="row bt-boost" data-i="${i}">
+    <select class="bt-target">${targetOpts(b.target || "")}</select>
+    <select class="bt-stat">${statOpts(b.stat || "ovr")}</select>
+    <input class="bt-amount" type="number" min="0" max="20" value="${b.amount ?? 0}">
+    <button type="button" class="b small danger" data-bt-boost-del="${i}">${esc(t("remove"))}</button></div>`).join("");
+}
+function boostRows() {
+  return $$("#btBoosts .bt-boost").map(row => ({target: $(".bt-target", row).value, stat: $(".bt-stat", row).value,
+                                                 amount: Number($(".bt-amount", row).value)}));
+}
+function parseBtStats() {
+  const raw = $("#btStats").value.trim(), out = {};
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const [k, v] = part.split(":").map(x => x.trim());
+    if (!k || !v || !(BT?.match_stats || []).includes(k) || !Number.isFinite(Number(v))) throw new Error(t("e_bt_value"));
+    out[k] = Number(v);
+  }
+  return out;
+}
+// teamid is always derived by the server (special/feature = config id, club/nation = the
+// single match id, grade = -1). The field is display-only: it mirrors that derivation so
+// the form never lets a wrong id override the real match filter.
+function syncBtTeamId() {
+  const field = $("#btTeamId");
+  if (!field) return;
+  field.disabled = true;
+  const kind = $("#btType")?.value;
+  if (kind === "special" || kind === "feature") field.value = String($("#btId")?.value ?? "");
+  else if (kind === "club" || kind === "nation") {
+    const ids = btPick[kind === "club" ? "clubs" : "nations"];
+    field.value = ids.length === 1 ? String(ids[0][0]) : "-1";
+  } else field.value = "-1";
+}
+$("#btType").addEventListener("change", syncBtTeamId);
+// The grade tab and the normal tabs are mutually exclusive: grade (upgrade) colors only need
+// the grade number + tier rows (no target filter, no boosts, no new buttons), and conversely
+// the grade controls must not show up when editing an ordinary color.
+function btApplyGradeLayout() {
+  // Key only off the selected tab. Looking at #btType too would keep the grade block visible
+  // after switching away from the grade tab while a grade record is still loaded in the form.
+  const grade = btFilter === "grade";
+  $("#btNewTeam").hidden = grade;
+  $("#btNewPlayer").hidden = grade;
+  $("#btTargetBlock").hidden = grade;
+  $("#btBoostBlock").hidden = grade;
+  $("#btGradeBlock").hidden = !grade;
+}
+function btForm(c, isNew = false) {
+  btEditing = c ? {...c, _new: isNew, _id0: c.id} : null;
+  $("#btFormTitle").textContent = isNew ? t(c?._kind === "player" ? "bt_new_player" : "bt_new_team")
+                                        : c ? t("tc_edit", c.name) : t("bt_new_team");
+  const id = c?.id ?? BT?.next_id ?? 80000;
+  $("#btId").value = id; $("#btId").readOnly = !isNew && c?.source !== "config";
+  $("#btName").value = c?.name ?? ""; $("#btDesc").value = c?.description ?? "";
+  // grade is only editable in the grade tab; the normal tabs must never offer it, otherwise
+  // a config color turned into grade would show up in both tabs.
+  const types = (BT?.types || ["club", "nation", "special", "feature", "grade"])
+    .filter(x => btFilter === "grade" ? x === "grade" : x !== "grade");
+  const typeLabel = x => ({"club":t("bt_type_club"),"nation":t("bt_type_nation"),
+                           "special":t("bt_type_special"),"feature":t("bt_type_feature"),
+                           "grade":t("bt_filter_grade")}[x] || x);
+  $("#btType").innerHTML = types.map(x => `<option value="${x}">${esc(typeLabel(x))}</option>`).join("");
+  $("#btType").value = c?.type ?? (btFilter === "grade" ? "grade" : "special");
+  syncBtTeamId();
+  $("#btGrade").value = c?.grade ?? "";
+  $("#btEnabled").checked = c?.enabled ?? true;
+  const m = c?.match || {};
+  for (const k of Object.keys(btPick)) btPick[k] = (m[k] || []).map(id => [id, btLabel(k, id)]);
+  $("#btMinOvr").value = m.min_ovr ?? 0; $("#btBest").value = m.best ?? 0;
+  $("#btHistory").checked = m.history !== false; $("#btSpecialSeasons").checked = !!m.special_seasons;
+  $("#btStats").value = Object.entries(m.stats || {}).map(([k, v]) => `${k}:${v}`).join(",");
+  renderBtPicks(); renderTiers(c?.tiers); renderBoosts(c?.boosts);
+  btApplyGradeLayout();
+  $("#btRaw").value = JSON.stringify(BT?.raw || {}, null, 2);
+  if (BT?.colors) renderBtRows();  // repaint the edited row's highlight
+}
+
+$("#tcTabs").addEventListener("click", e => {
+  const b = e.target.closest("[data-tc-tab]");
+  if (!b || (b.dataset.tcTab === "builtin" && !BT?.enabled)) return;
+  $$("#tcTabs [data-tc-tab]").forEach(x => x.setAttribute("aria-selected", x.dataset.tcTab === b.dataset.tcTab));
+  $("#tcCustomPane").hidden = b.dataset.tcTab !== "custom";
+  $("#tcBuiltinPane").hidden = b.dataset.tcTab !== "builtin";
+  syncBtWide();
+});
+$("#btSearch").addEventListener("input", e => { btQuery = e.target.value; btPage = 0; renderBtRows(); });
+$("#btPrev").addEventListener("click", () => { if (btPage > 0) { btPage--; renderBtRows(); } });
+$("#btNext").addEventListener("click", () => { btPage++; renderBtRows(); });
+$("#btFilters").addEventListener("click", e => {
+  const b = e.target.closest("[data-bt-filter]");
+  if (!b) return;
+  btFilter = b.dataset.btFilter;
+  btPage = 0;
+  $$("#btFilters [data-bt-filter]").forEach(x => x.setAttribute("aria-selected", x.dataset.btFilter === btFilter));
+  btForm(null);  // rebuild the form (types, blocks) for the new tab, clearing any stale grade state
+});
+$("#btTiers").addEventListener("click", e => {
+  const i = e.target.dataset.btTierDel;
+  if (i === undefined) return;
+  const rows = tierRows(); rows.splice(Number(i), 1); renderTiers(rows);
+});
+$("#btBoosts").addEventListener("click", e => {
+  const i = e.target.dataset.btBoostDel;
+  if (i === undefined) return;
+  const rows = boostRows(); rows.splice(Number(i), 1); renderBoosts(rows);
+});
+$("#btAddTier").addEventListener("click", () => {
+  const add = btEditing?._kind === "player" ? [3, 3, 1] : [5, 11, 3];
+  renderTiers([...tierRows(), add]);
+});
+$("#btAddBoost").addEventListener("click", () => renderBoosts([...boostRows(), {target: "", stat: "ovr", amount: 1}]));
 $("#tc").addEventListener("click", e => {
   const tg = e.target;
   if (tg.dataset.unpick !== undefined) { tcPick[tg.closest(".picker").dataset.k].splice(Number(tg.dataset.unpick), 1); renderPicks(); }
+  if (tg.dataset.btUnpick !== undefined) { btPick[tg.closest(".bt-picker").dataset.btK].splice(Number(tg.dataset.btUnpick), 1); renderBtPicks(); }
   if (tg.dataset.tcedit) tcForm(TC.colors.find(c => c.id === Number(tg.dataset.tcedit)));
   if (tg.dataset.tcdel && confirm(t("tc_confirm_delete", tg.dataset.name)))
     act(async () => { await api("teamcolor_delete", {id: Number(tg.dataset.tcdel)}); tcEditing = null; await loaders.tc(); }, t("tc_deleted", tg.dataset.name));
+  if (tg.dataset.btedit) btForm((BT.colors || []).find(c => c.id === Number(tg.dataset.btedit)));
+  if (tg.dataset.btenable)
+    act(async () => { await api("builtin_teamcolor_enable", {id: Number(tg.dataset.btenable), enabled: tg.dataset.on !== "true"}); await loaders.tc(); }, t("bt_saved", tg.dataset.btenable));
+  if (tg.dataset.btreset && confirm(t("bt_confirm_reset", tg.dataset.name)))
+    act(async () => { await api("builtin_teamcolor_reset", {id: Number(tg.dataset.btreset)}); await loaders.tc(); }, t("bt_reset_done", tg.dataset.name));
 });
 $("#tcNew").addEventListener("click", () => tcForm(null));
 $("#tcSave").addEventListener("click", () => {
@@ -1958,6 +2327,60 @@ $("#tcSave").addEventListener("click", () => {
     await loaders.tc();
     say(t("tc_saved", body.name, fmt(c.cards), fmt(c.nplayers)), "ok");
   });
+});
+function btFreeId() {
+  // Always scan upward from the config floor over every id actually in use. BT.next_id is only
+  // a hint: a freshly added entry may not be in the cached color list yet when the user clicks
+  // the second "new" button, so trusting it can hand out a number that is already taken.
+  const taken = new Set((BT?.colors || []).map(c => Number(c.id)));
+  if (btEditing) {
+    taken.add(Number(btEditing.id));
+    const cur = Number($("#btId").value);
+    if (cur) taken.add(cur);  // a half-finished new entry may have been renumbered by hand
+  }
+  for (let id = 80001; id <= 80999; id++) if (!taken.has(id)) return id;
+  return null;
+}
+function btNew(kind) {
+  const id = btFreeId();
+  if (id === null) return say(t("e_bt_id"), "err");
+  btForm({id, name: "", type: kind === "player" ? "feature" : "special", teamid: "", match: {},
+          tiers: kind === "player" ? [[3, 11, 1]] : [[5, 11, 3]], boosts: [], _kind: kind}, true);
+}
+$("#btNewTeam").addEventListener("click", () => btNew("team"));
+$("#btNewPlayer").addEventListener("click", () => btNew("player"));
+$("#btSave").addEventListener("click", () => {
+  if (!btEditing) return say(t("e_bt_value"), "err");
+  let record;
+  try {
+    const grade = $("#btGrade").value.trim();
+    record = {id: Number($("#btId").value), old_id: btEditing._id0 ?? btEditing.id, new: !!btEditing._new,
+      name: $("#btName").value.trim(), description: $("#btDesc").value.trim(),
+      type: $("#btType").value, teamid: $("#btTeamId").value.trim(),
+      enabled: $("#btEnabled").checked, tiers: tierRows(), boosts: boostRows(),
+      match: {...Object.fromEntries(Object.entries(btPick).map(([k, v]) => [k, v.map(([id]) => id)])),
+              min_ovr: Number($("#btMinOvr").value) || 0, best: Number($("#btBest").value) || 0,
+              history: $("#btHistory").checked, special_seasons: $("#btSpecialSeasons").checked, stats: parseBtStats()}};
+    if (grade) record.grade = Number(grade);
+  } catch (err) { return say(err.message || t("e_bt_value"), "err"); }
+  act(async () => {
+    await api("builtin_teamcolor_set", {record});
+    btEditing = null; await loaders.tc(); say(t("bt_saved", record.name), "ok");
+  });
+});
+$("#btReset").addEventListener("click", () => {
+  if (!btEditing || btEditing._new) return say(t("e_bt_value"), "err");
+  const id = btEditing.id;
+  act(async () => { await api("builtin_teamcolor_reset", {id}); btEditing = null; await loaders.tc(); }, t("bt_reset_done", id));
+});
+$("#btResetAll").addEventListener("click", () => {
+  if (!confirm(t("bt_confirm_reset_all"))) return;
+  act(async () => { await api("builtin_teamcolor_reset", {all: true}); btEditing = null; await loaders.tc(); }, t("bt_reset_done", t("bt_filter_all")));
+});
+$("#btRawSave").addEventListener("click", () => {
+  let raw;
+  try { raw = JSON.parse($("#btRaw").value); } catch (e) { return say(t("e_bt_value"), "err"); }
+  act(async () => { await api("builtin_teamcolors_set_raw", {raw}); btEditing = null; await loaders.tc(); }, t("bt_raw_saved"));
 });
 
 // mods: every season, copied card and edit of this tab in one JSON file, for another server

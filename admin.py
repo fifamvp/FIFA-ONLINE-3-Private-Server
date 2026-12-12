@@ -15,6 +15,7 @@ never grants). ponytail: no login; anyone on this PC can use it, add a password 
 """
 import base64
 import binascii
+import copy
 import functools
 import hashlib
 import http.server
@@ -36,6 +37,8 @@ from contextlib import closing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "admin", "index.html")
+DEBUG_FILE = os.path.join(HERE, "gamedata", "debug.json")
+CHI_NAMES_FILE = os.path.join(HERE, "config", "chi_names.json")
 POS_NAMES = "GK SW RWB RB RCB CB LCB LB LWB RDM CDM LDM RM RCM CM LCM LM RAM CAM LAM RF CF LF RW RS ST LS LW".split()
 # The admin page has a language switch (X-FO3-Lang, LANG in index.html), but player names used to
 # come from nameseng no matter what was selected.  Chinese cards (Zidane, Cruyff, Garrincha, ...)
@@ -57,7 +60,7 @@ def name_col(table):
 
 API = {}
 READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "game_settings",
-             "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
+             "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "builtin_teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
 hc = None  # the http_config module, set by start() (or by tests)
 
 
@@ -1342,6 +1345,33 @@ def nations():
     return {r["nationid"] + lo: r["nationname"] for r in eadb.rows(db, meta, "nations")}
 
 
+@functools.lru_cache(maxsize=1)
+def chi_names():
+    """Chinese team / nation names exported from the client's chi.big. Display only: the game's
+    own text and team logic never read this file, so editing it cannot change gameplay."""
+    try:
+        with open(CHI_NAMES_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {k: {str(i): str(n) for i, n in (raw.get(k) or {}).items() if isinstance(n, str)}
+            for k in ("teams", "nations")}
+
+
+def labeled_nations():
+    """[[nation id, Chinese name]] for the admin pickers / member column."""
+    cn = chi_names()["nations"]
+    return sorted(([k, cn.get(str(k), v)] for k, v in nations().items()), key=lambda x: x[1])
+
+
+def labeled_clubs():
+    """[[team id, Chinese name]] for the admin pickers / member column."""
+    cn = chi_names()["teams"]
+    return [[t, cn.get(str(t), n)] for t, (n, _) in clubs().items()]
+
+
 def load_colors():
     try:
         with open(hc.CUSTOM_COLORS, encoding="utf-8") as f:
@@ -1372,8 +1402,8 @@ def teamcolors(p):
     return {"player_names": who, "colors": [{**c, "cards": len(sets.get(c["id"], ((), 0))[0]), "nplayers": sets.get(c["id"], ((), 0))[1]}
                        for c in load_colors()],
             "seasons": sorted([k, v] for k, v in seasons.items()),
-            "nations": sorted(([k, v] for k, v in nations().items()), key=lambda x: x[1]),
-            "clubs": [[t, n] for t, (n, _) in clubs().items()], "stats": TC_STATS, "file": rel(hc.CUSTOM_COLORS)}
+            "nations": labeled_nations(),
+            "clubs": labeled_clubs(), "stats": TC_STATS, "file": rel(hc.CUSTOM_COLORS)}
 
 
 @api("teamcolor_set")
@@ -1421,6 +1451,351 @@ def teamcolor_delete(p):
         raise AdminError("e_color_missing")
     save_colors([r for r in rows if r["id"] != cid])
     return teamcolors(p)
+
+
+# --- Built-in / config combo bonuses (debug-only): edit config/team_colors.json, not gamedata -----
+# The admin page's own colors (TC_CUSTOM + n) live in gamedata/teamcolors.json.  This second editor
+# is deliberately gated by gamedata/debug.json {"edit_builtin_teamcolors": true}: it changes the
+# code base via config/team_colors.json's disabled / overrides / add overlay, either as a patch on
+# an existing built-in id or as a new config id (80000-80999).  81000+ stays reserved for the
+# normal page's own colors and cannot be reached from here.
+def debug_flags():
+    try:
+        with open(DEBUG_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def builtin_tc_enabled():
+    return bool(debug_flags().get("edit_builtin_teamcolors"))
+
+
+def _bt_require():
+    if not builtin_tc_enabled():
+        raise AdminError("e_bt_off")
+
+
+def _bt_ids(v, what):
+    if not isinstance(v, list):
+        raise AdminError("e_bt_value")
+    return [as_int(x, 0, 10 ** 8, what) for x in v]
+
+
+def _bt_record(cid, rec, raw, sets, state):
+    """A normalized, editable view of one code / config record."""
+    patch = (raw.get("overrides") or {}).get(str(cid)) or {}
+    match = rec.get("_match") or {}
+    boosts = rec.get("_boosts") or []
+    tiers = rec.get("_tiers")
+    if not tiers:
+        if boosts:
+            b = boosts[0]
+            groups = hc._tc_special_groups((b.get("target", ""), b.get("stat", "ovr"),
+                                            int(b.get("amount", 0))),
+                                           min(5, sets.get(cid, ((), 0))[1]))
+            tiers = hc._tc_group_tuples(groups)
+        else:
+            tiers = hc._tc_group_tuples(hc.TC_GROUPS)
+    return {"id": cid, "name": rec.get("name") or f"Team color {cid}",
+            "description": rec.get("description") or "", "type": rec.get("type") or "special",
+            "teamid": rec.get("teamid", -1), "grade": rec.get("grade"),
+            "enabled": cid not in set(raw.get("disabled") or ()) and patch.get("enabled") is not False,
+            "source": "config" if state in ("add", "override") or str(cid) in (raw.get("overrides") or {}) else "code",
+            "state": state,
+            "match": match, "tiers": [list(t) for t in tiers], "boosts": boosts,
+            "sql": rec.get("_sql") or "", "cards": len(sets.get(cid, ((), 0))[0]),
+            "nplayers": sets.get(cid, ((), 0))[1]}
+
+
+@api("builtin_teamcolors")
+def builtin_teamcolors(p):
+    if not builtin_tc_enabled():
+        return {"enabled": False, "debug_file": rel(DEBUG_FILE)}
+    raw = hc._tc_config.read()
+    raw = raw if isinstance(raw, dict) else hc._tc_config.blank()
+    sets = hc.tc_special_sets()
+    by = {}
+    for rec in hc._tc_base_records():
+        by[int(rec["teamcolorid"])] = copy.deepcopy(rec)
+    for item in raw.get("add") or ():
+        if isinstance(item, dict) and item.get("id") not in (None, True, False):
+            try:
+                cid = int(item["id"])
+                by[cid] = hc._tc_new_record(item)
+            except (TypeError, ValueError):
+                pass
+    rows, seen = [], set()
+    disabled = set(raw.get("disabled") or ())
+    overrides = raw.get("overrides") or {}
+    for cid, rec in sorted(by.items()):
+        state = "code"
+        if cid in disabled or (overrides.get(str(cid)) or {}).get("enabled") is False:
+            state = "disabled"
+        elif cid in overrides:
+            state = "override"
+        elif 80000 <= cid <= 80999:
+            state = "add"
+        view = copy.deepcopy(rec)
+        patch = {k: v for k, v in (overrides.get(str(cid)) or {}).items() if k != "enabled"}
+        if patch:
+            view = hc._tc_apply_patch(view, patch) or view
+        rows.append(_bt_record(cid, view, raw, sets, state))
+        seen.add(cid)
+    for key in overrides:  # an override for an id that no longer exists is still editable
+        try:
+            cid = int(key)
+        except (TypeError, ValueError):
+            continue
+        if cid in seen:
+            continue
+        item = {"id": cid, "name": f"Team color {cid}", "type": "special", "match": {}}
+        rec = hc._tc_new_record(item)
+        state = "disabled" if cid in disabled or (overrides[key] or {}).get("enabled") is False else "override"
+        rows.append(_bt_record(cid, rec, raw, sets, state))
+        seen.add(cid)
+    for cid in sorted(disabled - seen):
+        rows.append(_bt_record(cid, hc._tc_new_record({"id": cid, "name": f"Team color {cid}",
+                                                      "type": "special", "match": {}}), raw, sets, "disabled"))
+    pids = sorted({int(x) for r in rows for x in ((r["match"] or {}).get("players") or ())})
+    who = {}
+    if pids:
+        table = name_table(p.get("_lang"))
+        with closing(hc._db()) as db:
+            who = dict(db.execute(f"SELECT playerid, {name_col(table)} FROM {table} WHERE playerid IN ({','.join('?' * len(pids))})", pids))
+    seasons = {codes[0]: label for label, codes in hc.tc_seasons()}
+    seasons.update({int(k): v["name"] for k, v in load_seasons().items()})
+    taken = set(by) | set(disabled)
+    for key in overrides:  # an override for a missing id still reserves that number
+        try:
+            taken.add(int(key))
+        except (TypeError, ValueError):
+            pass
+    nxt = hc._tc_config.CONFIG_MIN + 1  # 80000 reserved; new entries start at 80001
+    while nxt in taken and nxt <= hc._tc_config.CONFIG_MAX:
+        nxt += 1
+    return {"enabled": True, "file": rel(hc._tc_config.FILE), "debug_file": rel(DEBUG_FILE),
+            "colors": rows, "raw": raw, "player_names": who,
+            "seasons": sorted([k, v] for k, v in seasons.items()),
+            "nations": labeled_nations(),
+            "clubs": labeled_clubs(),
+            "stats": list(TC_STATS), "match_stats": sorted(map(str, hc.TC_MATCH_STATS)),
+            "types": ["club", "nation", "special", "feature", "grade"], "targets": list(TC_TARGETS),
+            "next_id": nxt}
+
+
+def _bt_parse_record(p):
+    """The page's editable fields -> a safe team_colors.json record / patch."""
+    if not isinstance(p, dict):
+        raise AdminError("e_bt_value")
+    new = bool(p.get("new"))
+    cid = as_int(p.get("id") or 0, 0, 10 ** 8, "e_bt_id")
+    if new:
+        if not hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+            raise AdminError("e_bt_id")
+    elif hc._tc_config.CUSTOM_MIN <= cid <= hc._tc_config.CUSTOM_MAX:
+        raise AdminError("e_bt_id")
+    ctype = str(p.get("type") or "special")
+    allowed = ("club", "nation", "special", "feature") if new else \
+              ("club", "nation", "special", "feature", "grade")
+    if ctype not in allowed:
+        raise AdminError("e_bt_value")
+    # teamid is never taken from the form (the admin field is display-only). special/feature
+    # are keyed by color id in teamColorSpecials; club/nation carry the single match id;
+    # grade is the built-in -1. This also avoids the old blank -> -1 trap on nation edits.
+    m0 = p.get("match") if isinstance(p.get("match"), dict) else {}
+    if ctype in ("special", "feature"):
+        teamid = str(cid)
+    elif ctype in ("club", "nation"):
+        ids0 = _bt_ids(m0.get("clubs" if ctype == "club" else "nations") or [], "e_bt_id")
+        teamid = str(ids0[0]) if len(ids0) == 1 else "-1"
+    else:
+        teamid = "-1"
+    rec = {"type": ctype, "teamid": teamid,
+           "name": text(p.get("name"), ("f_name",), 80),
+           "description": str(p.get("description") or "").strip()[:200]}
+    if p.get("grade") not in (None, "", False):
+        rec["grade"] = as_int(p.get("grade"), 0, 20, "e_bt_value")
+    tiers = p.get("tiers")
+    if tiers is not None:
+        if not isinstance(tiers, list) or not tiers:
+            raise AdminError("e_bt_value")
+        out = []
+        for tier in tiers:
+            if not isinstance(tier, list) or len(tier) != 3:
+                raise AdminError("e_bt_value")
+            lo, hi, n = [as_int(x, 0, 100, "e_bt_value") for x in tier]
+            if not 1 <= lo <= hi <= 11 or not 0 <= n <= 20:
+                raise AdminError("e_bt_value")
+            out.append([lo, hi, n])
+        rec["tiers"] = out
+    boosts = p.get("boosts") or []
+    if not isinstance(boosts, list):
+        raise AdminError("e_bt_value")
+    out = []
+    for b in boosts:
+        if not isinstance(b, dict):
+            raise AdminError("e_bt_value")
+        target = str(b.get("target") or "")
+        stat = str(b.get("stat") or "ovr")
+        amount = as_int(b.get("amount"), 0, 20, "e_bt_value")
+        if target not in TC_TARGETS or stat not in TC_STATS:
+            raise AdminError("e_bt_value")
+        out.append({"target": target, "stat": stat, "amount": amount})
+    rec["boosts"] = out
+    if "match" in p:
+        m = p["match"]
+        if not isinstance(m, dict):
+            raise AdminError("e_bt_value")
+        match = {}
+        for key in ("seasons", "clubs", "nations", "players"):
+            if key in m:
+                match[key] = _bt_ids(m[key] or [], "e_bt_id")
+        for key in ("history", "special_seasons"):
+            if key in m:
+                match[key] = bool(m[key])
+        for key in ("min_ovr", "best"):
+            if key in m and m[key] not in (None, "", False):
+                match[key] = as_int(m[key], 0, 10000, "e_bt_value")
+        if "stats" in m:
+            stats = m["stats"]
+            if not isinstance(stats, dict):
+                raise AdminError("e_bt_value")
+            out = {}
+            for k, v in stats.items():
+                if str(k) not in hc.TC_MATCH_STATS:
+                    raise AdminError("e_bt_value")
+                out[str(k)] = as_int(v, 0, 10000, "e_bt_value")
+            match["stats"] = out
+        rec["match"] = match
+    if hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+        rec = {"id": cid, **rec}
+    return cid, rec, bool(p.get("enabled", True))
+
+
+def _bt_check_ids(rec):
+    match = rec.get("match") or {}
+    with closing(hc._db()) as db:
+        have = {r[0] for r in db.execute("SELECT DISTINCT spid / 1000000 FROM players")}
+        for key, err in (("seasons", "e_season"),):
+            bad = [x for x in match.get(key) or () if x not in have]
+            if bad:
+                raise AdminError(err, bad[0])
+        if match.get("players"):
+            marks = ",".join("?" * len(match["players"]))
+            known = {r[0] for r in db.execute(f"SELECT DISTINCT playerid FROM players WHERE playerid IN ({marks})", match["players"])}
+            bad = set(match["players"]) - known
+            if bad:
+                raise AdminError("e_player_id", min(bad))
+    for key, err, opts in (("clubs", "e_club", clubs()), ("nations", "e_nation", nations())):
+        bad = [x for x in match.get(key) or () if x not in opts]
+        if bad:
+            raise AdminError(err, bad[0])
+
+
+def _bt_write(raw):
+    raw = copy.deepcopy(raw)
+    try:
+        hc._tc_config.validate(raw)
+    except Exception:
+        raise AdminError("e_bt_value")
+    hc._tc_config.write(raw)
+    hc.invalidate_team_colors()
+
+
+@api("builtin_teamcolor_set")
+def builtin_teamcolor_set(p):
+    _bt_require()
+    rec = p.get("record")
+    cid, parsed, enabled = _bt_parse_record(rec)
+    _bt_check_ids(parsed)
+    raw = copy.deepcopy(hc._tc_config.read())
+    raw.setdefault("version", 1)
+    raw.setdefault("disabled", [])
+    raw.setdefault("overrides", {})
+    raw.setdefault("add", [])
+    old = rec.get("old_id") if isinstance(rec, dict) else None
+    if old not in (None, "", False):
+        try:
+            oid = as_int(old, hc._tc_config.CONFIG_MIN, hc._tc_config.CONFIG_MAX, "e_bt_id")
+        except (TypeError, ValueError):
+            raise AdminError("e_bt_id")
+        if oid != cid:
+            # Renaming is config-layer only: drop the old key before writing the new one.
+            # Code-built-in ids are constants and their number cannot be changed.
+            if not hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+                raise AdminError("e_bt_id")
+            if any(isinstance(x, dict) and x.get("id") == cid for x in raw["add"]):
+                raise AdminError("e_bt_id")  # never silently overwrite a different config entry
+            raw["disabled"] = [x for x in raw["disabled"] if int(x) != oid]
+            (raw["overrides"] or {}).pop(str(oid), None)
+            raw["add"] = [x for x in raw["add"] if not (isinstance(x, dict) and x.get("id") == oid)]
+    disabled = set(raw["disabled"])
+    if enabled:
+        disabled.discard(cid)
+        (raw["overrides"].get(str(cid)) or {}).pop("enabled", None)
+    else:
+        disabled.add(cid)
+    raw["disabled"] = sorted(disabled)
+    if hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+        items = [x for x in raw["add"] if not (isinstance(x, dict) and x.get("id") == cid)]
+        items.append(parsed)
+        raw["add"] = sorted(items, key=lambda x: int(x.get("id", 0)))
+    else:
+        if cid not in {int(r["teamcolorid"]) for r in hc._tc_base_records()} and str(cid) not in raw["overrides"]:
+            raise AdminError("e_bt_id")
+        raw["overrides"][str(cid)] = parsed
+    _bt_write(raw)
+    return builtin_teamcolors(p)
+
+
+@api("builtin_teamcolor_enable")
+def builtin_teamcolor_enable(p):
+    _bt_require()
+    cid = as_int(p.get("id"), 0, 10 ** 8, "e_bt_id")
+    enabled = bool(p.get("enabled"))
+    raw = copy.deepcopy(hc._tc_config.read())
+    raw = raw if isinstance(raw, dict) else hc._tc_config.blank()
+    raw.setdefault("version", 1)
+    raw.setdefault("disabled", [])
+    raw.setdefault("overrides", {})
+    disabled = set(raw["disabled"])
+    if enabled:
+        disabled.discard(cid)
+        (raw["overrides"].get(str(cid)) or {}).pop("enabled", None)
+    else:
+        disabled.add(cid)
+    raw["disabled"] = sorted(disabled)
+    _bt_write(raw)
+    return builtin_teamcolors(p)
+
+
+@api("builtin_teamcolor_reset")
+def builtin_teamcolor_reset(p):
+    _bt_require()
+    raw = copy.deepcopy(hc._tc_config.read())
+    raw = raw if isinstance(raw, dict) else hc._tc_config.blank()
+    if p.get("all"):
+        keep = {k: v for k, v in raw.items() if k not in ("version", "disabled", "overrides", "add")}
+        raw = {**keep, "version": 1, "disabled": [], "overrides": {}, "add": []}
+    else:
+        cid = as_int(p.get("id"), 0, 10 ** 8, "e_bt_id")
+        raw["disabled"] = [x for x in raw.get("disabled") or () if int(x) != cid]
+        (raw.get("overrides") or {}).pop(str(cid), None)
+        raw["add"] = [x for x in raw.get("add") or () if not (isinstance(x, dict) and x.get("id") == cid)]
+    _bt_write(raw)
+    return builtin_teamcolors(p)
+
+
+@api("builtin_teamcolors_set_raw")
+def builtin_teamcolors_set_raw(p):
+    _bt_require()
+    raw = p.get("raw")
+    if not isinstance(raw, dict):
+        raise AdminError("e_bt_value")
+    _bt_write(raw)
+    return builtin_teamcolors(p)
 
 
 # --- Mods: everything the tab made, in one file (issue #38: "importing compatible mod data") -------
@@ -2278,6 +2653,28 @@ I18N = {
         nav_db='Database', db_title='Database kartu dan klub', db_lead='Ubah kartu pemain per musim: atribut, posisi, kaki, kaki lemah, skill move, work rate, karakteristik dan klub (transfer). Satu kartu = satu spid = musim × 1.000.000 + player id (Messi 158023: kartu musim 91 = 91158023); cari dengan nama, spid atau player id. Perubahan tersimpan di gamedata/fifadb.sqlite dan dicatat di {0} (nilai asli dan baru: bisa dikembalikan, dan build musim FO4 memasangnya lagi). Game memakai salinan DB-nya sendiri: tutup game, tekan Terapkan ke game, tunggu sampai selesai, lalu jalankan play.bat.', db_apply='Terapkan ke game', db_started='Memasang ke game di latar…', db_done='Selesai terpasang. Jalankan play.bat untuk memulai server dan game lagi.', db_failed='Gagal (kode {0}); lihat log di bawah.', as_install='Terapkan ke game', db_search='Cari kartu', db_q='Nama, spid atau player id', db_hint='Ketik minimal 2 huruf nama, atau angka spid / player id.', db_edited='Kartu yang sudah diubah', db_none='Belum ada kartu yang diubah.', th_changed='Yang diubah', f_club='Klub', ph_club='ketik nama klub', f_pos_n='Posisi {0}', f_foot='Kaki utama', foot_right='Kanan', foot_left='Kiri', f_weak='Kaki lemah', f_skill='Skill move', f_wr_att='Work rate menyerang', f_wr_def='Work rate bertahan', wr_low='Rendah', wr_med='Sedang', wr_high='Tinggi', f_stats='Atribut', f_traits='Karakteristik', orig_value='asli: {0}', card_saved='{0} disimpan, OVR sekarang {1}. Tekan Terapkan ke game agar game memakainya.', crest_title='Logo klub', crest_lead='Pilih klub dan gambar (PNG transparan paling bagus); halaman ini menyesuaikannya ke 256×256 dan 128×128 lalu menyimpannya ke cache client. Logo asli disimpan di gamedata/crest_backup dan bisa dikembalikan. Tampil setelah game dibuka ulang.', crest_save='Simpan logo', crest_revert='Kembalikan logo asli', crest_confirm='Kembalikan logo asli klub ini?', crest_now='Logo sekarang', crest_new='Logo baru', crest_none='Belum ada logo klub ini di cache.', crest_pick='Pilih klub dan file gambar dulu.', crest_saved='Logo disimpan; tampil setelah game dibuka ulang.', crest_reverted='Logo asli dikembalikan.', e_card_field='{0} tidak bisa diubah di sini', e_club='klub {0} tidak ada di game', e_not_edited='kartu ini belum diubah', e_crest_png='gambar logo harus PNG {0}×{0} (pilih ulang file di halaman ini)',
         f_look='Tampilan 3D', look_lead='Kode EA dari DB 3D game (fifa_ng_db). Wajah = kepala dari baris 3D mana pun: daftar berisi kartu-kartu pemain ini; ketik nama pemain lain untuk memilih kepalanya dari daftar, atau ketik spid / player id. Terlihat di game setelah Terapkan ke game.', look_generic='Kepala sekarang generik: model dan warna rambut (0 = pirang), jenggot, kulit dan mata bisa diubah.', look_scan='Kepala sekarang hasil scan: rambut dan jenggot ikut kepalanya; untuk rambut lain pilih wajah dari kepala lain.', look_shared='Kartu musim di atas 99 (26 LIVE, 25 LIVE) tidak punya baris 3D sendiri: perubahan ini berlaku untuk semua kartu pemain ini yang tanpa baris sendiri.', look_own='kartu ini', f_face='Wajah', l_hairtypecode='Model rambut', l_haircolorcode='Warna rambut', l_facialhairtypecode='Jenggot/kumis', l_facialhaircolorcode='Warna jenggot', l_skintonecode='Warna kulit', l_eyecolorcode='Warna mata', l_bodytypecode='Bentuk badan', e_no_engine='DB 3D game (data_0.big) tidak terbaca', sn_title='Musim buatan', sn_lead='Buat musim kartu sendiri: kode, nama dan lencana. Isi musim dengan menyalin kartu dari hasil pencarian (statnya bisa ditambah sekaligus), lalu ubah seperti kartu lain. Tersimpan di {0}; Terapkan ke game memasang lencananya, dan setelah play.bat musim ini punya pak Top 200 dan team color sendiri.', f_season_code='Kode musim', th_badge='Lencana', th_cards='Kartu', sn_badge='Lencana (PNG/JPG)', sn_save='Simpan musim', sn_saved='Musim {0} disimpan.', sn_delete='Hapus musim', sn_confirm_delete='Hapus musim {0} beserta {1} kartunya? Kartu musim ini yang sudah dimiliki klub ikut hilang dari database.', sn_deleted='Musim {0} dihapus.', sn_copy_to='Salin ke musim', f_boost_stats='Tambah semua atribut', sn_copy='Salin', sn_copied='{0} disalin ke musim {1} (spid {2}).', sn_none='Belum ada musim buatan.', sn_remove='Hapus kartu', sn_removed='Kartu {0} dihapus.', confirm_card_remove='Hapus kartu {0} (spid {1}) dari musimnya?', sn_pick_badge='Pilih lencana dulu.', mod_title='Mod: ekspor dan impor', mod_lead='Simpan semua musim buatan, kartu salinan, perubahan kartu dan team color buatan ke satu file JSON, atau masukkan file seperti itu dari server lain. Setelah impor, tekan Terapkan ke game.', mod_export='Ekspor mod', mod_import='Impor mod (JSON)', mod_imported='Mod diimpor: {0} berhasil, {1} gagal', e_mod='file bukan mod FO3ID (JSON dari Ekspor mod)', e_season_icon='lencana harus PNG sampai 1 MB (pilih ulang file di halaman ini)', e_face='tidak ada baris 3D {0}', e_season='musim {0} bukan musim buatan', e_season_code='kode musim {0} sudah dipakai game', e_card_exists='kartu {0} sudah ada',
         nav_tc='Team color', tc_title='Team color buatan', tc_lead='Buat team color sendiri: kartu yang masuk dipilih dengan filter (musim, klub sekarang atau dulu, negara, pemain, OVR minimal, N kartu Market terbaik); kartu harus memenuhi semua filter yang diisi. Tingkatnya seperti team color spesial bawaan: 5-6 / 7-8 / 9-11 pemain berbeda di XI (OVR +1/+2/+3, atau sampai jumlah OVR yang dipilih); boost atribut ditambahkan di tiap tingkat. Kurang dari 5 pemain: satu tingkat untuk semuanya. Tersimpan di {0}; berlaku mulai login berikutnya, tanpa restart.', tc_members='Anggota', tc_boost='Boost', tc_new='Team color baru', tc_edit='Ubah {0}', tc_nations='Negara', tc_players='Pemain', tc_min_ovr='OVR minimal (0 = semua)', tc_best='N kartu terbaik (0 = semua)', tc_saved='{0} disimpan: {1} kartu dari {2} pemain.', tc_deleted='{0} dihapus.', tc_confirm_delete='Hapus team color {0}?', tc_none='Belum ada team color buatan.', tc_all_cards='semua kartu', tc_all_pos='semua posisi', ph_pick='ketik lalu pilih', e_nation='negara {0} tidak dikenal', e_player_id='tidak ada pemain dengan player id {0}', e_color_missing='team color tidak ditemukan', e_tc_value='nilai team color tidak valid',
+        bt_tab_custom='Milik pemain', bt_tab_builtin='Bawaan & konfigurasi',
+        bt_lead='Mengubah {0}. Perubahan langsung dipakai server; muat ulang game untuk daftar warna baru.',
+        bt_debug_off='Editor bawaan masih mati. Tambahkan "edit_builtin_teamcolors": true di {0}, lalu muat ulang halaman admin.',
+        bt_filter_all='Semua', bt_filter_code='Kode', bt_filter_config='Config tambah/timpa', bt_filter_off='Nonaktif',
+        bt_filter_grade='Peningkatan', bt_base_info='Info dasar', bt_target='Pemain sasaran', bt_grade_block='Tingkat peningkatan',
+        bt_new='Baru', bt_new_team='Baru: tim', bt_new_player='Baru: pemain',
+        bt_tier_lo='Min pemain', bt_tier_hi='Maks pemain', bt_tier_ovr='Tambah OVR', bt_list_title='Daftar kombinasi', bt_search_ph='Cari nama kombinasi atau pemain', bt_prev='Sebelumnya', bt_next='Berikutnya', bt_page='{0}/{1} halaman ({2} data)', bt_boost_pos='Posisi', bt_boost_stat='Atribut', bt_boost_amount='Nilai',
+        bt_flags_hint='Level peningkatan hanya untuk warna +N bawaan (entri baru tidak perlu diisi). Nonaktif hanya menonaktifkan sementara: konfigurasi tidak dihapus dan bisa dinyalakan lagi.',
+        bt_reset='Kembalikan', bt_reset_all='Kembalikan semua',
+        bt_source='Asal', bt_state='Keadaan', bt_id='ID', bt_type='Jenis', bt_type_club='Klub', bt_type_nation='Negara', bt_type_special='Combi khusus', bt_type_feature='Combi pemain (feature)', bt_teamid='ID tim',
+        bt_id_hint='ID adalah indeks konfigurasi. ID bawaan ditulis di kode dan tidak bisa diubah; entri konfigurasi (80000-80999) bisa diganti, saat disimpan ID lama dihapus lalu dibuat yang baru.',
+         bt_teamid_hint='Dihitung otomatis (hanya tampilan, tidak bisa diedit): klub/negara pakai ID tunggal dari filter, special/feature pakai nomor konfigurasi di atas.',
+        bt_tiers_hint='Dicocokkan dari atas ke bawah menurut jumlah pemain inti, tingkat pertama yang cocok dipakai. OVR 0 berarti hanya bonus stat di bawah, tanpa menaikkan OVR semua pemain.',
+        bt_grade='Grade', bt_enabled='Aktif', bt_enable='Aktifkan', bt_disable='Nonaktifkan',
+        bt_history='Termasuk klub lama', bt_special_seasons='Hanya musim spesial', bt_stats='Filter atribut (atribut:nilai, …)',
+        bt_tiers='Tingkat', bt_boosts='Bonus', bt_add_tier='Tambah tingkat', bt_add_boost='Tambah bonus',
+        bt_raw='JSON mentah', bt_raw_save='Simpan JSON mentah', bt_none='Tidak ada baris.',
+        bt_saved='{0} tersimpan.', bt_raw_saved='JSON mentah tersimpan.',
+        bt_confirm_reset='Hapus semua perubahan pada {0} dan kembalikan ke bawaan?',
+        bt_confirm_reset_all='Hapus semua perubahan bawaan dan konfigurasi?',
+        bt_reset_done='{0} dikembalikan.', e_bt_off='Aktifkan edit_builtin_teamcolors di debug.json dulu.',
+        e_bt_value='Nilai bonus kombinasi tidak valid.', e_bt_id='ID bonus kombinasi tidak valid.',
         koth_title='Region King of the Hill', koth_lead='Pilih wilayah yang dipakai di King of the Hill: kota-kota Indonesia, Singapura / Malaysia, Thailand, Vietnam (nama Vietnam dengan huruf Vietnam) atau wilayah kustom buatanmu. Setelah diganti, manajer virtual tersebar ke kota-kota wilayah baru dan region pilihanmu kosong lagi: pilih region baru saat King of the Hill dibuka. Tanpa restart.', koth_regions='Wilayah', koth_id='Indonesia', koth_sgmy='Singapura / Malaysia', koth_th='Thailand', koth_vn='Vietnam', koth_custom='Kustom', koth_saved='Wilayah King of the Hill disimpan.', e_koth_set='wilayah tidak dikenal', koth_custom_title='Wilayah kustom', koth_custom_lead='Tulis wilayahmu sendiri, satu region per baris: Region: kota, kota, kota (contoh: Miền Bắc: Hà Nội, Hải Phòng, Sa Pa). 1-20 region, 1-30 kota per region, nama maksimal 24 huruf dan tidak boleh dobel. Salin dari wilayah bawaan lalu ubah. Kota yang namanya tetap menyimpan id-nya, jadi pemain di kota itu tetap di sana. Simpan, lalu pilih Kustom di atas. Tersimpan di {0}; berlaku langsung.', koth_copy='Salin dari', koth_copy_btn='Salin ke editor', koth_custom_save='Simpan wilayah kustom', koth_custom_saved='Wilayah kustom disimpan: {0} region, {1} kota.', e_koth_line='baris {0}: tulis Region: kota, kota', e_koth_name='nama kosong, lebih dari 24 huruf atau dobel: {0}', e_koth_count='harus 1-20 region dengan 1-30 kota masing-masing', e_koth_empty='wilayah kustom masih kosong: isi dan simpan dulu',
         face_title='Foto pemain', face_lead='Foto kartu di game (128×128). Game mencari foto kartu (p<spid>.png, foto musimnya) dulu, lalu foto pemain (p<player id>.png); kalau tidak ada, tampil wajah bawaan. Tab Aset mengunduh yang belum ada dari fifaaddict.com, termasuk foto tiap musim. Di sini foto bisa diganti untuk semua kartu pemain ini atau kartu ini saja: dengan gambar sendiri (PNG/JPG; halaman ini menyesuaikannya ke 128×128) atau dengan foto spid / player id lain (dari cache, atau langsung dari fifaaddict.com kalau belum ada). Tersimpan di gamedata/faces, file cache client tidak diubah; Kembalikan menghapusnya. Tampil setelah game dibuka ulang.', face_for='Untuk', face_player='Semua kartu pemain ini (player id {0})', face_card='Kartu ini saja (spid {0})', face_save='Simpan foto', face_revert='Kembalikan foto asli', face_confirm='Hapus foto buatan ini dan pakai foto asli lagi?', face_now='Foto di game', face_new='Foto baru', face_none='Belum ada foto: game menampilkan wajah bawaan.', face_pick='Pilih file gambar dulu.', face_saved='Foto disimpan; tampil setelah game dibuka ulang.', face_reverted='Foto asli dikembalikan.', e_face_png='foto harus PNG {0}×{0} (pilih ulang file di halaman ini)', head_scan='kepala scan', head_generic='kepala generik', face_from='Foto dari spid / player id', face_use='Pakai foto ini', face_used='Foto {0} dipakai; tampil setelah game dibuka ulang.', e_face_none='tidak ada foto {0} di cache maupun di fifaaddict.com', e_face_fetch='fifaaddict.com tidak menjawab ({0}); coba lagi nanti',
         phd_title='Wajah 3D dari foto', phd_lead='Untuk pemain berwajah generik: foto close-up dari depan dipasang sebagai kulit wajah pada kepala 3D pemain lain yang sudah di-scan (donor: bentuk kepala dan rambutnya ikut, matanya tetap milik donor). Pilih foto (wajah lurus ke depan, cahaya rata), klik 11 titik berurutan, pilih donor yang mirip (warna kulit, rambut; tanpa janggut kalau pemainnya tidak berjanggut), lalu Buat. Berlaku untuk semua kartu pemain ini yang memakai baris player id-nya atau kepala generik. Tersimpan di gamedata/photo_heads; tampil setelah Database > Terapkan ke game dan game dibuka ulang.', phd_donor='Kepala donor (baris engine)', phd_donor_hint='ketik nama pemain berkepala scan', phd_step='Klik titik {0}/{1}: {2}', phd_all='Ke-{0} titik sudah ditandai; klik dekat sebuah titik untuk menggesernya.', phd_undo='Batalkan titik', phd_reset='Ulang semua titik', phd_photo='Foto dan titik', phd_now='Tekstur wajah 3D', phd_none='Belum ada wajah 3D dari foto.', phd_make='Buat wajah 3D', phd_delete='Hapus wajah 3D', phd_confirm='Hapus wajah 3D dari foto pemain ini?', phd_made='Wajah 3D dibuat. Tekan Database > Terapkan ke game (game ditutup), lalu buka game.', phd_deleted='Wajah 3D dihapus; Terapkan ke game untuk mengeluarkannya dari client.', phd_pick='Pilih foto dulu.', pt_eye_r='tengah mata kanan pemain (kiri di foto)', pt_eye_l='tengah mata kiri pemain (kanan di foto)', pt_nose='ujung hidung', pt_mouth_r='sudut mulut kanan (kiri di foto)', pt_mouth_l='sudut mulut kiri (kanan di foto)', pt_chin='ujung dagu', pt_forehead='tengah dahi', pt_temple_r='pelipis kanan: tepi wajah setinggi alis (kiri di foto)', pt_temple_l='pelipis kiri: tepi wajah setinggi alis (kanan di foto)', pt_jaw_r='rahang kanan: tepi wajah sedikit di bawah mulut (kiri di foto)', pt_jaw_l='rahang kiri: tepi wajah sedikit di bawah mulut (kanan di foto)', e_ph_png='foto harus PNG paling besar {0} piksel (pilih ulang file di halaman ini)', e_ph_points='tandai ke-{0} titik di foto dulu', e_ph_donor='baris {0} bukan kepala scan: pilih pemain berkepala scan sebagai donor', e_ph_files='file kepala {0} tidak ada di client',
@@ -2374,6 +2771,28 @@ I18N = {
         nav_db='Database', db_title='Card and club database', db_lead="Edit a player's card per season: attributes, positions, foot, weak foot, skill moves, work rates, traits and club (a transfer). One card = one spid = season × 1,000,000 + player id (Messi is 158023: his season 91 card is 91158023); search by name, spid or player id. Changes go into gamedata/fifadb.sqlite and are recorded in {0} (original and new values: they can be restored, and the FO4 season build puts them back). The game reads its own copy of the DB: close the game, press Apply to the game, wait until it finishes, then run play.bat.", db_apply='Apply to the game', db_started='Installing into the game in the background…', db_done='Installed. Run play.bat to start the server and the game again.', db_failed='Failed (code {0}); see the log below.', as_install='Apply to the game', db_search='Find a card', db_q='Name, spid or player id', db_hint='Type at least 2 letters of a name, or a spid / player id.', db_edited='Edited cards', db_none='No card edited yet.', th_changed='Changed', f_club='Club', ph_club='type a club name', f_pos_n='Position {0}', f_foot='Preferred foot', foot_right='Right', foot_left='Left', f_weak='Weak foot', f_skill='Skill moves', f_wr_att='Attacking work rate', f_wr_def='Defensive work rate', wr_low='Low', wr_med='Medium', wr_high='High', f_stats='Attributes', f_traits='Traits', orig_value='original: {0}', card_saved='{0} saved, OVR now {1}. Press Apply to the game so the game uses it.', crest_title='Club crests', crest_lead="Pick a club and a picture (a transparent PNG looks best); this page fits it into 256×256 and 128×128 and saves both into the client's cache. The original crest is kept in gamedata/crest_backup and can be restored. Shows after the game restarts.", crest_save='Save crest', crest_revert='Restore the original crest', crest_confirm="Restore this club's original crest?", crest_now='Current crest', crest_new='New crest', crest_none='This club has no crest in the cache.', crest_pick='Pick a club and a picture first.', crest_saved='Crest saved; it shows after the game restarts.', crest_reverted='Original crest restored.', e_card_field='{0} cannot be changed here', e_club='club {0} is not in the game', e_not_edited='this card has not been edited', e_crest_png='the crest must be a {0}×{0} PNG (pick the file again on this page)',
         f_look='3D look', look_lead="EA codes from the game's 3D DB (fifa_ng_db). Face = the head of any 3D row: the list holds this player's cards; type another player's name to pick his head from the list, or type a spid or player id. Shows in the game after Apply to the game.", look_generic='The head is generic now: hair model and colour (0 = blonde), beard, skin and eyes can be changed.', look_scan='The head is a scan now: hair and beard come with it; for other hair pick the face of another head.', look_shared='A card of a season above 99 (26 LIVE, 25 LIVE) has no 3D row of its own: this changes every card of this player without one.', look_own='this card', f_face='Face', l_hairtypecode='Hair model', l_haircolorcode='Hair colour', l_facialhairtypecode='Beard', l_facialhaircolorcode='Beard colour', l_skintonecode='Skin tone', l_eyecolorcode='Eye colour', l_bodytypecode='Body type', e_no_engine="the game's 3D DB (data_0.big) cannot be read", sn_title='Own seasons', sn_lead='Make a card season of your own: a code, a name and a badge. Fill it by copying cards from the search results (adding to every stat at once if you like), then edit them like any card. Saved in {0}; Apply to the game installs the badge, and after play.bat the season has its own Top 200 pack and team color.', f_season_code='Season code', th_badge='Badge', th_cards='Cards', sn_badge='Badge (PNG/JPG)', sn_save='Save season', sn_saved='Season {0} saved.', sn_delete='Delete season', sn_confirm_delete='Delete season {0} and its {1} cards? Cards of it that clubs own leave the database too.', sn_deleted='Season {0} deleted.', sn_copy_to='Copy to season', f_boost_stats='Add to every stat', sn_copy='Copy', sn_copied='{0} copied to season {1} (spid {2}).', sn_none='No season of your own yet.', sn_remove='Delete card', sn_removed='Card {0} deleted.', confirm_card_remove='Delete card {0} (spid {1}) from its season?', sn_pick_badge='Pick a badge first.', mod_title='Mods: export and import', mod_lead='Save every own season, copied card, card edit and own team color in one JSON file, or load such a file from another server. After an import, press Apply to the game.', mod_export='Export mod', mod_import='Import mod (JSON)', mod_imported='Mod imported: {0} done, {1} failed', e_mod='not an FO3ID mod file (a JSON from Export mod)', e_season_icon='the badge must be a PNG of up to 1 MB (pick the file again on this page)', e_face='no 3D row {0}', e_season='season {0} is not one of your own', e_season_code='season code {0} is used by the game', e_card_exists='card {0} already exists',
         nav_tc='Team colors', tc_title='Own team colors', tc_lead='Make team colors of your own: the cards in one are picked by filters (season, club now or before, nation, player, minimum OVR, best N Market cards), and a card must meet every filter that is set. The tiers are those of the built-in special colors: 5-6 / 7-8 / 9-11 different players in the XI (OVR +1/+2/+3, or up to the OVR amount chosen); a stat boost comes on top in every tier. Fewer than 5 players: one tier for all of them. Saved in {0}; counts from the next login, no restart needed.', tc_members='Members', tc_boost='Boost', tc_new='New team color', tc_edit='Edit {0}', tc_nations='Nations', tc_players='Players', tc_min_ovr='Minimum OVR (0 = any)', tc_best='Best N cards (0 = all)', tc_saved='{0} saved: {1} cards of {2} players.', tc_deleted='{0} deleted.', tc_confirm_delete='Delete team color {0}?', tc_none='No team color of your own yet.', tc_all_cards='every card', tc_all_pos='every position', ph_pick='type, then pick', e_nation='unknown nation {0}', e_player_id='no player with player id {0}', e_color_missing='team color not found', e_tc_value='invalid team color value',
+        bt_tab_custom='Player-owned', bt_tab_builtin='Built-in & config',
+        bt_lead='Edits {0}. The server uses changes at once; reload the game for a new color list.',
+        bt_debug_off='The built-in editor is off. Add "edit_builtin_teamcolors": true to {0}, then reload the admin page.',
+        bt_filter_all='All', bt_filter_code='Code', bt_filter_config='Config add/override', bt_filter_off='Disabled',
+        bt_filter_grade='Upgrade grade', bt_base_info='Basic info', bt_target='Target players', bt_grade_block='Upgrade grade',
+        bt_new='New', bt_new_team='New team combo', bt_new_player='New player combo',
+        bt_tier_lo='Min players', bt_tier_hi='Max players', bt_tier_ovr='OVR bonus', bt_list_title='Combo list', bt_search_ph='Combo or player name', bt_prev='Prev', bt_next='Next', bt_page='Page {0}/{1} ({2} rows)', bt_boost_pos='Position', bt_boost_stat='Stat', bt_boost_amount='Amount',
+        bt_flags_hint='Grade is only for the built-in +N upgrade colors (config entries do not need it). Disabling only turns the entry off temporarily: nothing is deleted and it can be switched back on.',
+        bt_reset='Reset', bt_reset_all='Reset all',
+        bt_source='Source', bt_state='State', bt_id='ID', bt_type='Type', bt_type_club='Club', bt_type_nation='Nation', bt_type_special='Special combo', bt_type_feature='Player combo (feature)', bt_teamid='Team id',
+        bt_id_hint='ID is a config index. Built-in ids are hardcoded and cannot change; config entries (80000-80999) can be renumbered, which removes the old id and creates a new one on save.',
+         bt_teamid_hint='Derived automatically (display only, not editable): clubs/nations use the single id from the filter, special/feature use the config id above.',
+        bt_tiers_hint='Matched top to bottom by starting XI size; the first matching tier wins. OVR 0 means only the stat boosts below apply, with no all-player OVR increase.',
+        bt_grade='Grade', bt_enabled='Enabled', bt_enable='Enable', bt_disable='Disable',
+        bt_history='Include former clubs', bt_special_seasons='Special seasons only', bt_stats='Stat filters (stat:value, …)',
+        bt_tiers='Tiers', bt_boosts='Boosts', bt_add_tier='Add tier', bt_add_boost='Add boost',
+        bt_raw='Raw JSON', bt_raw_save='Save raw JSON', bt_none='No rows.',
+        bt_saved='{0} saved.', bt_raw_saved='Raw JSON saved.',
+        bt_confirm_reset='Remove every change to {0} and restore the default?',
+        bt_confirm_reset_all='Remove every built-in/config change?',
+        bt_reset_done='{0} restored.', e_bt_off='Enable edit_builtin_teamcolors in debug.json first.',
+        e_bt_value='Invalid combo bonus value.', e_bt_id='Invalid combo bonus id.',
         koth_title='King of the Hill regions', koth_lead="Pick the area King of the Hill uses: cities of Indonesia, Singapore / Malaysia, Thailand, Vietnam (Vietnamese names with Vietnamese letters) or your own custom area. After a switch the virtual managers spread over the new area's cities and your region is empty again: pick a new one when King of the Hill opens. No restart needed.", koth_regions='Area', koth_id='Indonesia', koth_sgmy='Singapore / Malaysia', koth_th='Thailand', koth_vn='Vietnam', koth_custom='Custom', koth_saved='King of the Hill area saved.', e_koth_set='unknown area', koth_custom_title='Custom area', koth_custom_lead='Write your own area, one region per line: Region: city, city, city (e.g. Miền Bắc: Hà Nội, Hải Phòng, Sa Pa). 1-20 regions, 1-30 cities each, names up to 24 characters and none twice. Copy a built-in area and change it. A city that keeps its name keeps its id, so the players there stay. Save, then pick Custom above. Saved in {0}; counts at once.', koth_copy='Copy from', koth_copy_btn='Copy to the editor', koth_custom_save='Save custom area', koth_custom_saved='Custom area saved: {0} regions, {1} cities.', e_koth_line='line {0}: write Region: city, city', e_koth_name='a name is empty, over 24 characters or twice: {0}', e_koth_count='1-20 regions of 1-30 cities each', e_koth_empty='the custom area is empty: write and save it first',
         face_title='Player picture', face_lead="The card's picture in the game (128×128). The game looks for the card's picture (p<spid>.png, its season's) first, then the player's (p<player id>.png); without one it shows a default face. The Assets tab downloads missing ones from fifaaddict.com, season pictures too. Here you can replace it for every card of this player or this card only: with your own picture (PNG/JPG; this page fits it into 128×128) or with the picture of another spid / player id (from the cache, or straight from fifaaddict.com when it is not there). Saved in gamedata/faces; the client's cache files are not changed, and Restore deletes it. Shows after the game restarts.", face_for='For', face_player='Every card of this player (player id {0})', face_card='This card only (spid {0})', face_save='Save picture', face_revert='Restore the original picture', face_confirm='Delete this own picture and use the original again?', face_now='Picture in the game', face_new='New picture', face_none='No picture yet: the game shows a default face.', face_pick='Pick a picture file first.', face_saved='Picture saved; it shows after the game restarts.', face_reverted='Original picture restored.', e_face_png='the picture must be a {0}×{0} PNG (pick the file again on this page)', head_scan='scanned head', head_generic='generic head', face_from='Picture of spid / player id', face_use='Use this picture', face_used='Picture {0} used; it shows after the game restarts.', e_face_none='no picture {0} in the cache or on fifaaddict.com', e_face_fetch='fifaaddict.com did not answer ({0}); try again later',
         phd_title='3D face from a photo', phd_lead="For players with a generic face: a close-up photo from the front becomes the face skin on another player's scanned 3D head (the donor: its head shape and hair come along, its eyes stay). Pick a photo (face straight ahead, even light), click the 11 points in order, pick a donor that looks alike (skin tone, hair; no beard if the player has none), then Make. It applies to every card of this player that shows his player id row or a generic head. Saved in gamedata/photo_heads; shows after Database > Apply to the game and a game restart.", phd_donor='Donor head (engine row)', phd_donor_hint='type the name of a player with a scanned head', phd_step='Click point {0}/{1}: {2}', phd_all='All {0} points are marked; click near a point to move it.', phd_undo='Undo point', phd_reset='Clear all points', phd_photo='Photo and points', phd_now='3D face texture', phd_none='No 3D face from a photo yet.', phd_make='Make 3D face', phd_delete='Delete 3D face', phd_confirm="Delete this player's 3D face from a photo?", phd_made='3D face made. Press Database > Apply to the game (with the game closed), then open the game.', phd_deleted='3D face deleted; Apply to the game to take it out of the client.', phd_pick='Pick a photo first.', pt_eye_r="centre of the player's right eye (left in the photo)", pt_eye_l="centre of the player's left eye (right in the photo)", pt_nose='tip of the nose', pt_mouth_r='right corner of the mouth (left in the photo)', pt_mouth_l='left corner of the mouth (right in the photo)', pt_chin='bottom of the chin', pt_forehead='middle of the forehead', pt_temple_r="right temple: the face's edge at eyebrow height (left in the photo)", pt_temple_l="left temple: the face's edge at eyebrow height (right in the photo)", pt_jaw_r="right jaw: the face's edge just below the mouth (left in the photo)", pt_jaw_l="left jaw: the face's edge just below the mouth (right in the photo)", e_ph_png='the photo must be a PNG of at most {0} pixels (pick the file again on this page)', e_ph_points='mark all {0} points on the photo first', e_ph_donor='row {0} is not a scanned head: pick a player with a scanned head as the donor', e_ph_files="head {0}'s files are not in the client",
@@ -2469,8 +2888,30 @@ I18N = {
         nav_prematch="比赛设置", pm_title="比赛设置", pm_lead="下一场比赛（联赛、杯赛、排位）的球场、时间、天气和时长。在 Multiple > Rank 的比赛设置画面也可以修改，修改结果也会保存在这里；联赛和杯赛画面只显示这些设置。阴天：白天为多云，夜晚为黄昏（联赛/杯赛画面会显示为“Salju”）。", pm_stadium="球场", pm_tod="时间", pm_weather="天气", pm_length="时长", pm_home="主队球场", pm_random="随机", pm_day="白天", pm_night="夜晚", pm_dry="晴", pm_rain="雨", pm_snow="雪", pm_overcast="阴天", pm_minutes="{0} 分钟", pm_ball="足球", pm_saved="比赛设置已保存。", e_pm_value="无效的比赛设置",
         nav_economy="经济", eco_title="经济", eco_lead="所有经理的价格与 EP。轻松 = 保持原样（商店免费）。真实：商店收费（商品价格 = 其内容的价值，不含 EP 的商品（如强化加成、经验胶囊）按基础价格乘以球员价格倍率；卡包 = 卡包内球员的价值，开启动态市场时 +13%，因为卡包可以留到价格高的日子再开）并开启动态市场。困难：球员和卡包价格 x2，初始 EP 很少。动态市场：每位球员的价格每天涨跌，虚拟经理有时会低价出售，你可以把售价定到 105%（卖出更慢）：低买高卖。商店收费时，强化、交易和球探都无法刷 EP：强化费用等于它增加的价值，恢复需支付 EP，报价不会超过交出球员的价值。比赛 EP 在“比赛奖励”页设置；初始 EP 只对新经理有效。", eco_preset="预设", eco_custom="自定义", eco_easy="轻松（保持原样）", eco_real="真实", eco_hard="困难", eco_shopfree="商店免费（0 EP）", eco_players="球员价格（倍）", eco_packs="卡包价格（倍）", eco_start="新经理的初始 EP", eco_dynamic="动态市场（价格涨跌，买卖可以获利）", eco_saved="经济设置已保存。", e_eco_value="无效的经济设置（倍率 0.1-100，初始 EP 不小于 0）",
         nav_db='数据库', db_title='球员卡与俱乐部数据库', db_lead='按赛季编辑球员卡：属性、位置、惯用脚、逆足、花式技巧、攻防积极性、特性和俱乐部（转会）。一张卡 = 一个 spid = 赛季 × 1,000,000 + 球员 ID（梅西为 158023，他的 91 赛季卡是 91158023）；可按名字、spid 或球员 ID 搜索。修改写入 gamedata/fifadb.sqlite 并记录在 {0}（原值和新值：可以恢复，FO4 赛季构建时会重新应用）。游戏读取自己的数据库副本：先关闭游戏，点击“应用到游戏”，等待完成，然后运行 play.bat。', db_apply='应用到游戏', db_started='正在后台安装到游戏…', db_done='安装完成。运行 play.bat 重新启动服务器和游戏。', db_failed='失败（代码 {0}）；请查看下方日志。', as_install='应用到游戏', db_search='查找球员卡', db_q='名字、spid 或球员 ID', db_hint='输入名字的至少 2 个字母，或 spid / 球员 ID。', db_edited='已修改的球员卡', db_none='还没有修改过的球员卡。', th_changed='修改项', f_club='俱乐部', ph_club='输入俱乐部名称', f_pos_n='位置 {0}', f_foot='惯用脚', foot_right='右脚', foot_left='左脚', f_weak='逆足', f_skill='花式技巧', f_wr_att='进攻积极性', f_wr_def='防守积极性', wr_low='低', wr_med='中', wr_high='高', f_stats='属性', f_traits='特性', orig_value='原值：{0}', card_saved='{0} 已保存，现在 OVR {1}。点击“应用到游戏”让游戏使用它。', crest_title='俱乐部队徽', crest_lead='选择俱乐部和图片（透明 PNG 效果最好）；本页会将其缩放到 256×256 和 128×128 并保存到客户端缓存。原队徽保存在 gamedata/crest_backup，可以恢复。重新打开游戏后显示。', crest_save='保存队徽', crest_revert='恢复原队徽', crest_confirm='恢复这个俱乐部的原队徽？', crest_now='当前队徽', crest_new='新队徽', crest_none='缓存中没有这个俱乐部的队徽。', crest_pick='请先选择俱乐部和图片。', crest_saved='队徽已保存；重新打开游戏后显示。', crest_reverted='已恢复原队徽。', e_card_field='{0} 不能在这里修改', e_club='游戏中没有俱乐部 {0}', e_not_edited='这张卡没有修改过', e_crest_png='队徽必须是 {0}×{0} 的 PNG（请在本页重新选择文件）',
-        f_look='3D 外观', look_lead='游戏 3D 数据库（fifa_ng_db）中的 EA 代码。脸型 = 任意 3D 行的头部：列表中是该球员的卡；输入其他球员的名字可从列表中选择他的头部，也可输入 spid 或球员 ID。点击“应用到游戏”后在游戏中显示。', look_generic='当前为通用头部：可以修改发型和发色（0 = 金发）、胡须、肤色和眼睛。', look_scan='当前为扫描头部：头发和胡须随头部而定；想换发型请选择其他头部的脸型。', look_shared='赛季代码大于 99 的卡（26 LIVE、25 LIVE）没有自己的 3D 行：此修改会作用于该球员所有没有自己 3D 行的卡。', look_own='本卡', f_face='脸型', l_hairtypecode='发型', l_haircolorcode='发色', l_facialhairtypecode='胡须', l_facialhaircolorcode='胡须颜色', l_skintonecode='肤色', l_eyecolorcode='眼睛颜色', l_bodytypecode='体型', e_no_engine='无法读取游戏的 3D 数据库（data_0.big）', sn_title='自建赛季', sn_lead='创建自己的球员卡赛季：代码、名称和徽章。从搜索结果复制球员卡来填充（可一次性提高所有属性），然后像其他卡一样编辑。保存在 {0}；“应用到游戏”会安装徽章，运行 play.bat 后该赛季会有自己的 Top 200 卡包和团队色。', f_season_code='赛季代码', th_badge='徽章', th_cards='球员卡', sn_badge='徽章（PNG/JPG）', sn_save='保存赛季', sn_saved='赛季 {0} 已保存。', sn_delete='删除赛季', sn_confirm_delete='删除赛季 {0} 及其 {1} 张卡？俱乐部拥有的该赛季球员卡也会从数据库中消失。', sn_deleted='赛季 {0} 已删除。', sn_copy_to='复制到赛季', f_boost_stats='所有属性增加', sn_copy='复制', sn_copied='{0} 已复制到赛季 {1}（spid {2}）。', sn_none='还没有自建赛季。', sn_remove='删除球员卡', sn_removed='球员卡 {0} 已删除。', confirm_card_remove='从赛季中删除球员卡 {0}（spid {1}）？', sn_pick_badge='请先选择徽章。', mod_title='模组：导出和导入', mod_lead='将所有自建赛季、复制的球员卡、球员卡修改和自建团队色保存到一个 JSON 文件，或载入其他服务器的此类文件。导入后点击“应用到游戏”。', mod_export='导出模组', mod_import='导入模组（JSON）', mod_imported='模组已导入：成功 {0}，失败 {1}', e_mod='不是 FO3ID 模组文件（应为“导出模组”生成的 JSON）', e_season_icon='徽章必须是不超过 1 MB 的 PNG（请在本页重新选择文件）', e_face='没有 3D 行 {0}', e_season='赛季 {0} 不是自建赛季', e_season_code='赛季代码 {0} 已被游戏使用', e_card_exists='球员卡 {0} 已存在',
-        nav_tc='团队色', tc_title='自建团队色', tc_lead='创建自己的团队色：用筛选条件选择成员卡（赛季、现在或曾经的俱乐部、国家、球员、最低 OVR、市场最佳 N 张卡），卡必须满足所有已填写的条件。等级与内置特殊团队色相同：首发中 5-6 / 7-8 / 9-11 名不同球员（OVR +1/+2/+3，或最高到所选 OVR 数值）；属性加成在每个等级额外叠加。不足 5 名球员时：所有人一个等级。保存在 {0}；下次登录生效，无需重启。', tc_members='成员', tc_boost='加成', tc_new='新团队色', tc_edit='编辑 {0}', tc_nations='国家', tc_players='球员', tc_min_ovr='最低 OVR（0 = 不限）', tc_best='最佳 N 张卡（0 = 全部）', tc_saved='{0} 已保存：{2} 名球员的 {1} 张卡。', tc_deleted='{0} 已删除。', tc_confirm_delete='删除团队色 {0}？', tc_none='还没有自建团队色。', tc_all_cards='所有卡', tc_all_pos='所有位置', ph_pick='输入后选择', e_nation='未知国家 {0}', e_player_id='没有球员 ID 为 {0} 的球员', e_color_missing='找不到团队色', e_tc_value='团队色数值无效',
+        f_look='3D 外观', look_lead='游戏 3D 数据库（fifa_ng_db）中的 EA 代码。脸型 = 任意 3D 行的头部：列表中是该球员的卡；输入其他球员的名字可从列表中选择他的头部，也可输入 spid 或球员 ID。点击“应用到游戏”后在游戏中显示。', look_generic='当前为通用头部：可以修改发型和发色（0 = 金发）、胡须、肤色和眼睛。', look_scan='当前为扫描头部：头发和胡须随头部而定；想换发型请选择其他头部的脸型。', look_shared='赛季代码大于 99 的卡（26 LIVE、25 LIVE）没有自己的 3D 行：此修改会作用于该球员所有没有自己 3D 行的卡。', look_own='本卡', f_face='脸型', l_hairtypecode='发型', l_haircolorcode='发色', l_facialhairtypecode='胡须', l_facialhaircolorcode='胡须颜色', l_skintonecode='肤色', l_eyecolorcode='眼睛颜色', l_bodytypecode='体型', e_no_engine='无法读取游戏的 3D 数据库（data_0.big）', sn_title='自建赛季', sn_lead='创建自己的球员卡赛季：代码、名称和徽章。从搜索结果复制球员卡来填充（可一次性提高所有属性），然后像其他卡一样编辑。保存在 {0}；“应用到游戏”会安装徽章，运行 play.bat 后该赛季会有自己的 Top 200 卡包和组合加成。', f_season_code='赛季代码', th_badge='徽章', th_cards='球员卡', sn_badge='徽章（PNG/JPG）', sn_save='保存赛季', sn_saved='赛季 {0} 已保存。', sn_delete='删除赛季', sn_confirm_delete='删除赛季 {0} 及其 {1} 张卡？俱乐部拥有的该赛季球员卡也会从数据库中消失。', sn_deleted='赛季 {0} 已删除。', sn_copy_to='复制到赛季', f_boost_stats='所有属性增加', sn_copy='复制', sn_copied='{0} 已复制到赛季 {1}（spid {2}）。', sn_none='还没有自建赛季。', sn_remove='删除球员卡', sn_removed='球员卡 {0} 已删除。', confirm_card_remove='从赛季中删除球员卡 {0}（spid {1}）？', sn_pick_badge='请先选择徽章。', mod_title='模组：导出和导入', mod_lead='将所有自建赛季、复制的球员卡、球员卡修改和自建组合加成保存到一个 JSON 文件，或载入其他服务器的此类文件。导入后点击“应用到游戏”。', mod_export='导出模组', mod_import='导入模组（JSON）', mod_imported='模组已导入：成功 {0}，失败 {1}', e_mod='不是 FO3ID 模组文件（应为“导出模组”生成的 JSON）', e_season_icon='徽章必须是不超过 1 MB 的 PNG（请在本页重新选择文件）', e_face='没有 3D 行 {0}', e_season='赛季 {0} 不是自建赛季', e_season_code='赛季代码 {0} 已被游戏使用', e_card_exists='球员卡 {0} 已存在',
+        nav_tc='组合加成', tc_title='自建组合加成', tc_lead='创建自己的组合加成：用筛选条件选择成员卡（赛季、现在或曾经的俱乐部、国家、球员、最低 OVR、市场最佳 N 张卡），卡必须满足所有已填写的条件。等级与内置特殊组合加成相同：首发中 5-6 / 7-8 / 9-11 名不同球员（OVR +1/+2/+3，或最高到所选 OVR 数值）；属性加成在每个等级额外叠加。不足 5 名球员时：所有人一个等级。保存在 {0}；下次登录生效，无需重启。', tc_members='成员', tc_boost='加成', tc_new='新组合加成', tc_edit='编辑 {0}', tc_nations='国家', tc_players='球员', tc_min_ovr='最低 OVR（0 = 不限）', tc_best='最佳 N 张卡（0 = 全部）', tc_saved='{0} 已保存：{2} 名球员的 {1} 张卡。', tc_deleted='{0} 已删除。', tc_confirm_delete='删除组合加成 {0}？', tc_none='还没有自建组合加成。', tc_all_cards='所有卡', tc_all_pos='所有位置', ph_pick='输入后选择', e_nation='未知国家 {0}', e_player_id='没有球员 ID 为 {0} 的球员', e_color_missing='找不到组合加成', e_tc_value='组合加成数值无效',
+        bt_tab_custom='玩家自定义', bt_tab_builtin='内置与配置',
+        bt_lead='正在修改 {0}。保存后服务端立即使用；重新登录游戏可刷新组合加成列表。',
+        bt_debug_off='内置编辑开关未打开。请在 {0} 中加入 "edit_builtin_teamcolors": true，然后重新打开后台页面。',
+        bt_filter_all='全部', bt_filter_code='代码内置', bt_filter_config='配置新增/覆盖', bt_filter_off='已禁用',
+        bt_filter_grade='强化等级', bt_base_info='基础信息', bt_target='目标球员', bt_grade_block='强化等级',
+        bt_new='新增组合', bt_new_team='新增球队组合', bt_new_player='新增球员组合',
+        bt_tier_lo='最少人数', bt_tier_hi='最多人数', bt_tier_ovr='OVR 加成', bt_list_title='组合加成列表', bt_search_ph='搜索组合名称或球员名', bt_prev='上一页', bt_next='下一页', bt_page='第 {0}/{1} 页（{2} 条）', bt_boost_pos='位置段', bt_boost_stat='属性', bt_boost_amount='数值',
+        bt_flags_hint='强化等级只给代码内置的 +N 强化色用，配置新增不用填；关闭“启用”只是临时禁用这一条，配置不会删除，随时可以再打开。',
+        bt_reset='恢复该条', bt_reset_all='全部恢复默认',
+        bt_source='来源', bt_state='状态', bt_id='编号', bt_type='类型', bt_type_club='俱乐部', bt_type_nation='国家队', bt_type_special='特殊组合', bt_type_feature='球员组合', bt_teamid='球队 ID',
+        bt_id_hint='编号是配置索引。代码内置的编号写死在代码里，不能改；配置新增（80000–80999）可以改，保存时等于删掉旧编号再新建。',
+         bt_teamid_hint='自动推导（仅展示，不可编辑）：俱乐部/国家队取筛选中的单个 ID，球员组合/feature 取上面的配置编号。',
+        bt_tiers_hint='按首发人数从上到下匹配，第一个命中的档位生效；OVR 填 0 表示只加下面的单项能力，不给全体加 OVR。',
+        bt_grade='强化等级', bt_enabled='启用', bt_enable='启用', bt_disable='禁用',
+        bt_history='包含曾效力球队', bt_special_seasons='仅特殊赛季', bt_stats='属性筛选（属性:数值，多个用逗号）',
+        bt_tiers='人数档位', bt_boosts='加成', bt_add_tier='添加档位', bt_add_boost='添加加成',
+        bt_raw='原始 JSON', bt_raw_save='保存原始 JSON', bt_none='没有符合条件的组合。',
+        bt_saved='{0} 已保存。', bt_raw_saved='原始 JSON 已保存。',
+        bt_confirm_reset='清除 {0} 的所有修改并恢复默认？',
+        bt_confirm_reset_all='清除所有内置/配置修改并恢复默认？',
+        bt_reset_done='{0} 已恢复默认。', e_bt_off='请先在 debug.json 打开 edit_builtin_teamcolors。',
+        e_bt_value='组合加成数值无效。', e_bt_id='组合加成编号无效。',
         koth_title='King of the Hill 地区', koth_lead='选择 King of the Hill 使用的地区：印度尼西亚、新加坡/马来西亚、泰国、越南的城市（越南名称使用越南文字母）或你自建的地区。切换后，虚拟经理会分布到新地区的城市，你选的地区会清空：打开 King of the Hill 时重新选择。无需重启。', koth_regions='地区', koth_id='印度尼西亚', koth_sgmy='新加坡 / 马来西亚', koth_th='泰国', koth_vn='越南', koth_custom='自定义', koth_saved='King of the Hill 地区已保存。', e_koth_set='未知地区', koth_custom_title='自定义地区', koth_custom_lead='每行写一个区域：区域: 城市, 城市, 城市（例如 Miền Bắc: Hà Nội, Hải Phòng, Sa Pa）。1-20 个区域，每个 1-30 个城市，名称最多 24 个字符且不能重复。可以先复制内置地区再修改。名字不变的城市保留其 ID，那里的玩家仍在原处。保存后在上方选择“自定义”。保存在 {0}；立即生效。', koth_copy='复制自', koth_copy_btn='复制到编辑器', koth_custom_save='保存自定义地区', koth_custom_saved='自定义地区已保存：{0} 个区域，{1} 个城市。', e_koth_line='第 {0} 行：请写成 区域: 城市, 城市', e_koth_name='名称为空、超过 24 个字符或重复：{0}', e_koth_count='需要 1-20 个区域，每个 1-30 个城市', e_koth_empty='自定义地区为空：请先填写并保存',
         face_title='球员头像', face_lead='游戏中球员卡的头像（128×128）。游戏先找该卡的头像（p<spid>.png，即该赛季的），再找球员的头像（p<球员 ID>.png）；都没有时显示默认头像。“图片”页会从 fifaaddict.com 下载缺失的头像，包括各赛季的头像。在这里可以替换该球员所有卡或仅本卡的头像：用自己的图片（PNG/JPG，本页会缩放到 128×128），或用其他 spid / 球员 ID 的头像（来自缓存，缓存中没有时直接从 fifaaddict.com 获取）。保存在 gamedata/faces，不改动客户端缓存文件；“恢复”会删除它。重新打开游戏后显示。', face_for='用于', face_player='该球员的所有卡（球员 ID {0}）', face_card='仅本卡（spid {0}）', face_save='保存头像', face_revert='恢复原头像', face_confirm='删除这张自定义头像并恢复原头像？', face_now='游戏中的头像', face_new='新头像', face_none='还没有头像：游戏显示默认头像。', face_pick='请先选择图片文件。', face_saved='头像已保存；重新打开游戏后显示。', face_reverted='已恢复原头像。', e_face_png='头像必须是 {0}×{0} 的 PNG（请在本页重新选择文件）', head_scan='扫描头部', head_generic='通用头部', face_from='使用 spid / 球员 ID 的头像', face_use='使用此头像', face_used='已使用头像 {0}；重新打开游戏后显示。', e_face_none='缓存和 fifaaddict.com 都没有头像 {0}', e_face_fetch='fifaaddict.com 没有响应（{0}）；请稍后再试',
         phd_title='用照片制作 3D 脸', phd_lead='适用于通用脸的球员：把正面特写照片作为脸部皮肤贴到另一名已扫描球员的 3D 头上（供体：头型和头发随之而来，眼睛保留供体的）。选择照片（脸朝正前方、光线均匀），按顺序点击 11 个点，选择相像的供体（肤色、头发；球员没有胡子时选无胡子的），然后点“制作”。适用于该球员所有使用其球员 ID 行或通用头的卡。保存在 gamedata/photo_heads；点击“数据库 > 应用到游戏”并重启游戏后显示。', phd_donor='供体头（引擎行）', phd_donor_hint='输入有扫描头的球员姓名', phd_step='点击第 {0}/{1} 个点：{2}', phd_all='{0} 个点都已标记；点击某个点附近即可移动它。', phd_undo='撤销点', phd_reset='清除所有点', phd_photo='照片和点', phd_now='3D 脸部贴图', phd_none='还没有用照片制作的 3D 脸。', phd_make='制作 3D 脸', phd_delete='删除 3D 脸', phd_confirm='删除该球员用照片制作的 3D 脸？', phd_made='3D 脸已制作。请点击“数据库 > 应用到游戏”（游戏关闭时），然后打开游戏。', phd_deleted='3D 脸已删除；应用到游戏后从客户端移除。', phd_pick='请先选择照片。', pt_eye_r='球员右眼中心（照片左侧）', pt_eye_l='球员左眼中心（照片右侧）', pt_nose='鼻尖', pt_mouth_r='右嘴角（照片左侧）', pt_mouth_l='左嘴角（照片右侧）', pt_chin='下巴底部', pt_forehead='额头中间', pt_temple_r='右太阳穴：眉毛高度的脸部边缘（照片左侧）', pt_temple_l='左太阳穴：眉毛高度的脸部边缘（照片右侧）', pt_jaw_r='右下颌：嘴下方一点的脸部边缘（照片左侧）', pt_jaw_l='左下颌：嘴下方一点的脸部边缘（照片右侧）', e_ph_png='照片必须是最大 {0} 像素的 PNG（请在本页重新选择文件）', e_ph_points='请先在照片上标记全部 {0} 个点', e_ph_donor='第 {0} 行不是扫描头：请选择有扫描头的球员作为供体', e_ph_files='客户端中没有头 {0} 的文件',
@@ -2568,6 +3009,28 @@ I18N = {
         nav_db='ฐานข้อมูล', db_title='ฐานข้อมูลการ์ดและสโมสร', db_lead='แก้ไขการ์ดนักเตะแต่ละซีซัน: ค่าพลัง ตำแหน่ง เท้าถนัด เท้าข้างไม่ถนัด สกิลมูฟ เวิร์กเรต ทักษะพิเศษ และสโมสร (ย้ายทีม) การ์ดหนึ่งใบ = หนึ่ง spid = ซีซัน × 1,000,000 + player id (เมสซี่คือ 158023: การ์ดซีซัน 91 ของเขาคือ 91158023) ค้นหาด้วยชื่อ spid หรือ player id การแก้ไขบันทึกลง gamedata/fifadb.sqlite และจดไว้ใน {0} (ค่าเดิมและค่าใหม่: กู้คืนได้ และการ build ซีซัน FO4 จะใส่กลับให้) เกมอ่านสำเนาฐานข้อมูลของตัวเอง: ปิดเกม กด ใช้กับเกม รอจนเสร็จ แล้วเปิด play.bat', db_apply='ใช้กับเกม', db_started='กำลังติดตั้งลงเกมเบื้องหลัง…', db_done='ติดตั้งเสร็จแล้ว เปิด play.bat เพื่อเริ่มเซิร์ฟเวอร์และเกมใหม่', db_failed='ล้มเหลว (รหัส {0}) ดูบันทึกด้านล่าง', as_install='ใช้กับเกม', db_search='ค้นหาการ์ด', db_q='ชื่อ, spid หรือ player id', db_hint='พิมพ์ชื่ออย่างน้อย 2 ตัวอักษร หรือ spid / player id', db_edited='การ์ดที่แก้ไขแล้ว', db_none='ยังไม่มีการ์ดที่แก้ไข', th_changed='ที่แก้ไข', f_club='สโมสร', ph_club='พิมพ์ชื่อสโมสร', f_pos_n='ตำแหน่ง {0}', f_foot='เท้าถนัด', foot_right='ขวา', foot_left='ซ้าย', f_weak='เท้าข้างไม่ถนัด', f_skill='สกิลมูฟ', f_wr_att='เวิร์กเรตเกมรุก', f_wr_def='เวิร์กเรตเกมรับ', wr_low='ต่ำ', wr_med='กลาง', wr_high='สูง', f_stats='ค่าพลัง', f_traits='ทักษะพิเศษ', orig_value='ค่าเดิม: {0}', card_saved='บันทึก {0} แล้ว ตอนนี้ OVR {1} กด ใช้กับเกม เพื่อให้เกมใช้ค่านี้', crest_title='โลโก้สโมสร', crest_lead='เลือกสโมสรและรูปภาพ (PNG พื้นใสดีที่สุด) หน้านี้จะปรับเป็น 256×256 และ 128×128 แล้วบันทึกลงแคชของไคลเอนต์ โลโก้เดิมเก็บไว้ใน gamedata/crest_backup และกู้คืนได้ แสดงหลังเปิดเกมใหม่', crest_save='บันทึกโลโก้', crest_revert='กู้คืนโลโก้เดิม', crest_confirm='กู้คืนโลโก้เดิมของสโมสรนี้?', crest_now='โลโก้ปัจจุบัน', crest_new='โลโก้ใหม่', crest_none='ไม่มีโลโก้ของสโมสรนี้ในแคช', crest_pick='เลือกสโมสรและไฟล์รูปภาพก่อน', crest_saved='บันทึกโลโก้แล้ว จะแสดงหลังเปิดเกมใหม่', crest_reverted='กู้คืนโลโก้เดิมแล้ว', e_card_field='แก้ไข {0} ที่นี่ไม่ได้', e_club='ไม่มีสโมสร {0} ในเกม', e_not_edited='การ์ดนี้ยังไม่ได้แก้ไข', e_crest_png='โลโก้ต้องเป็น PNG {0}×{0} (เลือกไฟล์ใหม่ในหน้านี้)',
         f_look='รูปลักษณ์ 3D', look_lead='รหัส EA จากฐานข้อมูล 3D ของเกม (fifa_ng_db) ใบหน้า = ศีรษะจากแถว 3D ใดก็ได้: รายการมีการ์ดของนักเตะคนนี้ พิมพ์ชื่อนักเตะคนอื่นเพื่อเลือกศีรษะของเขาจากรายการ หรือพิมพ์ spid / player id แสดงในเกมหลังกด ใช้กับเกม', look_generic='ศีรษะตอนนี้เป็นแบบทั่วไป: เปลี่ยนทรงผมและสีผม (0 = บลอนด์) หนวดเครา สีผิว และสีตาได้', look_scan='ศีรษะตอนนี้เป็นแบบสแกน: ผมและหนวดเคราติดมากับศีรษะ ถ้าต้องการผมแบบอื่นให้เลือกใบหน้าจากศีรษะอื่น', look_shared='การ์ดซีซันรหัสเกิน 99 (26 LIVE, 25 LIVE) ไม่มีแถว 3D ของตัวเอง: การแก้ไขนี้มีผลกับการ์ดทุกใบของนักเตะคนนี้ที่ไม่มีแถวของตัวเอง', look_own='การ์ดนี้', f_face='ใบหน้า', l_hairtypecode='ทรงผม', l_haircolorcode='สีผม', l_facialhairtypecode='หนวดเครา', l_facialhaircolorcode='สีหนวดเครา', l_skintonecode='สีผิว', l_eyecolorcode='สีตา', l_bodytypecode='รูปร่าง', e_no_engine='อ่านฐานข้อมูล 3D ของเกม (data_0.big) ไม่ได้', sn_title='ซีซันที่สร้างเอง', sn_lead='สร้างซีซันการ์ดของคุณเอง: รหัส ชื่อ และตรา เติมการ์ดด้วยการคัดลอกจากผลการค้นหา (เพิ่มค่าพลังทั้งหมดพร้อมกันได้) แล้วแก้ไขเหมือนการ์ดอื่น บันทึกใน {0} ใช้กับเกม จะติดตั้งตรา และหลัง play.bat ซีซันนี้จะมีแพ็ก Top 200 และทีมคัลเลอร์ของตัวเอง', f_season_code='รหัสซีซัน', th_badge='ตรา', th_cards='การ์ด', sn_badge='ตรา (PNG/JPG)', sn_save='บันทึกซีซัน', sn_saved='บันทึกซีซัน {0} แล้ว', sn_delete='ลบซีซัน', sn_confirm_delete='ลบซีซัน {0} และการ์ด {1} ใบ? การ์ดของซีซันนี้ที่สโมสรมีอยู่จะหายจากฐานข้อมูลด้วย', sn_deleted='ลบซีซัน {0} แล้ว', sn_copy_to='คัดลอกไปซีซัน', f_boost_stats='เพิ่มค่าพลังทั้งหมด', sn_copy='คัดลอก', sn_copied='คัดลอก {0} ไปซีซัน {1} แล้ว (spid {2})', sn_none='ยังไม่มีซีซันที่สร้างเอง', sn_remove='ลบการ์ด', sn_removed='ลบการ์ด {0} แล้ว', confirm_card_remove='ลบการ์ด {0} (spid {1}) ออกจากซีซัน?', sn_pick_badge='เลือกตราก่อน', mod_title='ม็อด: ส่งออกและนำเข้า', mod_lead='บันทึกซีซันที่สร้างเอง การ์ดที่คัดลอก การแก้ไขการ์ด และทีมคัลเลอร์ที่สร้างเองทั้งหมดลงไฟล์ JSON ไฟล์เดียว หรือโหลดไฟล์แบบนี้จากเซิร์ฟเวอร์อื่น หลังนำเข้าให้กด ใช้กับเกม', mod_export='ส่งออกม็อด', mod_import='นำเข้าม็อด (JSON)', mod_imported='นำเข้าม็อดแล้ว: สำเร็จ {0} ล้มเหลว {1}', e_mod='ไม่ใช่ไฟล์ม็อด FO3ID (ต้องเป็น JSON จาก ส่งออกม็อด)', e_season_icon='ตราต้องเป็น PNG ไม่เกิน 1 MB (เลือกไฟล์ใหม่ในหน้านี้)', e_face='ไม่มีแถว 3D {0}', e_season='ซีซัน {0} ไม่ใช่ซีซันที่สร้างเอง', e_season_code='เกมใช้รหัสซีซัน {0} อยู่แล้ว', e_card_exists='มีการ์ด {0} อยู่แล้ว',
         nav_tc='ทีมคัลเลอร์', tc_title='ทีมคัลเลอร์ที่สร้างเอง', tc_lead='สร้างทีมคัลเลอร์ของคุณเอง: เลือกการ์ดที่เป็นสมาชิกด้วยตัวกรอง (ซีซัน สโมสรปัจจุบันหรือเดิม ประเทศ นักเตะ OVR ขั้นต่ำ การ์ดตลาดที่ดีที่สุด N ใบ) การ์ดต้องผ่านทุกตัวกรองที่กรอก ระดับเหมือนทีมคัลเลอร์พิเศษในเกม: นักเตะต่างคน 5-6 / 7-8 / 9-11 คนใน XI (OVR +1/+2/+3 หรือสูงสุดตามค่า OVR ที่เลือก) บูสต์ค่าพลังเพิ่มในทุกระดับ น้อยกว่า 5 คน: ระดับเดียวสำหรับทุกคน บันทึกใน {0} มีผลตั้งแต่ล็อกอินครั้งถัดไป ไม่ต้องรีสตาร์ต', tc_members='สมาชิก', tc_boost='บูสต์', tc_new='ทีมคัลเลอร์ใหม่', tc_edit='แก้ไข {0}', tc_nations='ประเทศ', tc_players='นักเตะ', tc_min_ovr='OVR ขั้นต่ำ (0 = ทั้งหมด)', tc_best='การ์ดที่ดีที่สุด N ใบ (0 = ทั้งหมด)', tc_saved='บันทึก {0} แล้ว: การ์ด {1} ใบจากนักเตะ {2} คน', tc_deleted='ลบ {0} แล้ว', tc_confirm_delete='ลบทีมคัลเลอร์ {0}?', tc_none='ยังไม่มีทีมคัลเลอร์ที่สร้างเอง', tc_all_cards='การ์ดทั้งหมด', tc_all_pos='ทุกตำแหน่ง', ph_pick='พิมพ์แล้วเลือก', e_nation='ไม่รู้จักประเทศ {0}', e_player_id='ไม่มีนักเตะ player id {0}', e_color_missing='ไม่พบทีมคัลเลอร์', e_tc_value='ค่าทีมคัลเลอร์ไม่ถูกต้อง',
+        bt_tab_custom='ของผู้เล่น', bt_tab_builtin='ที่มีอยู่ + กำหนดค่า',
+        bt_lead='แก้ไข {0} เซิร์ฟเวอร์ใช้ทันที โหลดเกมใหม่เพื่อดูรายการสี',
+        bt_debug_off='ปิดตัวแก้ไขที่มีอยู่อยู่ เพิ่ม "edit_builtin_teamcolors": true ใน {0} แล้วโหลดหน้าแอดมินใหม่',
+        bt_filter_all='ทั้งหมด', bt_filter_code='โค้ด', bt_filter_config='เพิ่ม/แทนที่จาก config', bt_filter_off='ปิดใช้งาน',
+        bt_filter_grade='ระดับการเสริม', bt_base_info='ข้อมูลพื้นฐาน', bt_target='ผู้เล่นเป้าหมาย', bt_grade_block='ระดับการเสริม',
+        bt_new='ใหม่', bt_new_team='ใหม่: ทีม', bt_new_player='ใหม่: ผู้เล่น',
+        bt_tier_lo='ผู้เล่นขั้นต่ำ', bt_tier_hi='ผู้เล่นสูงสุด', bt_tier_ovr='โบนัส OVR', bt_list_title='รายการชุดโบนัส', bt_search_ph='ค้นหาชื่อชุดหรือชื่อนักเตะ', bt_prev='ก่อนหน้า', bt_next='ถัดไป', bt_page='หน้า {0}/{1} ({2} รายการ)', bt_boost_pos='ตำแหน่ง', bt_boost_stat='ค่าพลัง', bt_boost_amount='จำนวน',
+        bt_flags_hint='ระดับการเสริมใช้เฉพาะสี +N ที่มีอยู่แล้ว (รายการใหม่ไม่ต้องใส่) การปิดใช้งานเป็นเพียงการพักรายการชั่วคราว ไม่ได้ลบการตั้งค่า และเปิดกลับได้ทุกเมื่อ',
+        bt_reset='คืนค่า', bt_reset_all='คืนค่าทั้งหมด',
+        bt_source='แหล่ง', bt_state='สถานะ', bt_id='ไอดี', bt_type='ประเภท', bt_type_club='สโมสร', bt_type_nation='ชาติ', bt_type_special='ชุดพิเศษ', bt_type_feature='ชุดผู้เล่น (feature)', bt_teamid='ไอดีทีม',
+        bt_id_hint='ไอดีคือดัชนีการตั้งค่า ไอดีที่มีอยู่แล้วเขียนไว้ในโค้ดจึงเปลี่ยนไม่ได้ รายการที่เพิ่มเอง (80000-80999) เปลี่ยนได้ เมื่อบันทึกจะลบไอดีเก่าแล้วสร้างใหม่',
+         bt_teamid_hint='คำนวณอัตโนมัติ (แสดงอย่างเดียว แก้ไม่ได้): สโมสร/ชาติใช้ไอดีเดียวจากตัวกรอง ชุดพิเศษ/feature ใช้หมายเลขการตั้งค่าด้านบน',
+        bt_tiers_hint='จับคู่จากบนลงล่างตามจำนวนตัวจริง ระดับแรกที่ตรงจะมีผล OVR 0 หมายถึงใช้เฉพาะโบนัสสถิติด้านล่าง ไม่เพิ่ม OVR ทุกคน',
+        bt_grade='เกรด', bt_enabled='เปิดอยู่', bt_enable='เปิดใช้งาน', bt_disable='ปิดใช้งาน',
+        bt_history='รวมสโมสรเก่า', bt_special_seasons='เฉพาะซีซันพิเศษ', bt_stats='กรองค่าพลัง (ค่าพลัง:ค่า, …)',
+        bt_tiers='ระดับ', bt_boosts='โบนัส', bt_add_tier='เพิ่มระดับ', bt_add_boost='เพิ่มโบนัส',
+        bt_raw='JSON ดิบ', bt_raw_save='บันทึก JSON ดิบ', bt_none='ไม่มีรายการ',
+        bt_saved='บันทึก {0} แล้ว', bt_raw_saved='บันทึก JSON ดิบแล้ว',
+        bt_confirm_reset='ลบการเปลี่ยนแปลงทั้งหมดของ {0} และคืนค่าเดิม?',
+        bt_confirm_reset_all='ลบการเปลี่ยนแปลงที่มีอยู่และกำหนดค่าทั้งหมด?',
+        bt_reset_done='คืนค่า {0} แล้ว', e_bt_off='เปิด edit_builtin_teamcolors ใน debug.json ก่อน',
+        e_bt_value='ค่าโบนัสชุดไม่ถูกต้อง', e_bt_id='ไอดีโบนัสชุดไม่ถูกต้อง',
         koth_title='ภูมิภาค King of the Hill', koth_lead='เลือกพื้นที่ที่ King of the Hill ใช้: เมืองของอินโดนีเซีย สิงคโปร์/มาเลเซีย ไทย เวียดนาม (ชื่อเวียดนามใช้อักษรเวียดนาม) หรือพื้นที่ที่คุณสร้างเอง หลังเปลี่ยน ผู้จัดการเสมือนจะกระจายไปยังเมืองของพื้นที่ใหม่ และภูมิภาคที่คุณเลือกจะว่าง: เลือกใหม่เมื่อเปิด King of the Hill ไม่ต้องรีสตาร์ต', koth_regions='พื้นที่', koth_id='อินโดนีเซีย', koth_sgmy='สิงคโปร์ / มาเลเซีย', koth_th='ไทย', koth_vn='เวียดนาม', koth_custom='กำหนดเอง', koth_saved='บันทึกพื้นที่ King of the Hill แล้ว', e_koth_set='ไม่รู้จักพื้นที่', koth_custom_title='พื้นที่กำหนดเอง', koth_custom_lead='เขียนพื้นที่ของคุณเอง บรรทัดละหนึ่งภูมิภาค: ภูมิภาค: เมือง, เมือง, เมือง (เช่น Miền Bắc: Hà Nội, Hải Phòng, Sa Pa) 1-20 ภูมิภาค ภูมิภาคละ 1-30 เมือง ชื่อยาวไม่เกิน 24 ตัวอักษรและห้ามซ้ำ คัดลอกพื้นที่ในเกมแล้วแก้ไขได้ เมืองที่ชื่อเดิมจะคงไอดีไว้ ผู้เล่นในเมืองนั้นจึงยังอยู่ที่เดิม บันทึกแล้วเลือก กำหนดเอง ด้านบน บันทึกใน {0} มีผลทันที', koth_copy='คัดลอกจาก', koth_copy_btn='คัดลอกไปยังตัวแก้ไข', koth_custom_save='บันทึกพื้นที่กำหนดเอง', koth_custom_saved='บันทึกพื้นที่กำหนดเองแล้ว: {0} ภูมิภาค {1} เมือง', e_koth_line='บรรทัด {0}: เขียนเป็น ภูมิภาค: เมือง, เมือง', e_koth_name='ชื่อว่าง ยาวเกิน 24 ตัวอักษร หรือซ้ำ: {0}', e_koth_count='ต้องมี 1-20 ภูมิภาค ภูมิภาคละ 1-30 เมือง', e_koth_empty='พื้นที่กำหนดเองยังว่าง: เขียนและบันทึกก่อน',
         face_title='รูปนักเตะ', face_lead='รูปของการ์ดในเกม (128×128) เกมจะหารูปของการ์ด (p<spid>.png รูปของซีซันนั้น) ก่อน แล้วจึงหารูปของนักเตะ (p<player id>.png) ถ้าไม่มีจะแสดงใบหน้าเริ่มต้น แท็บรูปภาพดาวน์โหลดรูปที่ยังไม่มีจาก fifaaddict.com รวมถึงรูปของแต่ละซีซัน ที่นี่เปลี่ยนรูปได้สำหรับการ์ดทุกใบของนักเตะคนนี้หรือเฉพาะการ์ดนี้ ด้วยรูปของคุณเอง (PNG/JPG หน้านี้จะปรับเป็น 128×128) หรือด้วยรูปของ spid / player id อื่น (จากแคช หรือดึงจาก fifaaddict.com โดยตรงถ้ายังไม่มี) บันทึกใน gamedata/faces ไม่แก้ไขไฟล์แคชของไคลเอนต์ และการกู้คืนจะลบรูปนี้ แสดงหลังเปิดเกมใหม่', face_for='ใช้กับ', face_player='การ์ดทุกใบของนักเตะคนนี้ (player id {0})', face_card='เฉพาะการ์ดนี้ (spid {0})', face_save='บันทึกรูป', face_revert='กู้คืนรูปเดิม', face_confirm='ลบรูปที่ใส่เองนี้และใช้รูปเดิม?', face_now='รูปในเกม', face_new='รูปใหม่', face_none='ยังไม่มีรูป: เกมแสดงใบหน้าเริ่มต้น', face_pick='เลือกไฟล์รูปก่อน', face_saved='บันทึกรูปแล้ว จะแสดงหลังเปิดเกมใหม่', face_reverted='กู้คืนรูปเดิมแล้ว', e_face_png='รูปต้องเป็น PNG {0}×{0} (เลือกไฟล์ใหม่ในหน้านี้)', head_scan='ศีรษะสแกน', head_generic='ศีรษะทั่วไป', face_from='รูปของ spid / player id', face_use='ใช้รูปนี้', face_used='ใช้รูป {0} แล้ว จะแสดงหลังเปิดเกมใหม่', e_face_none='ไม่มีรูป {0} ทั้งในแคชและบน fifaaddict.com', e_face_fetch='fifaaddict.com ไม่ตอบ ({0}) ลองใหม่ภายหลัง',
         phd_title='ใบหน้า 3D จากรูปถ่าย', phd_lead='สำหรับนักเตะที่ใช้ใบหน้าทั่วไป: รูปถ่ายระยะใกล้จากด้านหน้าจะกลายเป็นผิวหน้าบนศีรษะ 3D ที่สแกนแล้วของนักเตะอื่น (ผู้ให้: รูปศีรษะและผมติดมาด้วย ส่วนดวงตายังเป็นของผู้ให้) เลือกรูป (หน้าตรง แสงสม่ำเสมอ) คลิก 11 จุดตามลำดับ เลือกผู้ให้ที่ดูคล้าย (สีผิว ผม ไม่มีเคราถ้านักเตะไม่มีเครา) แล้วกดสร้าง ใช้กับการ์ดทุกใบของนักเตะคนนี้ที่ใช้แถว player id หรือศีรษะทั่วไป บันทึกใน gamedata/photo_heads แสดงหลังกด ฐานข้อมูล > ใช้กับเกม และเปิดเกมใหม่', phd_donor='ศีรษะผู้ให้ (แถวเอนจิน)', phd_donor_hint='พิมพ์ชื่อนักเตะที่มีศีรษะสแกน', phd_step='คลิกจุด {0}/{1}: {2}', phd_all='ทำเครื่องหมายครบ {0} จุดแล้ว คลิกใกล้จุดเพื่อย้าย', phd_undo='ยกเลิกจุด', phd_reset='ล้างทุกจุด', phd_photo='รูปและจุด', phd_now='เท็กซ์เจอร์ใบหน้า 3D', phd_none='ยังไม่มีใบหน้า 3D จากรูปถ่าย', phd_make='สร้างใบหน้า 3D', phd_delete='ลบใบหน้า 3D', phd_confirm='ลบใบหน้า 3D จากรูปถ่ายของนักเตะคนนี้?', phd_made='สร้างใบหน้า 3D แล้ว กด ฐานข้อมูล > ใช้กับเกม (ขณะปิดเกม) แล้วเปิดเกม', phd_deleted='ลบใบหน้า 3D แล้ว กดใช้กับเกมเพื่อเอาออกจากไคลเอนต์', phd_pick='เลือกรูปก่อน', pt_eye_r='กลางตาขวาของนักเตะ (ซ้ายในรูป)', pt_eye_l='กลางตาซ้ายของนักเตะ (ขวาในรูป)', pt_nose='ปลายจมูก', pt_mouth_r='มุมปากขวา (ซ้ายในรูป)', pt_mouth_l='มุมปากซ้าย (ขวาในรูป)', pt_chin='ปลายคาง', pt_forehead='กลางหน้าผาก', pt_temple_r='ขมับขวา: ขอบหน้าระดับคิ้ว (ซ้ายในรูป)', pt_temple_l='ขมับซ้าย: ขอบหน้าระดับคิ้ว (ขวาในรูป)', pt_jaw_r='กรามขวา: ขอบหน้าใต้ปากเล็กน้อย (ซ้ายในรูป)', pt_jaw_l='กรามซ้าย: ขอบหน้าใต้ปากเล็กน้อย (ขวาในรูป)', e_ph_png='รูปต้องเป็น PNG ไม่เกิน {0} พิกเซล (เลือกไฟล์ใหม่ในหน้านี้)', e_ph_points='ทำเครื่องหมายให้ครบ {0} จุดบนรูปก่อน', e_ph_donor='แถว {0} ไม่ใช่ศีรษะสแกน: เลือกนักเตะที่มีศีรษะสแกนเป็นผู้ให้', e_ph_files='ไม่มีไฟล์ของศีรษะ {0} ในไคลเอนต์',
@@ -2665,6 +3128,28 @@ I18N = {
         nav_db='Cơ sở dữ liệu', db_title='Cơ sở dữ liệu thẻ và câu lạc bộ', db_lead='Sửa thẻ cầu thủ theo từng mùa: chỉ số, vị trí, chân thuận, chân không thuận, kỹ năng, tỷ lệ công/thủ, đặc điểm và câu lạc bộ (chuyển nhượng). Một thẻ = một spid = mùa × 1.000.000 + player id (Messi là 158023: thẻ mùa 91 của anh ấy là 91158023); tìm theo tên, spid hoặc player id. Thay đổi được ghi vào gamedata/fifadb.sqlite và lưu lại trong {0} (giá trị gốc và mới: có thể khôi phục, và bản build mùa FO4 sẽ áp dụng lại). Game đọc bản sao CSDL riêng: đóng game, bấm Áp dụng vào game, chờ xong rồi chạy play.bat.', db_apply='Áp dụng vào game', db_started='Đang cài vào game ở chế độ nền…', db_done='Đã cài xong. Chạy play.bat để khởi động lại server và game.', db_failed='Thất bại (mã {0}); xem nhật ký bên dưới.', as_install='Áp dụng vào game', db_search='Tìm thẻ', db_q='Tên, spid hoặc player id', db_hint='Nhập ít nhất 2 chữ cái của tên, hoặc spid / player id.', db_edited='Thẻ đã sửa', db_none='Chưa có thẻ nào được sửa.', th_changed='Đã sửa', f_club='Câu lạc bộ', ph_club='nhập tên câu lạc bộ', f_pos_n='Vị trí {0}', f_foot='Chân thuận', foot_right='Phải', foot_left='Trái', f_weak='Chân không thuận', f_skill='Kỹ năng', f_wr_att='Tỷ lệ tấn công', f_wr_def='Tỷ lệ phòng ngự', wr_low='Thấp', wr_med='Trung bình', wr_high='Cao', f_stats='Chỉ số', f_traits='Đặc điểm', orig_value='gốc: {0}', card_saved='Đã lưu {0}, OVR hiện là {1}. Bấm Áp dụng vào game để game dùng thay đổi.', crest_title='Logo câu lạc bộ', crest_lead='Chọn câu lạc bộ và ảnh (PNG nền trong suốt là đẹp nhất); trang này chỉnh về 256×256 và 128×128 rồi lưu vào bộ nhớ đệm của client. Logo gốc được giữ trong gamedata/crest_backup và có thể khôi phục. Hiển thị sau khi mở lại game.', crest_save='Lưu logo', crest_revert='Khôi phục logo gốc', crest_confirm='Khôi phục logo gốc của câu lạc bộ này?', crest_now='Logo hiện tại', crest_new='Logo mới', crest_none='Bộ nhớ đệm chưa có logo của câu lạc bộ này.', crest_pick='Hãy chọn câu lạc bộ và tệp ảnh trước.', crest_saved='Đã lưu logo; hiển thị sau khi mở lại game.', crest_reverted='Đã khôi phục logo gốc.', e_card_field='không thể sửa {0} ở đây', e_club='câu lạc bộ {0} không có trong game', e_not_edited='thẻ này chưa được sửa', e_crest_png='logo phải là PNG {0}×{0} (chọn lại tệp trên trang này)',
         f_look='Ngoại hình 3D', look_lead='Mã EA từ CSDL 3D của game (fifa_ng_db). Khuôn mặt = phần đầu của bất kỳ dòng 3D nào: danh sách gồm các thẻ của cầu thủ này; nhập tên cầu thủ khác để chọn đầu của họ từ danh sách, hoặc nhập spid / player id. Hiển thị trong game sau khi Áp dụng vào game.', look_generic='Đầu hiện là loại chung: có thể đổi kiểu và màu tóc (0 = vàng), râu, da và mắt.', look_scan='Đầu hiện là bản quét: tóc và râu đi theo đầu; muốn tóc khác hãy chọn khuôn mặt của đầu khác.', look_shared='Thẻ của mùa có mã trên 99 (26 LIVE, 25 LIVE) không có dòng 3D riêng: thay đổi này áp dụng cho mọi thẻ của cầu thủ này không có dòng riêng.', look_own='thẻ này', f_face='Khuôn mặt', l_hairtypecode='Kiểu tóc', l_haircolorcode='Màu tóc', l_facialhairtypecode='Râu', l_facialhaircolorcode='Màu râu', l_skintonecode='Màu da', l_eyecolorcode='Màu mắt', l_bodytypecode='Vóc dáng', e_no_engine='không đọc được CSDL 3D của game (data_0.big)', sn_title='Mùa tự tạo', sn_lead='Tạo mùa thẻ của riêng bạn: mã, tên và huy hiệu. Thêm thẻ bằng cách sao chép từ kết quả tìm kiếm (có thể cộng thêm cho mọi chỉ số), rồi sửa như các thẻ khác. Lưu trong {0}; Áp dụng vào game sẽ cài huy hiệu, và sau play.bat mùa này có gói Top 200 và màu đội riêng.', f_season_code='Mã mùa', th_badge='Huy hiệu', th_cards='Thẻ', sn_badge='Huy hiệu (PNG/JPG)', sn_save='Lưu mùa', sn_saved='Đã lưu mùa {0}.', sn_delete='Xóa mùa', sn_confirm_delete='Xóa mùa {0} cùng {1} thẻ? Thẻ của mùa này mà CLB đang sở hữu cũng biến mất khỏi CSDL.', sn_deleted='Đã xóa mùa {0}.', sn_copy_to='Sao chép sang mùa', f_boost_stats='Cộng mọi chỉ số', sn_copy='Sao chép', sn_copied='Đã sao chép {0} sang mùa {1} (spid {2}).', sn_none='Chưa có mùa tự tạo.', sn_remove='Xóa thẻ', sn_removed='Đã xóa thẻ {0}.', confirm_card_remove='Xóa thẻ {0} (spid {1}) khỏi mùa của nó?', sn_pick_badge='Hãy chọn huy hiệu trước.', mod_title='Mod: xuất và nhập', mod_lead='Lưu mọi mùa tự tạo, thẻ sao chép, thay đổi thẻ và màu đội tự tạo vào một tệp JSON, hoặc nạp tệp như vậy từ server khác. Sau khi nhập, bấm Áp dụng vào game.', mod_export='Xuất mod', mod_import='Nhập mod (JSON)', mod_imported='Đã nhập mod: {0} thành công, {1} thất bại', e_mod='không phải tệp mod FO3ID (JSON từ Xuất mod)', e_season_icon='huy hiệu phải là PNG tối đa 1 MB (chọn lại tệp trên trang này)', e_face='không có dòng 3D {0}', e_season='mùa {0} không phải mùa tự tạo', e_season_code='game đã dùng mã mùa {0}', e_card_exists='thẻ {0} đã tồn tại',
         nav_tc='Màu đội', tc_title='Màu đội tự tạo', tc_lead='Tạo màu đội của riêng bạn: thẻ thành viên được chọn bằng bộ lọc (mùa, CLB hiện tại hoặc cũ, quốc gia, cầu thủ, OVR tối thiểu, N thẻ Market tốt nhất); thẻ phải thỏa mọi bộ lọc đã điền. Các bậc giống màu đội đặc biệt có sẵn: 5-6 / 7-8 / 9-11 cầu thủ khác nhau trong đội hình chính (OVR +1/+2/+3, hoặc tới mức OVR đã chọn); cộng chỉ số được thêm ở mọi bậc. Dưới 5 cầu thủ: một bậc cho tất cả. Lưu trong {0}; có hiệu lực từ lần đăng nhập sau, không cần khởi động lại.', tc_members='Thành viên', tc_boost='Cộng chỉ số', tc_new='Màu đội mới', tc_edit='Sửa {0}', tc_nations='Quốc gia', tc_players='Cầu thủ', tc_min_ovr='OVR tối thiểu (0 = mọi)', tc_best='N thẻ tốt nhất (0 = tất cả)', tc_saved='Đã lưu {0}: {1} thẻ của {2} cầu thủ.', tc_deleted='Đã xóa {0}.', tc_confirm_delete='Xóa màu đội {0}?', tc_none='Chưa có màu đội tự tạo.', tc_all_cards='mọi thẻ', tc_all_pos='mọi vị trí', ph_pick='gõ rồi chọn', e_nation='không rõ quốc gia {0}', e_player_id='không có cầu thủ có player id {0}', e_color_missing='không tìm thấy màu đội', e_tc_value='giá trị màu đội không hợp lệ',
+        bt_tab_custom='Của người chơi', bt_tab_builtin='Có sẵn & cấu hình',
+        bt_lead='Đang sửa {0}. Server dùng ngay; hãy mở lại game để thấy danh sách mới.',
+        bt_debug_off='Trình sửa có sẵn đang tắt. Thêm "edit_builtin_teamcolors": true vào {0}, rồi tải lại trang quản trị.',
+        bt_filter_all='Tất cả', bt_filter_code='Mã nguồn', bt_filter_config='Cấu hình thêm/ghi đè', bt_filter_off='Đã tắt',
+        bt_filter_grade='Cấp độ cộng', bt_base_info='Thông tin cơ bản', bt_target='Cầu thủ mục tiêu', bt_grade_block='Cấp độ cộng',
+        bt_new='Mới', bt_new_team='Mới: đội bóng', bt_new_player='Mới: cầu thủ',
+        bt_tier_lo='Số cầu thủ tối thiểu', bt_tier_hi='Số cầu thủ tối đa', bt_tier_ovr='Cộng OVR', bt_list_title='Danh sách tổ hợp', bt_search_ph='Tên tổ hợp hoặc tên cầu thủ', bt_prev='Trước', bt_next='Sau', bt_page='Trang {0}/{1} ({2} dòng)', bt_boost_pos='Vị trí', bt_boost_stat='Chỉ số', bt_boost_amount='Giá trị',
+        bt_flags_hint='Cấp cộng chỉ chỉ dùng cho màu +N có sẵn (mục cấu hình không cần điền). Tắt "Bật" chỉ là tạm ngưng: cấu hình không bị xóa và có thể bật lại bất kỳ lúc nào.',
+        bt_reset='Khôi phục', bt_reset_all='Khôi phục tất cả',
+        bt_source='Nguồn', bt_state='Trạng thái', bt_id='ID', bt_type='Loại', bt_type_club='Câu lạc bộ', bt_type_nation='Đội tuyển', bt_type_special='Tổ hợp đặc biệt', bt_type_feature='Tổ hợp cầu thủ (feature)', bt_teamid='ID đội',
+        bt_id_hint='ID là chỉ số cấu hình. ID có sẵn được ghi cứng trong code nên không đổi được; mục cấu hình (80000-80999) đổi được, khi lưu ID cũ sẽ bị xóa và tạo ID mới.',
+         bt_teamid_hint='Suy ra tự động (chỉ hiển thị, không chỉnh sửa): câu lạc bộ/đội tuyển dùng ID duy nhất từ bộ lọc, đặc biệt/feature dùng ID cấu hình ở trên.',
+        bt_tiers_hint='Khớp từ trên xuống theo số cầu thủ đá chính, bậc đầu tiên khớp sẽ có hiệu lực. OVR 0 nghĩa là chỉ dùng cộng chỉ số bên dưới, không tăng OVR tất cả cầu thủ.',
+        bt_grade='Cấp độ', bt_enabled='Bật', bt_enable='Bật', bt_disable='Tắt',
+        bt_history='Gồm câu lạc bộ cũ', bt_special_seasons='Chỉ mùa đặc biệt', bt_stats='Lọc chỉ số (chỉ số:giá trị, …)',
+        bt_tiers='Bậc', bt_boosts='Cộng chỉ số', bt_add_tier='Thêm bậc', bt_add_boost='Thêm cộng chỉ số',
+        bt_raw='JSON thô', bt_raw_save='Lưu JSON thô', bt_none='Không có hàng nào.',
+        bt_saved='Đã lưu {0}.', bt_raw_saved='Đã lưu JSON thô.',
+        bt_confirm_reset='Xóa mọi thay đổi của {0} và khôi phục mặc định?',
+        bt_confirm_reset_all='Xóa mọi thay đổi có sẵn/cấu hình?',
+        bt_reset_done='Đã khôi phục {0}.', e_bt_off='Hãy bật edit_builtin_teamcolors trong debug.json trước.',
+        e_bt_value='Giá trị cộng hợp tổ không hợp lệ.', e_bt_id='ID cộng hợp tổ không hợp lệ.',
         koth_title='Khu vực King of the Hill', koth_lead='Chọn khu vực King of the Hill dùng: các thành phố của Indonesia, Singapore / Malaysia, Thái Lan, Việt Nam (tên tiếng Việt có dấu) hoặc khu vực tự tạo của bạn. Sau khi đổi, các quản lý ảo phân bố sang các thành phố của khu vực mới và khu vực bạn đã chọn sẽ trống: hãy chọn lại khi mở King of the Hill. Không cần khởi động lại.', koth_regions='Khu vực', koth_id='Indonesia', koth_sgmy='Singapore / Malaysia', koth_th='Thái Lan', koth_vn='Việt Nam', koth_custom='Tùy chỉnh', koth_saved='Đã lưu khu vực King of the Hill.', e_koth_set='khu vực không xác định', koth_custom_title='Khu vực tùy chỉnh', koth_custom_lead='Viết khu vực của riêng bạn, mỗi dòng một vùng: Vùng: thành phố, thành phố, thành phố (ví dụ Miền Bắc: Hà Nội, Hải Phòng, Sa Pa). 1-20 vùng, mỗi vùng 1-30 thành phố, tên tối đa 24 ký tự và không trùng. Có thể sao chép một khu vực có sẵn rồi sửa. Thành phố giữ tên thì giữ ID, nên người chơi ở đó vẫn ở nguyên. Lưu rồi chọn Tùy chỉnh ở trên. Lưu trong {0}; có hiệu lực ngay.', koth_copy='Sao chép từ', koth_copy_btn='Sao chép vào trình soạn', koth_custom_save='Lưu khu vực tùy chỉnh', koth_custom_saved='Đã lưu khu vực tùy chỉnh: {0} vùng, {1} thành phố.', e_koth_line='dòng {0}: hãy viết Vùng: thành phố, thành phố', e_koth_name='tên trống, quá 24 ký tự hoặc bị trùng: {0}', e_koth_count='cần 1-20 vùng, mỗi vùng 1-30 thành phố', e_koth_empty='khu vực tùy chỉnh đang trống: hãy viết và lưu trước',
         face_title='Ảnh cầu thủ', face_lead='Ảnh của thẻ trong game (128×128). Game tìm ảnh của thẻ (p<spid>.png, ảnh của mùa đó) trước, rồi đến ảnh của cầu thủ (p<player id>.png); nếu không có sẽ hiện khuôn mặt mặc định. Tab Hình ảnh tải các ảnh còn thiếu từ fifaaddict.com, kể cả ảnh từng mùa. Tại đây bạn có thể thay ảnh cho mọi thẻ của cầu thủ này hoặc chỉ thẻ này: bằng ảnh của mình (PNG/JPG; trang này chỉnh về 128×128) hoặc bằng ảnh của spid / player id khác (từ bộ nhớ đệm, hoặc lấy thẳng từ fifaaddict.com nếu chưa có). Lưu trong gamedata/faces, không sửa tệp bộ nhớ đệm của client; Khôi phục sẽ xóa ảnh đó. Hiển thị sau khi mở lại game.', face_for='Áp dụng cho', face_player='Mọi thẻ của cầu thủ này (player id {0})', face_card='Chỉ thẻ này (spid {0})', face_save='Lưu ảnh', face_revert='Khôi phục ảnh gốc', face_confirm='Xóa ảnh tự đặt này và dùng lại ảnh gốc?', face_now='Ảnh trong game', face_new='Ảnh mới', face_none='Chưa có ảnh: game hiện khuôn mặt mặc định.', face_pick='Hãy chọn tệp ảnh trước.', face_saved='Đã lưu ảnh; hiển thị sau khi mở lại game.', face_reverted='Đã khôi phục ảnh gốc.', e_face_png='ảnh phải là PNG {0}×{0} (chọn lại tệp trên trang này)', head_scan='đầu quét', head_generic='đầu chung', face_from='Ảnh của spid / player id', face_use='Dùng ảnh này', face_used='Đã dùng ảnh {0}; hiển thị sau khi mở lại game.', e_face_none='không có ảnh {0} trong bộ nhớ đệm lẫn trên fifaaddict.com', e_face_fetch='fifaaddict.com không phản hồi ({0}); hãy thử lại sau',
         phd_title='Khuôn mặt 3D từ ảnh', phd_lead='Dành cho cầu thủ có khuôn mặt chung: ảnh chụp cận mặt từ phía trước trở thành da mặt trên đầu 3D đã quét của một cầu thủ khác (người cho: hình đầu và tóc đi kèm, mắt vẫn là của người cho). Chọn ảnh (mặt nhìn thẳng, ánh sáng đều), bấm 11 điểm theo thứ tự, chọn người cho trông giống (màu da, tóc; không râu nếu cầu thủ không có râu), rồi bấm Tạo. Áp dụng cho mọi thẻ của cầu thủ này dùng dòng player id của anh ấy hoặc đầu chung. Lưu trong gamedata/photo_heads; hiển thị sau khi bấm Cơ sở dữ liệu > Áp dụng vào game và mở lại game.', phd_donor='Đầu người cho (dòng engine)', phd_donor_hint='gõ tên cầu thủ có đầu quét', phd_step='Bấm điểm {0}/{1}: {2}', phd_all='Đã đánh dấu đủ {0} điểm; bấm gần một điểm để dời nó.', phd_undo='Bỏ điểm', phd_reset='Xóa mọi điểm', phd_photo='Ảnh và các điểm', phd_now='Texture mặt 3D', phd_none='Chưa có khuôn mặt 3D từ ảnh.', phd_make='Tạo mặt 3D', phd_delete='Xóa mặt 3D', phd_confirm='Xóa khuôn mặt 3D từ ảnh của cầu thủ này?', phd_made='Đã tạo mặt 3D. Bấm Cơ sở dữ liệu > Áp dụng vào game (khi game đã đóng), rồi mở game.', phd_deleted='Đã xóa mặt 3D; Áp dụng vào game để gỡ khỏi client.', phd_pick='Hãy chọn ảnh trước.', pt_eye_r='giữa mắt phải của cầu thủ (bên trái ảnh)', pt_eye_l='giữa mắt trái của cầu thủ (bên phải ảnh)', pt_nose='chóp mũi', pt_mouth_r='khóe miệng phải (bên trái ảnh)', pt_mouth_l='khóe miệng trái (bên phải ảnh)', pt_chin='đáy cằm', pt_forehead='giữa trán', pt_temple_r='thái dương phải: mép mặt ngang lông mày (bên trái ảnh)', pt_temple_l='thái dương trái: mép mặt ngang lông mày (bên phải ảnh)', pt_jaw_r='hàm phải: mép mặt ngay dưới miệng (bên trái ảnh)', pt_jaw_l='hàm trái: mép mặt ngay dưới miệng (bên phải ảnh)', e_ph_png='ảnh phải là PNG tối đa {0} điểm ảnh (chọn lại tệp trên trang này)', e_ph_points='hãy đánh dấu đủ {0} điểm trên ảnh trước', e_ph_donor='dòng {0} không phải đầu quét: hãy chọn cầu thủ có đầu quét làm người cho', e_ph_files='client không có tệp của đầu {0}',
@@ -2762,6 +3247,28 @@ I18N = {
         nav_db='데이터베이스', db_title='선수 카드와 클럽 데이터베이스', db_lead='시즌별 선수 카드를 수정합니다: 능력치, 포지션, 주발, 약발, 개인기, 공수 가담, 특성, 클럽(이적). 카드 한 장 = spid 하나 = 시즌 × 1,000,000 + 선수 ID(메시는 158023: 91 시즌 카드는 91158023)이며, 이름, spid 또는 선수 ID로 찾을 수 있습니다. 변경 사항은 gamedata/fifadb.sqlite에 저장되고 {0}에 기록됩니다(원래 값과 새 값: 되돌릴 수 있고, FO4 시즌 build가 다시 적용합니다). 게임은 자체 DB 사본을 읽습니다: 게임을 닫고 게임에 적용을 누른 뒤 끝날 때까지 기다렸다가 play.bat을 실행하세요.', db_apply='게임에 적용', db_started='백그라운드에서 게임에 설치하는 중…', db_done='설치했습니다. play.bat을 실행해 서버와 게임을 다시 시작하세요.', db_failed='실패(코드 {0}); 아래 로그를 확인하세요.', as_install='게임에 적용', db_search='카드 찾기', db_q='이름, spid 또는 선수 ID', db_hint='이름을 2글자 이상 입력하거나 spid / 선수 ID를 입력하세요.', db_edited='수정한 카드', db_none='아직 수정한 카드가 없습니다.', th_changed='수정 항목', f_club='클럽', ph_club='클럽 이름 입력', f_pos_n='포지션 {0}', f_foot='주발', foot_right='오른발', foot_left='왼발', f_weak='약발', f_skill='개인기', f_wr_att='공격 가담', f_wr_def='수비 가담', wr_low='낮음', wr_med='보통', wr_high='높음', f_stats='능력치', f_traits='특성', orig_value='원래 값: {0}', card_saved='{0} 저장, 현재 OVR {1}. 게임에 적용을 눌러야 게임에 반영됩니다.', crest_title='클럽 엠블럼', crest_lead='클럽과 그림을 고르세요(투명 PNG가 가장 좋습니다). 이 페이지가 256×256과 128×128로 맞춘 뒤 클라이언트 캐시에 저장합니다. 원래 엠블럼은 gamedata/crest_backup에 보관되어 되돌릴 수 있습니다. 게임을 다시 열면 보입니다.', crest_save='엠블럼 저장', crest_revert='원래 엠블럼으로', crest_confirm='이 클럽의 원래 엠블럼으로 되돌릴까요?', crest_now='현재 엠블럼', crest_new='새 엠블럼', crest_none='캐시에 이 클럽의 엠블럼이 없습니다.', crest_pick='먼저 클럽과 그림 파일을 고르세요.', crest_saved='엠블럼을 저장했습니다. 게임을 다시 열면 보입니다.', crest_reverted='원래 엠블럼으로 되돌렸습니다.', e_card_field='{0}은(는) 여기서 바꿀 수 없습니다', e_club='게임에 클럽 {0}이(가) 없습니다', e_not_edited='이 카드는 수정되지 않았습니다', e_crest_png='엠블럼은 {0}×{0} PNG여야 합니다(이 페이지에서 파일을 다시 고르세요)',
         f_look='3D 외형', look_lead='게임 3D DB(fifa_ng_db)의 EA 코드입니다. 얼굴 = 아무 3D 행의 머리: 목록에는 이 선수의 카드가 있고, 다른 선수의 이름을 입력해 목록에서 그 머리를 고르거나 spid나 선수 ID를 입력할 수 있습니다. 게임에 적용 후 게임에서 보입니다.', look_generic='지금 머리는 일반형입니다: 헤어 모델과 색(0 = 금발), 수염, 피부, 눈을 바꿀 수 있습니다.', look_scan='지금 머리는 스캔입니다: 머리카락과 수염은 머리를 따릅니다. 다른 헤어를 원하면 다른 머리의 얼굴을 고르세요.', look_shared='시즌 코드가 99를 넘는 카드(26 LIVE, 25 LIVE)는 자체 3D 행이 없습니다: 이 변경은 자체 행이 없는 이 선수의 모든 카드에 적용됩니다.', look_own='이 카드', f_face='얼굴', l_hairtypecode='헤어 모델', l_haircolorcode='머리색', l_facialhairtypecode='수염', l_facialhaircolorcode='수염 색', l_skintonecode='피부색', l_eyecolorcode='눈 색', l_bodytypecode='체형', e_no_engine='게임 3D DB(data_0.big)를 읽을 수 없습니다', sn_title='직접 만든 시즌', sn_lead='코드, 이름, 배지로 나만의 카드 시즌을 만듭니다. 검색 결과에서 카드를 복사해 채우고(모든 능력치를 한 번에 올릴 수 있음) 다른 카드처럼 수정하세요. {0}에 저장됩니다. 게임에 적용이 배지를 설치하고, play.bat 이후 이 시즌은 자체 Top 200 팩과 팀 컬러를 갖습니다.', f_season_code='시즌 코드', th_badge='배지', th_cards='카드', sn_badge='배지(PNG/JPG)', sn_save='시즌 저장', sn_saved='시즌 {0} 저장.', sn_delete='시즌 삭제', sn_confirm_delete='시즌 {0}과(와) 카드 {1}장을 삭제할까요? 클럽이 가진 이 시즌 카드도 DB에서 사라집니다.', sn_deleted='시즌 {0} 삭제.', sn_copy_to='시즌으로 복사', f_boost_stats='모든 능력치 추가', sn_copy='복사', sn_copied='{0}을(를) 시즌 {1}(으)로 복사했습니다(spid {2}).', sn_none='아직 직접 만든 시즌이 없습니다.', sn_remove='카드 삭제', sn_removed='카드 {0} 삭제.', confirm_card_remove='카드 {0}(spid {1})을(를) 시즌에서 삭제할까요?', sn_pick_badge='먼저 배지를 고르세요.', mod_title='모드: 내보내기와 가져오기', mod_lead='직접 만든 시즌, 복사한 카드, 카드 수정, 직접 만든 팀 컬러를 JSON 파일 하나로 저장하거나 다른 서버의 파일을 불러옵니다. 가져온 뒤 게임에 적용을 누르세요.', mod_export='모드 내보내기', mod_import='모드 가져오기(JSON)', mod_imported='모드 가져옴: 성공 {0}, 실패 {1}', e_mod='FO3ID 모드 파일이 아닙니다(모드 내보내기의 JSON)', e_season_icon='배지는 1 MB 이하의 PNG여야 합니다(이 페이지에서 파일을 다시 고르세요)', e_face='3D 행 {0}이(가) 없습니다', e_season='시즌 {0}은(는) 직접 만든 시즌이 아닙니다', e_season_code='게임이 이미 시즌 코드 {0}을(를) 사용합니다', e_card_exists='카드 {0}이(가) 이미 있습니다',
         nav_tc='팀 컬러', tc_title='직접 만든 팀 컬러', tc_lead='나만의 팀 컬러를 만듭니다: 필터(시즌, 현재 또는 과거 클럽, 국가, 선수, 최소 OVR, 마켓 최고 N장)로 카드를 고르며, 카드는 입력한 모든 필터를 만족해야 합니다. 단계는 기본 스페셜 팀 컬러와 같습니다: 선발 XI의 서로 다른 선수 5-6 / 7-8 / 9-11명(OVR +1/+2/+3, 또는 고른 OVR 값까지). 능력치 부스트는 모든 단계에 더해집니다. 5명 미만이면 전원 한 단계. {0}에 저장되며 다음 로그인부터 적용되고 재시작은 필요 없습니다.', tc_members='구성', tc_boost='부스트', tc_new='새 팀 컬러', tc_edit='{0} 수정', tc_nations='국가', tc_players='선수', tc_min_ovr='최소 OVR(0 = 제한 없음)', tc_best='최고 N장(0 = 전부)', tc_saved='{0} 저장: 선수 {2}명의 카드 {1}장.', tc_deleted='{0} 삭제.', tc_confirm_delete='팀 컬러 {0}을(를) 삭제할까요?', tc_none='아직 직접 만든 팀 컬러가 없습니다.', tc_all_cards='모든 카드', tc_all_pos='모든 포지션', ph_pick='입력 후 선택', e_nation='알 수 없는 국가 {0}', e_player_id='선수 ID {0}인 선수가 없습니다', e_color_missing='팀 컬러를 찾을 수 없습니다', e_tc_value='잘못된 팀 컬러 값',
+        bt_tab_custom='선수 직접 지정', bt_tab_builtin='기본 + 설정',
+        bt_lead='{0}을(를) 수정합니다. 서버에 바로 적용되며, 새 목록은 게임을 다시 열면 표시됩니다.',
+        bt_debug_off='기본 편집기가 꺼져 있습니다. {0}에 "edit_builtin_teamcolors": true를 추가한 뒤 관리자 페이지를 새로고침하세요.',
+        bt_filter_all='전체', bt_filter_code='코드', bt_filter_config='설정 추가/덮어쓰기', bt_filter_off='비활성',
+        bt_filter_grade='강화 등급', bt_base_info='기본 정보', bt_target='대상 선수', bt_grade_block='강화 등급',
+        bt_new='새 항목', bt_new_team='새 팀 조합', bt_new_player='새 선수 조합',
+        bt_tier_lo='최소 인원', bt_tier_hi='최대 인원', bt_tier_ovr='OVR 증가', bt_list_title='조합 목록', bt_search_ph='조합명 또는 선수명 검색', bt_prev='이전', bt_next='다음', bt_page='{0}/{1} 페이지 ({2}건)', bt_boost_pos='포지션', bt_boost_stat='능력치', bt_boost_amount='수치',
+        bt_flags_hint='강화 등급은 코드에 있는 +N 강화 색상에만 쓰입니다(설정 항목은 비워 두세요). 사용 중지를 켜면 설정이 삭제되는 것이 아니라 잠시 꺼지는 것이며 언제든 다시 켤 수 있습니다.',
+        bt_reset='되돌리기', bt_reset_all='모두 되돌리기',
+        bt_source='출처', bt_state='상태', bt_id='ID', bt_type='유형', bt_type_club='클럽', bt_type_nation='국가대표', bt_type_special='특수 조합', bt_type_feature='선수 조합 (feature)', bt_teamid='팀 ID',
+        bt_id_hint='ID는 설정 색인입니다. 기본 제공 ID는 코드에 고정되어 있어 바꿀 수 없습니다. 설정 항목(80000-80999)은 번호를 바꿀 수 있으며 저장할 때 기존 ID를 지우고 새로 만듭니다.',
+         bt_teamid_hint='자동 계산됩니다(표시용, 수정 불가): 클럽/국가대표는 필터의 단일 ID, 특수/feature는 위의 설정 ID를 사용합니다.',
+        bt_tiers_hint='선발 인원을 기준으로 위에서 아래로 비교해 처음 맞는 단계가 적용됩니다. OVR이 0이면 아래 항목 능력치만 적용하고 전체 OVR은 올리지 않습니다.',
+        bt_grade='강화 등급', bt_enabled='사용', bt_enable='활성화', bt_disable='비활성화',
+        bt_history='이전 클럽 포함', bt_special_seasons='특별 시즌만', bt_stats='능력치 필터(능력치:값, …)',
+        bt_tiers='단계', bt_boosts='보너스', bt_add_tier='단계 추가', bt_add_boost='보너스 추가',
+        bt_raw='원본 JSON', bt_raw_save='원본 JSON 저장', bt_none='항목이 없습니다.',
+        bt_saved='{0}을(를) 저장했습니다.', bt_raw_saved='원본 JSON을 저장했습니다.',
+        bt_confirm_reset='{0}의 모든 변경을 지우고 기본값으로 되돌릴까요?',
+        bt_confirm_reset_all='모든 기본/설정 변경을 지울까요?',
+        bt_reset_done='{0}을(를) 기본값으로 되돌렸습니다.', e_bt_off='먼저 debug.json에서 edit_builtin_teamcolors를 켜세요.',
+        e_bt_value='조합 보너스 값이 잘못되었습니다.', e_bt_id='조합 보너스 ID가 잘못되었습니다.',
         koth_title='King of the Hill 지역', koth_lead='King of the Hill에서 쓸 지역을 고르세요: 인도네시아, 싱가포르/말레이시아, 태국, 베트남의 도시(베트남 이름은 베트남 문자) 또는 직접 만든 지역. 바꾸면 가상 감독이 새 지역의 도시로 퍼지고 내가 고른 지역은 비워집니다: King of the Hill을 열 때 다시 고르세요. 재시작은 필요 없습니다.', koth_regions='지역', koth_id='인도네시아', koth_sgmy='싱가포르 / 말레이시아', koth_th='태국', koth_vn='베트남', koth_custom='사용자 지정', koth_saved='King of the Hill 지역을 저장했습니다.', e_koth_set='알 수 없는 지역', koth_custom_title='사용자 지정 지역', koth_custom_lead='한 줄에 한 권역씩 직접 지역을 쓰세요: 권역: 도시, 도시, 도시(예: Miền Bắc: Hà Nội, Hải Phòng, Sa Pa). 권역 1-20개, 권역마다 도시 1-30개, 이름은 24자 이하이며 중복 불가. 기본 지역을 복사해 고쳐도 됩니다. 이름이 그대로인 도시는 ID를 유지하므로 그곳의 선수는 그대로 있습니다. 저장한 뒤 위에서 사용자 지정을 고르세요. {0}에 저장되며 바로 적용됩니다.', koth_copy='복사할 지역', koth_copy_btn='편집기로 복사', koth_custom_save='사용자 지정 지역 저장', koth_custom_saved='사용자 지정 지역 저장: 권역 {0}개, 도시 {1}개.', e_koth_line='{0}번째 줄: 권역: 도시, 도시 형식으로 쓰세요', e_koth_name='이름이 비었거나 24자를 넘거나 중복입니다: {0}', e_koth_count='권역 1-20개, 권역마다 도시 1-30개여야 합니다', e_koth_empty='사용자 지정 지역이 비어 있습니다: 먼저 쓰고 저장하세요',
         face_title='선수 사진', face_lead='게임 속 카드 사진(128×128)입니다. 게임은 카드의 사진(p<spid>.png, 그 시즌의 사진)을 먼저 찾고, 없으면 선수의 사진(p<선수 ID>.png)을 찾으며, 둘 다 없으면 기본 얼굴을 보여 줍니다. 이미지 탭이 없는 사진을 fifaaddict.com에서 받으며 시즌별 사진도 받습니다. 여기서 이 선수의 모든 카드 또는 이 카드만의 사진을 바꿀 수 있습니다: 내 그림(PNG/JPG, 이 페이지가 128×128로 맞춤) 또는 다른 spid / 선수 ID의 사진(캐시에서, 없으면 fifaaddict.com에서 바로)으로. gamedata/faces에 저장되며 클라이언트 캐시 파일은 바꾸지 않고, 되돌리기는 이 사진을 지웁니다. 게임을 다시 열면 보입니다.', face_for='적용 대상', face_player='이 선수의 모든 카드(선수 ID {0})', face_card='이 카드만(spid {0})', face_save='사진 저장', face_revert='원래 사진으로', face_confirm='직접 넣은 이 사진을 지우고 원래 사진을 쓸까요?', face_now='게임 속 사진', face_new='새 사진', face_none='사진이 없습니다: 게임은 기본 얼굴을 보여 줍니다.', face_pick='먼저 그림 파일을 고르세요.', face_saved='사진을 저장했습니다. 게임을 다시 열면 보입니다.', face_reverted='원래 사진으로 되돌렸습니다.', e_face_png='사진은 {0}×{0} PNG여야 합니다(이 페이지에서 파일을 다시 고르세요)', head_scan='스캔 머리', head_generic='일반 머리', face_from='가져올 사진의 spid / 선수 ID', face_use='이 사진 사용', face_used='사진 {0}을(를) 사용합니다. 게임을 다시 열면 보입니다.', e_face_none='캐시와 fifaaddict.com 어디에도 사진 {0}이(가) 없습니다', e_face_fetch='fifaaddict.com이 응답하지 않습니다({0}). 나중에 다시 시도하세요',
         phd_title='사진으로 만든 3D 얼굴', phd_lead='일반 얼굴을 쓰는 선수용: 정면 클로즈업 사진을 다른 선수의 스캔된 3D 머리에 얼굴 피부로 입힙니다(기증자: 머리 모양과 머리카락이 따라오고, 눈은 기증자의 것을 씁니다). 사진을 고르고(정면을 보는 얼굴, 고른 조명), 11개 점을 순서대로 클릭하고, 닮은 기증자(피부색, 머리카락; 선수에게 수염이 없으면 수염 없는 기증자)를 고른 뒤 만들기를 누르세요. 이 선수의 선수 ID 행이나 일반 머리를 쓰는 모든 카드에 적용됩니다. gamedata/photo_heads에 저장되며, 데이터베이스 > 게임에 적용 후 게임을 다시 열면 보입니다.', phd_donor='기증자 머리(엔진 행)', phd_donor_hint='스캔 머리가 있는 선수 이름을 입력', phd_step='점 {0}/{1} 클릭: {2}', phd_all='{0}개 점을 모두 표시했습니다. 점 근처를 클릭하면 옮길 수 있습니다.', phd_undo='점 취소', phd_reset='모든 점 지우기', phd_photo='사진과 점', phd_now='3D 얼굴 텍스처', phd_none='아직 사진으로 만든 3D 얼굴이 없습니다.', phd_make='3D 얼굴 만들기', phd_delete='3D 얼굴 삭제', phd_confirm='이 선수의 사진 3D 얼굴을 삭제할까요?', phd_made='3D 얼굴을 만들었습니다. 데이터베이스 > 게임에 적용을 누른 뒤(게임을 닫은 상태) 게임을 여세요.', phd_deleted='3D 얼굴을 삭제했습니다. 게임에 적용하면 클라이언트에서 빠집니다.', phd_pick='먼저 사진을 고르세요.', pt_eye_r='선수의 오른쪽 눈 중앙(사진의 왼쪽)', pt_eye_l='선수의 왼쪽 눈 중앙(사진의 오른쪽)', pt_nose='코끝', pt_mouth_r='오른쪽 입꼬리(사진의 왼쪽)', pt_mouth_l='왼쪽 입꼬리(사진의 오른쪽)', pt_chin='턱 끝', pt_forehead='이마 가운데', pt_temple_r='오른쪽 관자놀이: 눈썹 높이의 얼굴 가장자리(사진의 왼쪽)', pt_temple_l='왼쪽 관자놀이: 눈썹 높이의 얼굴 가장자리(사진의 오른쪽)', pt_jaw_r='오른쪽 턱: 입 바로 아래 얼굴 가장자리(사진의 왼쪽)', pt_jaw_l='왼쪽 턱: 입 바로 아래 얼굴 가장자리(사진의 오른쪽)', e_ph_png='사진은 최대 {0}픽셀의 PNG여야 합니다(이 페이지에서 파일을 다시 고르세요)', e_ph_points='먼저 사진에 {0}개 점을 모두 표시하세요', e_ph_donor='{0}행은 스캔 머리가 아닙니다: 스캔 머리가 있는 선수를 기증자로 고르세요', e_ph_files='클라이언트에 머리 {0}의 파일이 없습니다',

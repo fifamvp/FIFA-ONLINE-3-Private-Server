@@ -1,0 +1,1243 @@
+{
+  "version": 1,
+  "_comment": [
+    "本文件是组合加成覆盖层，不是标准 JSON 注释文件；顶层 comment 字段服务端完全忽略，只给人看，可以保留。",
+    "三层顺序：代码基础 TC_* -> 本文件(disabled/overrides/add) -> gamedata/teamcolors.json(后台自定义)。后一层按 teamcolorid 覆盖前一层同名字段；不同 id 共存。",
+    "真正生效的只有 disabled / overrides / add。恢复默认 = 清空这三项；comment 可以一直留着。",
+    "新增 id 只能用 80000-80999；81000-81999 属于后台自定义层，写在这里会被整份配置拒绝。",
+    "match 规则：同字段 OR，跨字段 AND。clubs 默认包含历史效力，history:false 可关；players 用裸 playerid；seasons 用赛季码；nations 用 FIFA nation id。",
+    "tiers 是 [人数下限, 人数上限, OVR加成]，首个命中档生效；上限最大 11。显式 tiers 后 OVR 加成只看第三列，boosts 里不要再写 ovr。",
+    "boosts 的 target 只能是 \"\"(全体)/fw/mf/df/gk；stat 用游戏属性名，例如 ovr/finishing/dribbling/ballcontrol/stamina/marking/gkreflexes。target 按位置段生效，不按单个球员生效。",
+    "special 色建议显式写 tiers；不写 tiers 时，第一项 boosts 决定 OVR 顶档，其余非 OVR 属性叠加。俱乐部/国家色改成多队、跨赛季或球员条件时会自动变 special，teamid 自动用字符串，避免 native 半场复查崩溃。",
+    "示例：中国国家队(nation 155)，2 人 +1 OVR，3-4 人 +2，5-7 人 +3，8-11 人 +5；另按位置给 GK 门将反应 +2 / DF 盯人 +2 / MF 体力 +2 / FW 射门 +2。把下面对象放进 add 即可启用：",
+    "{\"id\":80001,\"type\":\"special\",\"name\":\"中国国家队\",\"description\":\"中国球员组合\",\"match\":{\"nations\":[155]},\"tiers\":[[2,2,1],[3,4,2],[5,7,3],[8,11,5]],\"boosts\":[{\"target\":\"gk\",\"stat\":\"gkreflexes\",\"amount\":2},{\"target\":\"df\",\"stat\":\"marking\",\"amount\":2},{\"target\":\"mf\",\"stat\":\"stamina\",\"amount\":2},{\"target\":\"fw\",\"stat\":\"finishing\",\"amount\":2}]}",
+    "示例：中国传奇，覆盖内置 886。只用中国球员的传奇赛季卡；2 人 +1 OVR，3-4 人 +2，5-6 人 +3。放到 overrides 的 \"886\"：",
+    "{\"name\":\"中国传奇\",\"description\":\"中国球员的传奇赛季卡\",\"match\":{\"nations\":[155],\"seasons\":[93,30,27,71,51,61,89,48,55,49]},\"tiers\":[[2,2,1],[3,4,2],[5,6,3]]}",
+    "示例：中国三核心(郑智 158293 / 郜林 158309 / 冯潇霆 175589)，1/2/3 人分别 +1/+2/+4 OVR，并按位置给 DF 盯人 +3 / MF 控球 +3 / FW 射门 +3。放进 add：",
+    "{\"id\":80002,\"type\":\"special\",\"name\":\"中国三核心\",\"description\":\"郑智+郜林+冯潇霆\",\"match\":{\"players\":[158293,158309,175589]},\"tiers\":[[1,1,1],[2,2,2],[3,3,4]],\"boosts\":[{\"target\":\"df\",\"stat\":\"marking\",\"amount\":3},{\"target\":\"mf\",\"stat\":\"ballcontrol\",\"amount\":3},{\"target\":\"fw\",\"stat\":\"finishing\",\"amount\":3}]}",
+    "示例：覆盖内置 MSN(20002)。梅西 158023 / 苏亚雷斯 176580 / 内马尔 190871，1/2/3 人 +1/+2/+5 OVR，FW 射门 +3、盘带 +2。放到 overrides 的 \"20002\"：",
+    "{\"name\":\"MSN 加强\",\"description\":\"梅西+苏亚雷斯+内马尔\",\"match\":{\"players\":[158023,176580,190871]},\"tiers\":[[1,1,1],[2,2,2],[3,3,5]],\"boosts\":[{\"target\":\"fw\",\"stat\":\"finishing\",\"amount\":3},{\"target\":\"fw\",\"stat\":\"dribbling\",\"amount\":2}]}",
+    "坏配置会整份拒绝：文件不变，服务端打印告警并回退到代码基础 + 后台自定义色。客户端登录时只拉一次 /static/info/teamcolor，改完列表要重新登录才看得见全套变化。",
+    "feature 是球员组合专用类型：和 special 一样按 match 选出卡集，但走客户端独立的 feature 通道，能和国家队/俱乐部/special 加成叠加（普通色每人只生效一个）。",
+    "feature 的 teamid 不用填，服务端自动用配置编号；球员组合新增按钮默认就是 feature。"
+  ],
+  "disabled": [
+    20028,
+    20029
+  ],
+  "overrides": {
+    "17": {
+      "tiers": [
+        [
+          5,
+          6,
+          1
+        ],
+        [
+          7,
+          8,
+          2
+        ],
+        [
+          9,
+          11,
+          3
+        ]
+      ]
+    }
+  },
+  "add": [
+    {
+      "id": 80001,
+      "type": "nation",
+      "teamid": "155",
+      "name": "中国国家队",
+      "description": "该国家的球员",
+      "match": {
+        "nations": [
+          155
+        ]
+      },
+      "tiers": [
+        [
+          5,
+          6,
+          1
+        ],
+        [
+          7,
+          8,
+          2
+        ],
+        [
+          9,
+          10,
+          3
+        ],
+        [
+          11,
+          11,
+          4
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "df",
+          "stat": "standingtackle",
+          "amount": 3
+        },
+        {
+          "target": "mf",
+          "stat": "longshots",
+          "amount": 4
+        },
+        {
+          "target": "fw",
+          "stat": "shotpower",
+          "amount": 4
+        }
+      ]
+    },
+    {
+      "id": 80002,
+      "type": "feature",
+      "name": "绿军归来",
+      "description": "张稀哲、邵佳一、杨晨、张呈栋",
+      "match": {
+        "players": [
+          221820,
+          137362,
+          999802,
+          182409
+        ]
+      },
+      "tiers": [
+        [
+          3,
+          4,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "positioning",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "aggression",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "id": 80003,
+      "type": "feature",
+      "name": "绿色旋风",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          3,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "balance",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          124375,
+          169195,
+          195086
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80004,
+      "type": "feature",
+      "teamid": "80004",
+      "name": "圣鲁迅公园守护者",
+      "description": "圣鲁迅公园守护者",
+      "tiers": [
+        [
+          3,
+          5,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "acceleration",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "finishing",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          177134,
+          196147,
+          169051,
+          137494,
+          143001
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80005,
+      "type": "feature",
+      "teamid": "80005",
+      "name": "狂放蓝魔",
+      "description": "狂放蓝魔",
+      "tiers": [
+        [
+          3,
+          4,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "interceptions",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "stamina",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          999800,
+          999806,
+          222204,
+          222197
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80006,
+      "type": "feature",
+      "teamid": "80006",
+      "name": "烈焰猛虎",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          3,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "curve",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "vision",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          192064,
+          196144,
+          164256
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80007,
+      "type": "feature",
+      "teamid": "80007",
+      "name": "国足新防线",
+      "description": "冯潇霆、张琳芃、梅方、任航",
+      "tiers": [
+        [
+          3,
+          4,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "standingtackle",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "stamina",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          175589,
+          200672,
+          223826,
+          222235
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80008,
+      "type": "feature",
+      "teamid": "80008",
+      "name": "健力三宝",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          3,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "strength",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "agility",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          158318,
+          158292,
+          158805
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80009,
+      "type": "feature",
+      "teamid": "80009",
+      "name": "泰山精神",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "shortpassing",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "headingaccuracy",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          999804,
+          236715,
+          139933
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80010,
+      "type": "feature",
+      "teamid": "80010",
+      "name": "橙色火焰",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "interceptions",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "positioning",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          182224,
+          164376,
+          182464,
+          182412
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80011,
+      "type": "feature",
+      "teamid": "80011",
+      "name": "黄色狂飙",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "acceleration",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          236720,
+          186215,
+          139921,
+          236718
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80012,
+      "type": "feature",
+      "teamid": "80012",
+      "name": "BBC",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "acceleration",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "ballcontrol",
+          "amount": 1
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          20801,
+          173731,
+          165153
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80013,
+      "type": "feature",
+      "teamid": "80013",
+      "name": "MSN",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "dribbling",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "shortpassing",
+          "amount": 1
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          158023,
+          176580,
+          190871
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80014,
+      "type": "feature",
+      "teamid": "80014",
+      "name": "PSG之刃",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "crossing",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "headingaccuracy",
+          "amount": 1
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          41236,
+          183898,
+          179813
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80015,
+      "type": "feature",
+      "teamid": "80015",
+      "name": "蓝桥追梦",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "strength",
+          "amount": 1
+        },
+        {
+          "target": "",
+          "stat": "longshots",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          31432,
+          13732,
+          5471
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80016,
+      "type": "feature",
+      "teamid": "80016",
+      "name": "枪王之王",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "reactions",
+          "amount": 1
+        },
+        {
+          "target": "",
+          "stat": "positioning",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          4000,
+          1625,
+          7826
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80017,
+      "type": "feature",
+      "teamid": "80017",
+      "name": "米兰之魂",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "balance",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "marking",
+          "amount": 1
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          138449,
+          192181,
+          1109
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80018,
+      "type": "feature",
+      "teamid": "80018",
+      "name": "罗贝里",
+      "description": "",
+      "tiers": [
+        [
+          2,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "acceleration",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 1
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          156616,
+          9014
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80019,
+      "type": "feature",
+      "teamid": "80019",
+      "name": "永不独行",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "standingtackle",
+          "amount": 1
+        },
+        {
+          "target": "",
+          "stat": "shortpassing",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          13743,
+          49369,
+          142754,
+          45197
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80020,
+      "type": "feature",
+      "teamid": "80020",
+      "name": "伯纳乌王者",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "shotpower",
+          "amount": 1
+        },
+        {
+          "target": "",
+          "stat": "volleys",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          45661,
+          10264,
+          20801
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80021,
+      "type": "feature",
+      "teamid": "80021",
+      "name": "诺坎普天才",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "finishing",
+          "amount": 1
+        },
+        {
+          "target": "",
+          "stat": "curve",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          5680,
+          4231,
+          28130,
+          158023
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80022,
+      "type": "club",
+      "teamid": "111839",
+      "name": "广州恒大",
+      "description": "",
+      "tiers": [
+        [
+          6,
+          8,
+          1
+        ],
+        [
+          9,
+          10,
+          2
+        ],
+        [
+          11,
+          11,
+          3
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 3
+        },
+        {
+          "target": "",
+          "stat": "longpassing",
+          "amount": 5
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [
+          111839
+        ],
+        "nations": [],
+        "players": [],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80023,
+      "type": "club",
+      "teamid": "111768",
+      "name": "北京国安",
+      "description": "",
+      "tiers": [
+        [
+          6,
+          8,
+          1
+        ],
+        [
+          9,
+          10,
+          2
+        ],
+        [
+          11,
+          11,
+          3
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 4
+        },
+        {
+          "target": "",
+          "stat": "headingaccuracy",
+          "amount": 4
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [
+          111768
+        ],
+        "nations": [],
+        "players": [],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80024,
+      "type": "club",
+      "teamid": "111724",
+      "name": "山东鲁能",
+      "description": "",
+      "tiers": [
+        [
+          6,
+          8,
+          1
+        ],
+        [
+          9,
+          10,
+          2
+        ],
+        [
+          11,
+          11,
+          3
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "finishing",
+          "amount": 3
+        },
+        {
+          "target": "",
+          "stat": "standingtackle",
+          "amount": 4
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [
+          111724
+        ],
+        "nations": [],
+        "players": [],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80025,
+      "type": "club",
+      "teamid": "112537",
+      "name": "贵州人和",
+      "description": "",
+      "tiers": [
+        [
+          6,
+          8,
+          1
+        ],
+        [
+          9,
+          10,
+          2
+        ],
+        [
+          11,
+          11,
+          3
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "agility",
+          "amount": 4
+        },
+        {
+          "target": "",
+          "stat": "aggression",
+          "amount": 5
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [
+          112537
+        ],
+        "nations": [],
+        "players": [],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80026,
+      "type": "club",
+      "teamid": "110955",
+      "name": "上海申花",
+      "description": "",
+      "tiers": [
+        [
+          6,
+          8,
+          1
+        ],
+        [
+          9,
+          11,
+          2
+        ],
+        [
+          11,
+          11,
+          3
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "headingaccuracy",
+          "amount": 4
+        },
+        {
+          "target": "",
+          "stat": "slidingtackle",
+          "amount": 3
+        },
+        {
+          "target": "",
+          "stat": "strength",
+          "amount": 3
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [
+          110955
+        ],
+        "nations": [],
+        "players": [],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80027,
+      "type": "feature",
+      "teamid": "80027",
+      "name": "赤色闪电",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "sprintspeed",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "finishing",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          158309,
+          182427,
+          183997,
+          221445,
+          228017
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80028,
+      "type": "feature",
+      "teamid": "80028",
+      "name": "赤色指挥官",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "longshots",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "ballcontrol",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          181971,
+          221820,
+          182343,
+          202102
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    },
+    {
+      "id": 80029,
+      "type": "feature",
+      "teamid": "80029",
+      "name": "赤色铁卫",
+      "description": "",
+      "tiers": [
+        [
+          3,
+          11,
+          1
+        ]
+      ],
+      "boosts": [
+        {
+          "target": "",
+          "stat": "aggression",
+          "amount": 2
+        },
+        {
+          "target": "",
+          "stat": "slidingtackle",
+          "amount": 2
+        }
+      ],
+      "match": {
+        "seasons": [],
+        "clubs": [],
+        "nations": [],
+        "players": [
+          182409,
+          200672,
+          175589,
+          222235
+        ],
+        "history": true,
+        "special_seasons": false,
+        "stats": {}
+      }
+    }
+  ]
+}

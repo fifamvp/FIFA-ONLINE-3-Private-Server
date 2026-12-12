@@ -15,6 +15,7 @@ before:
                      the guessed accessory assets and the invented boot codes (docs/更衣室.md)
     language_patches.py registry of LANGUAGESTRING overlays: business modules register here,
                      http_config.language_pack() only walks the registry
+    team_colors.py   config/team_colors.json overlay validation/save (code -> config -> admin custom)
 
 Dependency order: tournaments is the leaf; team_picker and cup_api both sit on it, and cup_api
 does not touch the team wheels. A module may reach http_config through `hc` (below), never at

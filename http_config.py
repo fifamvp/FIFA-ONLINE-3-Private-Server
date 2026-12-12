@@ -39,6 +39,7 @@ from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_ma
 from modules import ball_names as _ball_names  # registers ball-name language patch
 from modules import game_settings as _gs
 from modules import language_patches
+from modules import team_colors as _tc_config
 from modules.locker_room import (LR_TICKET_ITEM, ep_lockerroom_itemset, ep_lockerroom_jersey,
                                  lockerroom_items)
 from modules.localization import (LANGUAGE, localize_pack_terms, localize_tuple_table,
@@ -1958,70 +1959,320 @@ def _tc_special_groups(boost, players=5):
     return groups if stat == "ovr" else _tc_boost(groups, boost)
 
 
-@functools.lru_cache(maxsize=None)
-def tc_special_sets():
-    """{special color id: (frozenset of its spids, number of players)}: season colors by card
-    season, the named ones by their condition ("best N": of the Market cards, by rating)."""
-    sets = {}
-    with closing(_db()) as c:
-        rows = c.execute("SELECT spid, playerid FROM players").fetchall()
-        for _, codes in tc_seasons():
-            sets[TC_SEASON + codes[0]] = [(s, p) for s, p in rows if s // 1000000 in codes]
-        for cid, _, cond, _, best in tc_specials():
-            got = c.execute(f"SELECT p.spid, p.playerid FROM players p WHERE {cond} ORDER BY {POSOVR} DESC").fetchall()
-            sets[cid] = [r for r in got if on_market(r[0])][:best] if best else got
-    return {cid: (frozenset(s for s, _ in got), len({p for _, p in got})) for cid, got in sets.items()}
+_TC_BUILD = None
+_TC_STAMP = None
+# Config filters are turned into SQL, so only known columns are accepted.
+TC_MATCH_STATS = set(STAT_COLS) | {"skillmoves", "internationalrep", "height",
+                                   "preferredposition1", "attackingworkrate", "defensiveworkrate"}
 
 
-@functools.lru_cache(maxsize=None)
-def tc_colors():
-    """Every color (GET /static/info/teamcolor teamColors): the generic club / nation ones, the
-    upgrade ones, the named clubs and nations, the season colors and the named specials (one
-    with no card in fifadb is left out)."""
-    own = {cid: name for cid, name, *_ in tc_custom()}
-    key = lambda cid: own.get(cid) or TC_KEYS.get(cid, f"TEAMCOLOR_ATTRIBUTES_TEAM{cid}")
-    club = {"teamcolorid": TC_CLUB, "type": "club", "teamid": -1, "name": key(TC_CLUB),
-            "description": trf("TEAMCOLOR.club.description", "Pemain dari klub yang sama"),
-            "boostgroups": TC_CLUB_GROUPS}
-    nation = {"teamcolorid": TC_NATION, "type": "nation", "teamid": -1, "name": key(TC_NATION),
-              "description": trf("TEAMCOLOR.nation.description", "Pemain dari negara yang sama"),
-              "boostgroups": TC_GROUPS}
-    grades = [{"teamcolorid": cid, "type": "grade", "grade": g, "teamid": -1, "name": name,
-               "description": trf("TEAMCOLOR.grade.description", "Pemain grade +{g} ke atas", g=g),
-               "boostgroups": groups} for cid, g, name, groups in TC_GRADE]
-    clubs = [{"teamcolorid": cid, "type": "club", "teamid": t, "name": key(cid),
-              "description": trf("TEAMCOLOR.namedclub.description", "Pemain klub ini (sekarang atau dulu)"),
-              "boostgroups": _tc_boost(TC_CLUB_GROUPS, b)} for cid, t, b in TC_NAMED_CLUBS]
-    nations = [{"teamcolorid": cid, "type": "nation", "teamid": n, "name": key(cid),
-                "description": trf("TEAMCOLOR.namednation.description", "Pemain dari negara ini"),
-                "boostgroups": _tc_boost(TC_GROUPS, b)} for cid, n, b in TC_NAMED_NATIONS]
-    # a special color's teamid is a STRING: TeamColorController copies teamid to __teamid and hands
-    # the list to native (setTeamColorList); at half time native re-checks the colors (0x94EB70) and
-    # reads a special one's __teamid with asCString -- a number there crashed every second half.
-    sets = tc_special_sets()
-    specials = []
+def _tc_group_tuples(groups):
+    """[{count_min,count_max,boosts}] -> [(lo,hi,ovr amount)] for the overlay's tiers format."""
+    return [(g["count_min"], g["count_max"], g["boosts"][0]["amount"]) for g in groups]
+
+
+def _tc_boosts(boost):
+    """One (target, stat, amount) tuple / dict / list of them -> list of boost dicts."""
+    if not boost:
+        return []
+    items = boost if isinstance(boost, list) else [boost]
+    out = []
+    for b in items:
+        if isinstance(b, dict):
+            out.append({"target": b.get("target", ""), "stat": b.get("stat", "ovr"),
+                        "amount": int(b.get("amount", 0))})
+        else:
+            out.append({"target": b[0], "stat": b[1], "amount": int(b[2])})
+    return [b for b in out if b["amount"]]
+
+
+def _tc_record(cid, ctype, teamid, name, description, tiers=None, boosts=(), source="code",
+               sql=None, match=None, best=0, grade=None):
+    return {"teamcolorid": cid, "type": ctype, "teamid": teamid, "name": name,
+            "description": description, "boostgroups": [], **({"grade": grade} if grade is not None else {}),
+            "_tiers": list(tiers) if tiers else None, "_boosts": _tc_boosts(boosts),
+            "_sql": sql, "_match": match, "_best": best, "source": source}
+
+
+def _tc_base_records():
+    """Layer 1: the current constants, normalized into one record shape."""
+    key = lambda cid: TC_KEYS.get(cid, f"TEAMCOLOR_ATTRIBUTES_TEAM{cid}")
+    out = [
+        _tc_record(TC_CLUB, "club", -1, key(TC_CLUB),
+                   trf("TEAMCOLOR.club.description", "Pemain dari klub yang sama"),
+                   _tc_group_tuples(TC_CLUB_GROUPS), match={"any_club": True}),
+        _tc_record(TC_NATION, "nation", -1, key(TC_NATION),
+                   trf("TEAMCOLOR.nation.description", "Pemain dari negara yang sama"),
+                   _tc_group_tuples(TC_GROUPS), match={"any_nation": True}),
+    ]
+    for cid, g, name, groups in TC_GRADE:
+        out.append(_tc_record(cid, "grade", -1, name,
+                              trf("TEAMCOLOR.grade.description", "Pemain grade +{g} ke atas", g=g),
+                              _tc_group_tuples(groups), grade=g, match={"grade": g}))
+    for cid, t, b in TC_NAMED_CLUBS:
+        out.append(_tc_record(cid, "club", t, key(cid),
+                              trf("TEAMCOLOR.namedclub.description", "Pemain klub ini (sekarang atau dulu)"),
+                              _tc_group_tuples(TC_CLUB_GROUPS), b, match={"clubs": [t], "history": True}))
+    for cid, n, b in TC_NAMED_NATIONS:
+        out.append(_tc_record(cid, "nation", n, key(cid),
+                              trf("TEAMCOLOR.namednation.description", "Pemain dari negara ini"),
+                              _tc_group_tuples(TC_GROUPS), b, match={"nations": [n]}))
     for label, codes in tc_seasons():
         cid = TC_SEASON + codes[0]
         tid, b = TC_SEASON_NAMES.get(codes[0], (None, None))
         name = tid if isinstance(tid, str) else key(tid) if tid else f"Season {label}"
-        specials.append({"teamcolorid": cid, "type": "special", "teamid": str(cid), "name": name,
-                         "description": trf("TEAMCOLOR.season.description", "Pemain season {label}", label=label),
-                         "boostgroups": _tc_special_groups(b) if b else TC_GROUPS})
-    for cid, desc, _, b, _ in tc_specials():
-        if sets[cid][1]:
-            specials.append({"teamcolorid": cid, "type": "special", "teamid": str(cid), "name": key(cid),
-                             "description": desc, "boostgroups": _tc_special_groups(b, min(5, sets[cid][1]))})
-    return [club, nation] + grades + clubs + nations + specials
+        groups = _tc_special_groups(b) if b else TC_GROUPS  # seasons always use 5-player tiers
+        out.append(_tc_record(cid, "special", str(cid), name,
+                              trf("TEAMCOLOR.season.description", "Pemain season {label}", label=label),
+                              _tc_group_tuples(groups), b, match={"seasons": list(codes)}))
+    for cid, desc, cond, b, best in TC_NAMED_SPECIALS:
+        out.append(_tc_record(cid, "special", str(cid), key(cid), tr(desc, desc),
+                              boosts=b, sql=cond, best=best,
+                              match={"seasons": None} if cid in (132, 139) else None))
+    return out
+
+
+def _tc_custom_records():
+    """Layer 3: colors made in admin, still read from hc.CUSTOM_COLORS (unchanged format)."""
+    return [_tc_record(cid, "special", str(cid), name, desc, boosts=b, sql=cond, best=best,
+                       source="custom", match={"seasons": None})
+            for cid, name, desc, cond, b, best in tc_custom()]
+
+
+def tc_match_condition(m):
+    """Structured filters from config/team_colors.json -> SQL on players p. No raw SQL."""
+    m = m or {}
+    parts = []
+    ints = lambda k: [int(x) for x in (m.get(k) or ())]
+    if m.get("seasons"):
+        parts.append(_S(*ints("seasons")))
+    if m.get("clubs"):
+        clubs = ints("clubs")
+        parts.append(_CLUB(*clubs) if m.get("history", True) else f"p.teamid IN ({_in(clubs)})")
+    if m.get("nations"):
+        parts.append(f"p.nationality IN ({_in(ints('nations'))})")
+    if m.get("players"):
+        parts.append(_PIDS(*ints("players")))
+    if m.get("min_ovr"):
+        parts.append(f"{POSOVR} >= {int(m['min_ovr'])}")
+    for stat, minimum in (m.get("stats") or {}).items():
+        if stat in TC_MATCH_STATS:
+            parts.append(f"p.{stat} >= {int(minimum)}")
+    if m.get("special_seasons"):
+        parts.append(_SPECIAL)
+    return " AND ".join(parts) or "1"
+
+
+def _tc_normalize(cid, ctype, teamid, m):
+    """Resolve club/nation teamid from match filters; force special/feature to the color id.
+
+    Config ``add`` entries and ``overrides`` must agree here: a single-club / single-nation
+    color carries that integer id (the client rechecks it at half time), anything broader
+    becomes a special color whose teamid is the color id string. Feature colors are keyed
+    by color id in teamColorSpecials too, so their teamid is never hand-editable.
+    """
+    if ctype in ("club", "nation"):
+        field = "clubs" if ctype == "club" else "nations"
+        single = m.get(field) or []
+        other = (any(m.get(k) for k in ("seasons", "players", "clubs" if field == "nations" else "nations"))
+                 or bool(m.get("min_ovr")) or bool(m.get("stats")) or bool(m.get("special_seasons")))
+        if single and len(single) == 1 and not other:
+            return ctype, int(single[0])
+        if single or other:
+            return "special", str(cid)
+        return ctype, teamid
+    if ctype in ("special", "feature"):
+        return ctype, str(cid)
+    return ctype, teamid
+
+
+def _tc_apply_patch(rec, patch):
+    cid = rec["teamcolorid"]
+    if patch.get("enabled") is False:
+        return None
+    rec["source"] = "config"
+    for src, dst in (("label", "name"), ("name", "name"), ("description", "description")):
+        if src in patch:
+            rec[dst] = str(patch[src])
+    if "grade" in patch:
+        rec["grade"] = int(patch["grade"])
+    if "teamid" in patch:
+        rec["teamid"] = patch["teamid"]
+    if "type" in patch:
+        rec["type"] = str(patch["type"])
+    if "tiers" in patch:
+        rec["_tiers"] = [tuple(t) for t in patch["tiers"]]
+    boosts = patch.get("boosts") or ([patch["boost"]] if patch.get("boost") else None)
+    if boosts is not None:
+        rec["_boosts"] = _tc_boosts(boosts)
+    if "match" in patch:
+        m = dict(patch["match"])
+        rec["_match"] = m
+        rec["_sql"] = None
+    # The client rechecks club/nation colors by a single integer teamid. A multi-team
+    # filter (or one mixing seasons / players) must become a special color with a string
+    # teamid, or native would count a different club at half time. Config entries that
+    # hand-type a teamid are normalized here so two colors can never share one key.
+    rec["type"], rec["teamid"] = _tc_normalize(
+        cid, rec["type"], rec["teamid"], rec.get("_match") or {})
+    return rec
+
+
+def _tc_new_record(p):
+    cid = int(p["id"])
+    ctype = str(p.get("type") or "special")
+    m = dict(p.get("match") or {})
+    # teamid is derived from type + match, never trusted from the form: a nation with a
+    # single id gets that integer, special/feature get the color id as a string. This is
+    # what used to send 80001 as teamid=-1 when the field was left blank.
+    ctype, teamid = _tc_normalize(cid, ctype, p.get("teamid") if "teamid" in p else -1, m)
+    return _tc_record(cid, ctype, teamid,
+                      str(p.get("label") or p.get("name") or f"Team color {cid}"),
+                      str(p.get("description") or p.get("label") or p.get("name") or f"Team color {cid}"),
+                      p.get("tiers"), p.get("boosts") or p.get("boost") or (), source="config",
+                      match=m, best=int((m.get("best") or 0)), grade=p.get("grade"))
+
+
+def _tc_merged_records():
+    raw = _tc_config.read()
+    records = _tc_base_records() + _tc_custom_records()
+    by = {r["teamcolorid"]: r for r in records}
+    disabled = set(int(c) for c in raw.get("disabled") or ())
+    for cid, patch in (raw.get("overrides") or {}).items():
+        cid = int(cid)
+        if cid in disabled:
+            continue
+        rec = _tc_apply_patch(by.get(cid), patch) if cid in by else None
+        if rec is None:
+            disabled.add(cid)
+        elif rec is not by.get(cid):
+            by[cid] = rec
+    for p in raw.get("add") or ():
+        rec = _tc_new_record(p)
+        by[rec["teamcolorid"]] = rec
+        records.append(rec)
+    return [r for r in records if r["teamcolorid"] in by and r["teamcolorid"] not in disabled]
+
+
+def _tc_stamp():
+    def stamp(path):
+        try:
+            s = os.stat(path)
+            return (os.path.abspath(path), s.st_mtime_ns, s.st_size)
+        except OSError:
+            return (os.path.abspath(path), None, None)
+    return (stamp(_tc_config.FILE), stamp(CUSTOM_COLORS))
+
+
+def tc_build():
+    """The one place where the three layers become colors + card sets."""
+    global _TC_BUILD, _TC_STAMP
+    stamp = _tc_stamp()
+    if _TC_BUILD is not None and stamp == _TC_STAMP:
+        return _TC_BUILD
+    defs = _tc_merged_records()
+    sets = {}
+    # A special is matched by the client with `teamColorSpecials[teamid].indexOf(spid)`, so its
+    # teamid is the key of that map and must be unique. Config entries may carry a hand-typed
+    # teamid (the admin form used to default it to the color id); two specials sharing one string
+    # would silently overwrite each other in the payload. The id is authoritative.
+    for r in defs:
+        if r["type"] in ("special", "feature"):
+            r["teamid"] = str(r["teamcolorid"])
+    with closing(_db()) as c:
+        for r in defs:
+            if r["type"] not in ("special", "feature"):
+                continue
+            cid = r["teamcolorid"]
+            cond = r.get("_sql") or tc_match_condition(r.get("_match"))
+            got = c.execute(f"SELECT p.spid, p.playerid FROM players p WHERE {cond} ORDER BY {POSOVR} DESC").fetchall()
+            best = int(r.get("_best") or (r.get("_match") or {}).get("best") or 0)
+            if best:
+                got = [x for x in got if on_market(x[0])][:best]
+            sets[cid] = (frozenset(s for s, _ in got), len({p for _, p in got}))
+    for r in defs:
+        boosts = r.get("_boosts") or []
+        if r["type"] in ("special", "feature"):
+            # A special's first boost sets the OVR top (_tc_special_groups); adding it again
+            # would double the OVR bonus. Extra non-OVR boosts are the tooltip stats.
+            if r.get("_tiers"):
+                groups = _tc_groups(*r["_tiers"])
+            elif boosts:
+                b = boosts[0]
+                groups = _tc_special_groups((b["target"], b["stat"], b["amount"]),
+                                            min(5, sets.get(r["teamcolorid"], ((), 0))[1]))
+                boosts = boosts[1:]
+            else:
+                groups = TC_GROUPS
+            for b in boosts:
+                if b["stat"] != "ovr":
+                    groups = _tc_boost(groups, (b["target"], b["stat"], b["amount"]))
+        else:
+            groups = _tc_groups(*(r.get("_tiers") or _tc_group_tuples(TC_GROUPS)))
+            for b in boosts:
+                groups = _tc_boost(groups, (b["target"], b["stat"], b["amount"]))
+        r["boostgroups"] = groups
+    _TC_BUILD, _TC_STAMP = {"defs": defs, "sets": sets}, stamp
+    return _TC_BUILD
+
+
+def invalidate_team_colors():
+    global _TC_BUILD, _TC_STAMP
+    _TC_BUILD, _TC_STAMP = None, None
+
+
+def tc_defs():
+    """Normalized effective records, including private _match/_boosts/source fields."""
+    return tc_build()["defs"]
+
+
+def tc_special_sets():
+    """{special color id: (frozenset of spids, distinct player count)} after all three layers."""
+    return tc_build()["sets"]
+
+
+def tc_colors():
+    """Client payload from the effective table: only the fields TeamColorController reads.
+    Named specials (including admin ones) with no card are left out, as before; season colors
+    are always listed."""
+    seasons = {TC_SEASON + codes[0] for _, codes in tc_seasons()}
+    sets = tc_special_sets()
+    out = []
+    for r in tc_defs():
+        cid = r["teamcolorid"]
+        if r["type"] in ("special", "feature") and cid not in seasons and not sets.get(cid, ((), 0))[1]:
+            continue
+        out.append({k: v for k, v in r.items() if not k.startswith("_") and k != "source"})
+    return out
+
+
+# admin.save_colors() and the old tests still call .cache_clear() on these; keep the hook.
+tc_special_sets.cache_clear = invalidate_team_colors
+tc_colors.cache_clear = invalidate_team_colors
 
 
 def ep_teamcolor(query, body):
-    """GET /static/info/teamcolor (once per login). A special color lists its cards by spid; only
-    the cards I own are listed (every card would be MBs): one bought later counts on the server
-    at once and gets its boost in the client from the next login."""
+    """GET /static/info/teamcolor (once per login). A special color lists its cards by spid.
+    The client matches `teamColorSpecials[teamid].indexOf(card.spid)` (TeamColorController,
+    availableTeamColor), so a card absent from the list can never activate the color.
+
+    Config-layer specials (80000-80999) are matched by bare playerid across *all* seasons, and
+    the cards a user actually fields in a national/tournament cup are system cards that are never
+    in `owned`: sending only the owned intersection made every configured player combination
+    silently do nothing there. Their sets are small (tens to ~1k spids), so send them whole.
+    Built-in sets can hold 65k spids each (2 MB for all of them) and keep the owned-only filter:
+    a card bought later counts on the server at once and gets its boost from the next login."""
     st = _state()
     owned = {int(p["spid"]) for p in st["teams"].get(str(_default_slot(st)), {}).get("players", [])}
     sets = tc_special_sets()
-    specials = {c["teamid"]: sorted(owned & sets[c["teamcolorid"]][0]) for c in tc_colors() if c["type"] == "special"}
+    lo, hi = _tc_config.CONFIG_MIN, _tc_config.CONFIG_MAX
+    specials = {}
+    for c in tc_colors():
+        if c["type"] not in ("special", "feature"):
+            continue
+        cid = c["teamcolorid"]
+        spids = sets.get(cid, ((), 0))[0]
+        specials[c["teamid"]] = sorted(spids if lo <= cid <= hi else (owned & spids))
     return _json({"teamColors": tc_colors(), "teamColorSpecials": specials})
 
 
@@ -2052,21 +2303,42 @@ def _tc_tier(groups, n):
     return next((i for i, g in enumerate(groups) if g["count_min"] <= n <= g["count_max"]), None)
 
 
+def tc_fits(rec, spid, pid, club, nation, hist, sets):
+    """Whether one card counts for a non-generic color after all three layers."""
+    cid, ctype = rec["teamcolorid"], rec["type"]
+    if ctype in ("special", "feature"):
+        return spid in sets.get(cid, ((), 0))[0]
+    m = rec.get("_match") or {}
+    if ctype == "club":
+        clubs = m.get("clubs") or ([int(rec["teamid"])] if rec["teamid"] not in (-1, None) else [])
+        if not clubs:
+            return False
+        return club in clubs or (m.get("history", True) and any(c in clubs for c in hist.get(pid, ())))
+    if ctype == "nation":
+        nations = m.get("nations") or ([int(rec["teamid"])] if rec["teamid"] not in (-1, None) else [])
+        return nation in nations
+    return False
+
+
 def active_teamcolors(team):
     """team.teamcolors: the colors the starting XI meets, with enough distinct players (as
     TeamColorController.updatePlayerCount counts them): one generic club / nation color per club
     and nation, the named ones, the specials and the upgrade colors."""
     cards, hist = tc_static()
+    defs = tc_defs()
     sets = tc_special_sets()
-    counts, seen = {}, set()
+    generic = {r["teamcolorid"]: r for r in defs if r["teamcolorid"] in (TC_CLUB, TC_NATION)}
+    counts, seen, xi = {}, set(), []
     for p in team["squad"]["positions"]:
         c = cards.get(int(p["spid"])) if p.get("pos", POS_SUB) < POS_SUB else None
         if c is None or c[0] in seen:
             continue
         seen.add(c[0])
         pid, teamid, nation = c
+        spid = int(p["spid"])
+        xi.append((spid, pid, teamid, nation))
         keys = [(TC_CLUB, t) for t in {teamid} | hist.get(pid, set())] + [(TC_NATION, nation)]
-        keys += [("special", cid) for cid, (spids, _) in sets.items() if int(p["spid"]) in spids]
+        keys += [("special", cid) for cid, (spids, _) in sets.items() if spid in spids]
         for k in keys:
             counts[k] = counts.get(k, 0) + 1
     out = []
@@ -2077,24 +2349,29 @@ def active_teamcolors(team):
     own = int(team.get("teamid") or 0)
     for (cid, teamid), n in sorted(((k, n) for k, n in counts.items() if k[0] != "special"),
                                    key=lambda kn: (kn[0][0], kn[0][1] != own, kn[0][1])):
-        i = _tc_tier(TC_CLUB_GROUPS if cid == TC_CLUB else TC_GROUPS, n)
+        rec = generic.get(cid)
+        i = _tc_tier(rec["boostgroups"], n) if rec else None
         if i is not None and teamid > 0:
             out.append({"teamcolorid": cid, "boostindex": i, "teamid": teamid})
-    for c in tc_colors():
-        if c["type"] == "grade" or c["teamid"] == -1:
+    for r in defs:
+        cid, ctype = r["teamcolorid"], r["type"]
+        if ctype == "grade" or (r.get("_match") or {}).get("any_club") or (r.get("_match") or {}).get("any_nation"):
             continue
-        n = counts.get(("special", c["teamcolorid"]) if c["type"] == "special"
-                       else (TC_CLUB if c["type"] == "club" else TC_NATION, c["teamid"]), 0)
-        i = _tc_tier(c["boostgroups"], n)
+        n = (counts.get(("special", cid), 0) if ctype in ("special", "feature") else
+             sum(tc_fits(r, s, pid, club, nation, hist, sets) for s, pid, club, nation in xi))
+        i = _tc_tier(r["boostgroups"], n)
         if i is not None:
             # special colors carry their teamid as a string, like tc_colors()
-            out.append({"teamcolorid": c["teamcolorid"], "boostindex": i, "teamid": c["teamid"]})
+            out.append({"teamcolorid": cid, "boostindex": i, "teamid": r["teamid"]})
     grade = {iid(p): grade_of(p) for p in team["players"]}
-    xi = [grade.get(str(p.get("id") or p["spid"]), 0) for p in team["squad"]["positions"] if p.get("pos", POS_SUB) < POS_SUB]
-    for cid, g, _, groups in TC_GRADE:
-        i = _tc_tier(groups, sum(x >= g for x in xi))
+    xi_grade = [grade.get(str(p.get("id") or p["spid"]), 0)
+                for p in team["squad"]["positions"] if p.get("pos", POS_SUB) < POS_SUB]
+    for r in defs:
+        if r["type"] != "grade":
+            continue
+        i = _tc_tier(r["boostgroups"], sum(x >= int(r["grade"]) for x in xi_grade))
         if i is not None:
-            out.append({"teamcolorid": cid, "boostindex": i, "teamid": -1})
+            out.append({"teamcolorid": r["teamcolorid"], "boostindex": i, "teamid": -1})
     return out
 
 
@@ -2218,7 +2495,7 @@ def xi_ratings(team):
     xi = [(str(s.get("id") or s["spid"]), s["pos"]) for s in team["squad"]["positions"]
           if s.get("pos", POS_SUB) < POS_SUB and str(s.get("id") or s["spid"]) in card]
     stats = card_stats([card[i]["spid"] for i, _ in xi])
-    colors = {c["teamcolorid"]: c for c in tc_colors()}
+    colors = {c["teamcolorid"]: c for c in tc_defs()}
     cards, hist = tc_static()
     sets = tc_special_sets()
     out = {}
@@ -2227,9 +2504,13 @@ def xi_ratings(team):
         spid, grp = int(p["spid"]), "gk" if pos == 0 else "df" if pos <= 8 else "mf" if pos <= 19 else "fw"
         pid, club, nation = cards.get(spid, (None, None, None))
         def fits(e, c):
-            return {"grade": lambda: grade_of(p) >= c["grade"], "nation": lambda: e["teamid"] == nation,
-                    "club": lambda: e["teamid"] in {club} | hist.get(pid, set()),
-                    "special": lambda: spid in sets[c["teamcolorid"]][0]}[c["type"]]()
+            if c["type"] == "grade":
+                return grade_of(p) >= int(c["grade"])
+            if (c.get("_match") or {}).get("any_club"):
+                return e["teamid"] in {club} | hist.get(pid, set())
+            if (c.get("_match") or {}).get("any_nation"):
+                return e["teamid"] == nation
+            return tc_fits(c, spid, pid, club, nation, hist, sets)
         best = {}  # "base" / "grade": (point, boosts)
         for e in team.get("teamcolors") or []:
             c = colors[e["teamcolorid"]]
