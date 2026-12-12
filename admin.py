@@ -56,7 +56,7 @@ def name_col(table):
 
 
 API = {}
-READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop",
+READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "game_settings",
              "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
 hc = None  # the http_config module, set by start() (or by tests)
 
@@ -625,6 +625,48 @@ def prematch_set(p):
     st["matchprefs"] = prefs
     hc._save(st)
     return hc.match_prefs(st)
+
+
+def game_settings_module():
+    """Load the leaf config module by path so the admin API can read/validate/write with the
+    very same schema the server uses at startup (a fresh module also picks up changed defaults).
+    """
+    spec = importlib.util.spec_from_file_location("fo3_gs_admin", os.path.join(HERE, "modules", "game_settings.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def game_settings_page(gs, flat):
+    """Flat value/default maps + the file's own section order for the page to group by."""
+    return {"values": flat, "defaults": gs.defaults(), "groups": gs.groups(), "file": rel(gs.FILE)}
+
+
+@api("game_settings")
+def game_settings(p):
+    """Config on disk (flattened) + built-in defaults; the running process still uses its startup copy."""
+    gs = game_settings_module()
+    return game_settings_page(gs, gs.flatten(gs.read_file()))
+
+
+@api("game_settings_set")
+def game_settings_set(p):
+    """Write the whole config atomically. Values are checked by game_settings' own converters."""
+    if not isinstance(p.get("values"), dict):
+        raise AdminError("e_gs_value", "values")
+    gs = game_settings_module()
+    try:
+        values = gs.save(p["values"])
+    except (TypeError, ValueError) as e:
+        raise AdminError("e_gs_value", str(e))
+    return game_settings_page(gs, values)
+
+
+@api("game_settings_reset")
+def game_settings_reset(p):
+    """Restore the pre-migration defaults from game_settings._SCHEMA (no second defaults file)."""
+    gs = game_settings_module()
+    return game_settings_page(gs, gs.save(gs.defaults()))
 
 
 def koth_text(tree):
@@ -2153,7 +2195,8 @@ I18N = {
     "id": dict(
         ep_balance="Saldo EP", language="Bahasa", menu="Menu admin",
         nav_ringkasan="Ringkasan", nav_pemain="Pemain klub", nav_tambah="Tambah pemain", nav_item="Pak & Bag", nav_shop="Shop",
-        nav_harian="Hadiah harian", nav_scout="Scout", nav_log="Log server",
+        nav_harian="Hadiah harian", nav_scout="Scout", nav_log="Log server", nav_settings="Pengaturan game",
+        gs_title="Pengaturan game", gs_lead="Nilai saat server dijalankan. Simpan menulis config/game_settings.json sekarang; server yang berjalan masih memakai nilai lama sampai di-restart (play.bat).", gs_file="File: {0}", gs_default="Bawaan: {0}", gs_group_match="Pertandingan", gs_group_status="Cedera & stamina", gs_group_exp="Exp pemain & rating", gs_group_econ="Upgrade & ekonomi", gs_reset_confirm="Kembalikan semua pengaturan ke bawaan?", gs_saved="Pengaturan game disimpan. Restart server untuk menerapkannya.", gs_reset_done="Pengaturan game dikembalikan ke bawaan. Restart server untuk menerapkannya.", e_gs_value="Nilai pengaturan tidak valid: {0}", gs_hint_int="Bilangan bulat", gs_hint_float="Desimal", gs_hint_bool="Centang untuk mengaktifkan", gs_hint_map="Format: kunci:nilai, dipisah titik koma", gs_hint_list="Format: angka dipisah koma", gs_reset="Kembalikan ke bawaan", gs_col_setting="Pengaturan", gs_col_value="Nilai", gs_col_note="Catatan", gs_format="Format: {0}", gs_group_Match="Pertandingan", gs_group_Player="Pemain", gs_group_Tournaments="Turnamen", gs_group_Ehancement="Peningkatan", gs_group_User="Pengguna", gs_lbl_HALF_LENGTH="Durasi babak", gs_lbl_INJURY_ENABLED="Aktifkan cedera", gs_lbl_STAMINA_ENABLED="Aktifkan stamina", gs_lbl_LEAGUE_PLAYED_RECOVERY="Pemulihan liga (main)", gs_lbl_LEAGUE_RESTED_RECOVERY="Pemulihan liga (istirahat)", gs_lbl_CUP_PLAYED_RECOVERY="Pemulihan piala (main)", gs_lbl_CUP_RESTED_RECOVERY="Pemulihan piala (istirahat)", gs_lbl_INJURY_REST_MATCHES="Rentang istirahat per tingkat cedera", gs_lbl_STAMINA_REST_GAIN="Pemulihan stamina saat istirahat", gs_lbl_CPU_STAMINA_MIN="Stamina minimum CPU", gs_lbl_CPU_STAMINA_MAX="Stamina maksimum CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="Bobot tingkat kondisi", gs_lbl_CONDITION_GRADE_FIXED="Tingkat kondisi tetap (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Faktor EXP cadangan", gs_lbl_PLAYER_RATING_BASE="Dasar EXP rating", gs_lbl_ENHANCE_RATE="Peluang upgrade", gs_lbl_ES_BOOST="Bonus boost upgrade", gs_lbl_ES_RESTORE="Kegagalan pulihkan grade", gs_lbl_START_EP="EP awal manajer baru", gs_lvl_enhance="Level peningkatan {0}", gs_lvl_injury="Tingkat cedera {0}", gs_lvl_condition="Tingkat kondisi {0}", gs_min="Minimum", gs_max="Maksimum", gs_hint_range="Format: isi batas bawah dan atas", gs_grade_5="Sangat baik", gs_grade_2="Baik", gs_grade_0="Normal", gs_grade_n2="Buruk", gs_grade_n5="Sangat buruk", gs_fixed_off="Nonaktif (acak)",
         status_default="Perubahan langsung tersimpan di server; game menampilkannya setelah dibuka ulang atau setelah layar klub dimuat ulang.",
         sum_title="Ringkasan klub", sum_lead="Keadaan akun di server sekarang.", ep_title="Saldo EP", amount="Jumlah",
         ep_add="Tambah EP", ep_sub="Kurangi EP", ep_set="Jadikan saldo ini", coach_line="{0}, tim {1}",
@@ -2248,7 +2291,8 @@ I18N = {
     "en": dict(
         ep_balance="EP balance", language="Language", menu="Admin menu",
         nav_ringkasan="Overview", nav_pemain="Club players", nav_tambah="Add players", nav_item="Packs & Bag", nav_shop="Shop",
-        nav_harian="Daily rewards", nav_scout="Scouts", nav_log="Server log",
+        nav_harian="Daily rewards", nav_scout="Scouts", nav_log="Server log", nav_settings="Game settings",
+        gs_title="Game settings", gs_lead="Startup values for the server process. Saving writes config/game_settings.json at once; the running server keeps its old values until restarted (play.bat).", gs_file="File: {0}", gs_default="Default: {0}", gs_group_match="Match", gs_group_status="Injury & stamina", gs_group_exp="Player exp & rating", gs_group_econ="Upgrades & economy", gs_reset_confirm="Restore all settings to their defaults?", gs_saved="Game settings saved. Restart the server to apply them.", gs_reset_done="Game settings restored to defaults. Restart the server to apply them.", e_gs_value="Invalid setting: {0}", gs_hint_int="Whole number", gs_hint_float="Decimal number", gs_hint_bool="Tick to enable", gs_hint_map="Format: key:value, separated by semicolons", gs_hint_list="Format: numbers separated by commas", gs_reset="Restore defaults", gs_col_setting="Setting", gs_col_value="Value", gs_col_note="Note", gs_format="Format: {0}", gs_group_Match="Match", gs_group_Player="Player", gs_group_Tournaments="Tournaments", gs_group_Ehancement="Enhancement", gs_group_User="User", gs_lbl_HALF_LENGTH="Half length", gs_lbl_INJURY_ENABLED="Enable injuries", gs_lbl_STAMINA_ENABLED="Enable stamina", gs_lbl_LEAGUE_PLAYED_RECOVERY="League recovery after playing", gs_lbl_LEAGUE_RESTED_RECOVERY="League recovery when resting", gs_lbl_CUP_PLAYED_RECOVERY="Cup recovery after playing", gs_lbl_CUP_RESTED_RECOVERY="Cup recovery when resting", gs_lbl_INJURY_REST_MATCHES="Rest matches by injury grade", gs_lbl_STAMINA_REST_GAIN="Stamina gain when resting", gs_lbl_CPU_STAMINA_MIN="CPU stamina minimum", gs_lbl_CPU_STAMINA_MAX="CPU stamina maximum", gs_lbl_CONDITION_GRADE_WEIGHTS="Condition grade weights", gs_lbl_CONDITION_GRADE_FIXED="Fixed condition grade (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Substitute EXP factor", gs_lbl_PLAYER_RATING_BASE="Rating EXP base", gs_lbl_ENHANCE_RATE="Enhancement rates", gs_lbl_ES_BOOST="Enhancement boost bonus", gs_lbl_ES_RESTORE="Failures to restore grade", gs_lbl_START_EP="New manager starting EP", gs_lvl_enhance="Enhancement level {0}", gs_lvl_injury="Injury grade {0}", gs_lvl_condition="Condition grade {0}", gs_min="Min", gs_max="Max", gs_hint_range="Format: enter the lower and upper bounds", gs_grade_5="Excellent", gs_grade_2="Good", gs_grade_0="Average", gs_grade_n2="Poor", gs_grade_n5="Terrible", gs_fixed_off="Off (random)",
         status_default="Changes are saved on the server at once; the game shows them after a restart or when the club screen reloads.",
         sum_title="Club overview", sum_lead="The account on the server right now.", ep_title="EP balance", amount="Amount",
         ep_add="Add EP", ep_sub="Take EP", ep_set="Set the balance to this", coach_line="{0}, club {1}",
@@ -2344,7 +2388,8 @@ I18N = {
         lang_name="简体中文", locale="zh-CN",
         ep_balance="EP 余额", language="语言", menu="管理菜单",
         nav_ringkasan="概览", nav_pemain="俱乐部球员", nav_tambah="添加球员", nav_item="卡包与 Bag", nav_shop="商城",
-        nav_harian="每日奖励", nav_scout="球探", nav_log="服务器日志",
+        nav_harian="每日奖励", nav_scout="球探", nav_log="服务器日志", nav_settings="游戏设置",
+        gs_title="游戏设置", gs_lead="这里是服务器启动时的设置。保存会立即写入 config/game_settings.json；正在运行的服务器仍用旧值，需重启（play.bat）后生效。", gs_file="配置文件：{0}", gs_default="默认：{0}", gs_group_match="比赛", gs_group_status="受伤与体力", gs_group_exp="球员经验与评分", gs_group_econ="强化与经济", gs_reset_confirm="确定把所有设置恢复为默认值吗？", gs_saved="游戏设置已保存，重启服务器后生效。", gs_reset_done="游戏设置已恢复默认，重启服务器后生效。", e_gs_value="设置值无效：{0}", gs_hint_int="整数", gs_hint_float="小数", gs_hint_bool="勾选启用", gs_hint_map="格式：键:值，用分号分隔", gs_hint_list="格式：数字用逗号分隔", gs_reset="恢复默认", gs_col_setting="设置项", gs_col_value="当前值", gs_col_note="备注", gs_format="格式：{0}", gs_group_Match="比赛", gs_group_Player="球员", gs_group_Tournaments="赛事", gs_group_Ehancement="强化", gs_group_User="用户", gs_lbl_HALF_LENGTH="半场时长", gs_lbl_INJURY_ENABLED="启用受伤", gs_lbl_STAMINA_ENABLED="启用体力", gs_lbl_LEAGUE_PLAYED_RECOVERY="联赛出场体力恢复", gs_lbl_LEAGUE_RESTED_RECOVERY="联赛轮空体力恢复", gs_lbl_CUP_PLAYED_RECOVERY="杯赛出场体力恢复", gs_lbl_CUP_RESTED_RECOVERY="杯赛轮空体力恢复", gs_lbl_INJURY_REST_MATCHES="受伤等级休息场次区间", gs_lbl_STAMINA_REST_GAIN="未出场体力恢复（其他赛制）", gs_lbl_CPU_STAMINA_MIN="CPU 体力下限（百分比）", gs_lbl_CPU_STAMINA_MAX="CPU 体力上限（百分比）", gs_lbl_CONDITION_GRADE_WEIGHTS="状态等级权重", gs_lbl_CONDITION_GRADE_FIXED="固定状态等级（调试）", gs_lbl_PLAYER_SUB_EXP_FACTOR="替补经验系数", gs_lbl_PLAYER_RATING_BASE="评分经验基准", gs_lbl_ENHANCE_RATE="强化成功率", gs_lbl_ES_BOOST="强化 boost 加成", gs_lbl_ES_RESTORE="掉级恢复所需失败次数", gs_lbl_START_EP="新经理初始 EP", gs_lvl_enhance="强化等级 {0}", gs_lvl_injury="受伤等级 {0}", gs_lvl_condition="状态等级 {0}", gs_min="最少场次", gs_max="最多场次", gs_hint_range="格式：分别填写下限和上限", gs_grade_5="极佳", gs_grade_2="佳", gs_grade_0="一般", gs_grade_n2="差", gs_grade_n5="极差", gs_fixed_off="关闭（随机）",
         status_default="修改会立即保存到服务器；游戏重新打开或俱乐部界面重新加载后才会显示。",
         sum_title="俱乐部概览", sum_lead="服务器上当前的账号状态。", ep_title="EP 余额", amount="数量",
         ep_add="增加 EP", ep_sub="扣除 EP", ep_set="设为此余额", coach_line="{0}，球队 {1}",
@@ -2440,7 +2485,8 @@ I18N = {
         lang_name="ไทย", locale="th-TH",
         ep_balance="ยอด EP", language="ภาษา", menu="เมนูผู้ดูแล",
         nav_ringkasan="ภาพรวม", nav_pemain="นักเตะในสโมสร", nav_tambah="เพิ่มนักเตะ", nav_item="แพ็คและ Bag", nav_shop="ร้านค้า",
-        nav_harian="รางวัลรายวัน", nav_scout="แมวมอง", nav_log="บันทึกเซิร์ฟเวอร์",
+        nav_harian="รางวัลรายวัน", nav_scout="แมวมอง", nav_log="บันทึกเซิร์ฟเวอร์", nav_settings="ตั้งค่าเกม",
+        gs_title="ตั้งค่าเกม", gs_lead="ค่าเริ่มต้นของเซิร์ฟเวอร์ตอนเริ่มทำงาน การบันทึกจะเขียน config/game_settings.json ทันที เซิร์ฟเวอร์ที่เปิดอยู่ยังใช้ค่าเดิมจนกว่าจะเริ่มใหม่ (play.bat)", gs_file="ไฟล์: {0}", gs_default="ค่าเริ่มต้น: {0}", gs_group_match="แมตช์", gs_group_status="อาการบาดเจ็บและความเหนื่อย", gs_group_exp="EXP และเรตติ้งผู้เล่น", gs_group_econ="การอัปเกรดและเศรษฐกิจ", gs_reset_confirm="คืนค่าทั้งหมดกลับเป็นค่าเริ่มต้นใช่ไหม?", gs_saved="บันทึกการตั้งค่าเกมแล้ว เริ่มเซิร์ฟเวอร์ใหม่เพื่อใช้งาน", gs_reset_done="คืนการตั้งค่าเกมเป็นค่าเริ่มต้นแล้ว เริ่มเซิร์ฟเวอร์ใหม่เพื่อใช้งาน", e_gs_value="ค่าตั้งค่าไม่ถูกต้อง: {0}", gs_hint_int="จำนวนเต็ม", gs_hint_float="จำนวนทศนิยม", gs_hint_bool="ติ๊กเพื่อเปิดใช้งาน", gs_hint_map="รูปแบบ: คีย์:ค่า คั่นด้วยเซมิโคลอน", gs_hint_list="รูปแบบ: ตัวเลขคั่นด้วยจุลภาค", gs_reset="คืนค่าเริ่มต้น", gs_col_setting="การตั้งค่า", gs_col_value="ค่า", gs_col_note="หมายเหตุ", gs_format="รูปแบบ: {0}", gs_group_Match="แมตช์", gs_group_Player="นักเตะ", gs_group_Tournaments="ทัวร์นาเมนต์", gs_group_Ehancement="การอัปเกรด", gs_group_User="ผู้ใช้", gs_lbl_HALF_LENGTH="ความยาวครึ่งแมตช์", gs_lbl_INJURY_ENABLED="เปิดใช้งานอาการบาดเจ็บ", gs_lbl_STAMINA_ENABLED="เปิดใช้งานความเหนื่อย", gs_lbl_LEAGUE_PLAYED_RECOVERY="ฟื้นฟูลีกหลังลงเล่น", gs_lbl_LEAGUE_RESTED_RECOVERY="ฟื้นฟูลีกเมื่อพัก", gs_lbl_CUP_PLAYED_RECOVERY="ฟื้นฟูคัพหลังลงเล่น", gs_lbl_CUP_RESTED_RECOVERY="ฟื้นฟูคัพเมื่อพัก", gs_lbl_INJURY_REST_MATCHES="ช่วงจำนวนแมตช์พักตามระดับอาการบาดเจ็บ", gs_lbl_STAMINA_REST_GAIN="ฟื้นฟูความเหนื่อยเมื่อไม่ได้ลงเล่น", gs_lbl_CPU_STAMINA_MIN="ความเหนื่อยขั้นต่ำของ CPU", gs_lbl_CPU_STAMINA_MAX="ความเหนื่อยสูงสุดของ CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="น้ำหนักระดับสภาพ", gs_lbl_CONDITION_GRADE_FIXED="ระดับสภาพคงที่ (ดีบัก)", gs_lbl_PLAYER_SUB_EXP_FACTOR="ตัวคูณ EXP ตัวสำรอง", gs_lbl_PLAYER_RATING_BASE="ฐาน EXP จากเรตติ้ง", gs_lbl_ENHANCE_RATE="อัตราสำเร็จการอัปเกรด", gs_lbl_ES_BOOST="โบนัส boost การอัปเกรด", gs_lbl_ES_RESTORE="จำนวนครั้งพลาดเพื่อคืนเกรด", gs_lbl_START_EP="EP เริ่มต้นของผู้จัดการใหม่", gs_lvl_enhance="ระดับการอัปเกรด {0}", gs_lvl_injury="ระดับอาการบาดเจ็บ {0}", gs_lvl_condition="ระดับสภาพ {0}", gs_min="ต่ำสุด", gs_max="สูงสุด", gs_hint_range="รูปแบบ: ป้อนค่าต่ำสุดและสูงสุด", gs_grade_5="ดีมาก", gs_grade_2="ดี", gs_grade_0="ปกติ", gs_grade_n2="ไม่ดี", gs_grade_n5="แย่มาก", gs_fixed_off="ปิด (สุ่ม)",
         status_default="การเปลี่ยนแปลงจะบันทึกบนเซิร์ฟเวอร์ทันที เกมจะแสดงผลหลังเปิดใหม่หรือเมื่อโหลดหน้าสโมสรใหม่",
         sum_title="ภาพรวมสโมสร", sum_lead="สถานะบัญชีบนเซิร์ฟเวอร์ตอนนี้", ep_title="ยอด EP", amount="จำนวน",
         ep_add="เพิ่ม EP", ep_sub="ลด EP", ep_set="ตั้งยอดเป็นค่านี้", coach_line="{0}, ทีม {1}",
@@ -2536,7 +2582,8 @@ I18N = {
         lang_name="Tiếng Việt", locale="vi-VN",
         ep_balance="Số dư EP", language="Ngôn ngữ", menu="Menu quản trị",
         nav_ringkasan="Tổng quan", nav_pemain="Cầu thủ CLB", nav_tambah="Thêm cầu thủ", nav_item="Gói & Bag", nav_shop="Cửa hàng",
-        nav_harian="Quà hằng ngày", nav_scout="Tuyển trạch viên", nav_log="Nhật ký máy chủ",
+        nav_harian="Quà hằng ngày", nav_scout="Tuyển trạch viên", nav_log="Nhật ký máy chủ", nav_settings="Cài đặt game",
+        gs_title="Cài đặt game", gs_lead="Giá trị lúc server khởi động. Lưu sẽ ghi ngay config/game_settings.json; server đang chạy vẫn dùng giá trị cũ cho đến khi khởi động lại (play.bat).", gs_file="Tệp: {0}", gs_default="Mặc định: {0}", gs_group_match="Trận đấu", gs_group_status="Chấn thương & thể lực", gs_group_exp="EXP & đánh giá cầu thủ", gs_group_econ="Nâng cấp & kinh tế", gs_reset_confirm="Khôi phục tất cả cài đặt về mặc định?", gs_saved="Đã lưu cài đặt game. Khởi động lại server để áp dụng.", gs_reset_done="Đã khôi phục cài đặt game về mặc định. Khởi động lại server để áp dụng.", e_gs_value="Giá trị cài đặt không hợp lệ: {0}", gs_hint_int="Số nguyên", gs_hint_float="Số thập phân", gs_hint_bool="Tick để bật", gs_hint_map="Định dạng: khóa:giá trị, cách nhau bằng dấu chấm phẩy", gs_hint_list="Định dạng: các số cách nhau bằng dấu phẩy", gs_reset="Khôi phục mặc định", gs_col_setting="Cài đặt", gs_col_value="Giá trị", gs_col_note="Ghi chú", gs_format="Định dạng: {0}", gs_group_Match="Trận đấu", gs_group_Player="Cầu thủ", gs_group_Tournaments="Giải đấu", gs_group_Ehancement="Nâng cấp", gs_group_User="Người dùng", gs_lbl_HALF_LENGTH="Thời lượng hiệp", gs_lbl_INJURY_ENABLED="Bật chấn thương", gs_lbl_STAMINA_ENABLED="Bật thể lực", gs_lbl_LEAGUE_PLAYED_RECOVERY="Hồi phục liga sau khi thi đấu", gs_lbl_LEAGUE_RESTED_RECOVERY="Hồi phục liga khi nghỉ", gs_lbl_CUP_PLAYED_RECOVERY="Hồi phục cúp sau khi thi đấu", gs_lbl_CUP_RESTED_RECOVERY="Hồi phục cúp khi nghỉ", gs_lbl_INJURY_REST_MATCHES="Số trận nghỉ theo cấp chấn thương", gs_lbl_STAMINA_REST_GAIN="Hồi phục thể lực khi không thi đấu", gs_lbl_CPU_STAMINA_MIN="Thể lực tối thiểu CPU", gs_lbl_CPU_STAMINA_MAX="Thể lực tối đa CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="Trọng số cấp trạng thái", gs_lbl_CONDITION_GRADE_FIXED="Cố định cấp trạng thái (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Hệ số EXP dự bị", gs_lbl_PLAYER_RATING_BASE="Cơ sở EXP theo đánh giá", gs_lbl_ENHANCE_RATE="Tỷ lệ nâng cấp", gs_lbl_ES_BOOST="Bonus boost nâng cấp", gs_lbl_ES_RESTORE="Số lần thất bại để khôi phục cấp", gs_lbl_START_EP="EP ban đầu cho quản lý mới", gs_lvl_enhance="Cấp nâng cấp {0}", gs_lvl_injury="Cấp chấn thương {0}", gs_lvl_condition="Cấp trạng thái {0}", gs_min="Tối thiểu", gs_max="Tối đa", gs_hint_range="Định dạng: nhập giới hạn dưới và trên", gs_grade_5="Rất tốt", gs_grade_2="Tốt", gs_grade_0="Bình thường", gs_grade_n2="Kém", gs_grade_n5="Rất kém", gs_fixed_off="Tắt (ngẫu nhiên)",
         status_default="Thay đổi được lưu ngay trên máy chủ; game hiển thị sau khi mở lại hoặc khi màn hình CLB tải lại.",
         sum_title="Tổng quan CLB", sum_lead="Trạng thái tài khoản trên máy chủ lúc này.", ep_title="Số dư EP", amount="Số lượng",
         ep_add="Thêm EP", ep_sub="Trừ EP", ep_set="Đặt số dư bằng số này", coach_line="{0}, đội {1}",
@@ -2632,7 +2679,8 @@ I18N = {
         lang_name="한국어", locale="ko-KR",
         ep_balance="EP 잔액", language="언어", menu="관리자 메뉴",
         nav_ringkasan="개요", nav_pemain="구단 선수", nav_tambah="선수 추가", nav_item="팩 & Bag", nav_shop="상점",
-        nav_harian="출석 보상", nav_scout="스카우트", nav_log="서버 로그",
+        nav_harian="출석 보상", nav_scout="스카우트", nav_log="서버 로그", nav_settings="게임 설정",
+        gs_title="게임 설정", gs_lead="서버 시작 시 사용하는 값입니다. 저장하면 config/game_settings.json에 바로 기록되며, 실행 중인 서버는 다시 시작할 때까지(play.bat) 이전 값을 사용합니다.", gs_file="파일: {0}", gs_default="기본값: {0}", gs_group_match="경기", gs_group_status="부상 & 스태미나", gs_group_exp="선수 경험치 & 평점", gs_group_econ="강화 & 경제", gs_reset_confirm="모든 설정을 기본값으로 되돌릴까요?", gs_saved="게임 설정을 저장했습니다. 적용하려면 서버를 다시 시작하세요.", gs_reset_done="게임 설정을 기본값으로 되돌렸습니다. 적용하려면 서버를 다시 시작하세요.", e_gs_value="잘못된 설정 값: {0}", gs_hint_int="정수", gs_hint_float="소수", gs_hint_bool="체크하면 활성화", gs_hint_map="형식: 키:값, 세미콜론으로 구분", gs_hint_list="형식: 숫자를 쉼표로 구분", gs_reset="기본값 복원", gs_col_setting="설정", gs_col_value="값", gs_col_note="메모", gs_format="형식: {0}", gs_group_Match="경기", gs_group_Player="선수", gs_group_Tournaments="대회", gs_group_Ehancement="강화", gs_group_User="사용자", gs_lbl_HALF_LENGTH="하프 경기 시간", gs_lbl_INJURY_ENABLED="부상 활성화", gs_lbl_STAMINA_ENABLED="스태미나 활성화", gs_lbl_LEAGUE_PLAYED_RECOVERY="리그 출전 후 회복", gs_lbl_LEAGUE_RESTED_RECOVERY="리그 휴식 시 회복", gs_lbl_CUP_PLAYED_RECOVERY="컵 출전 후 회복", gs_lbl_CUP_RESTED_RECOVERY="컵 휴식 시 회복", gs_lbl_INJURY_REST_MATCHES="부상 등급별 휴식 경기 수", gs_lbl_STAMINA_REST_GAIN="미출전 시 스태미나 회복", gs_lbl_CPU_STAMINA_MIN="CPU 최소 스태미나", gs_lbl_CPU_STAMINA_MAX="CPU 최대 스태미나", gs_lbl_CONDITION_GRADE_WEIGHTS="컨디션 등급 가중치", gs_lbl_CONDITION_GRADE_FIXED="컨디션 등급 고정(디버그)", gs_lbl_PLAYER_SUB_EXP_FACTOR="교체 선수 EXP 계수", gs_lbl_PLAYER_RATING_BASE="평점 EXP 기준", gs_lbl_ENHANCE_RATE="강화 성공률", gs_lbl_ES_BOOST="강화 boost 보너스", gs_lbl_ES_RESTORE="등급 복구 필요 실패 횟수", gs_lbl_START_EP="새 감독 시작 EP", gs_lvl_enhance="강화 등급 {0}", gs_lvl_injury="부상 등급 {0}", gs_lvl_condition="컨디션 등급 {0}", gs_min="최소", gs_max="최대", gs_hint_range="형식: 하한과 상한을 입력", gs_grade_5="매우 좋음", gs_grade_2="좋음", gs_grade_0="보통", gs_grade_n2="나쁨", gs_grade_n5="매우 나쁨", gs_fixed_off="끄기(무작위)",
         status_default="변경 사항은 서버에 바로 저장됩니다. 게임에는 다시 실행하거나 구단 화면을 다시 불러온 뒤 표시됩니다.",
         sum_title="구단 개요", sum_lead="지금 서버에 있는 계정 상태입니다.", ep_title="EP 잔액", amount="수량",
         ep_add="EP 추가", ep_sub="EP 차감", ep_set="이 금액으로 설정", coach_line="{0}, 팀 {1}",

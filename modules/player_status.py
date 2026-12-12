@@ -11,9 +11,9 @@ after the match and ticks the rest counters.
 `hc` is http_config, resolved on first use (see modules/__init__.py): this
 module only needs iid() and _default_slot() from the host, never at import time.
 """
-import os
 import random
 
+from modules import game_settings as _gs
 from modules import hc
 
 # Squad-screen defaults used by owned_team(). Stored instances override them.
@@ -27,19 +27,20 @@ SQUAD_CONDITION_DEFAULT = 1.0
 # 0=一般, -2=差, -5=极差. These are the per-card roll weights (they need not add
 # to 100). Every card on both sides -- the player's own and every CPU opponent
 # -- gets rolled when match_side builds the side.
-CONDITION_GRADE_WEIGHTS = {5: 15, 2: 20, 0: 30, -2: 20, -5: 15}
+CONDITION_GRADE_WEIGHTS = _gs.CONDITION_GRADE_WEIGHTS
 # Highest priority: set this to one of the grades above and every card in every
 # match uses it, ignoring both a saved `conditiongrade` and the roll. None = random.
-# FO3_CONDITION_GRADE_FIXED in the environment does the same without editing the file.
-CONDITION_GRADE_FIXED = os.environ.get("FO3_CONDITION_GRADE_FIXED") or None
+# Configurable in config/game_settings.json; FO3_CONDITION_GRADE_FIXED in the
+# environment overrides it without editing the file.
+CONDITION_GRADE_FIXED = _gs.CONDITION_GRADE_FIXED
 
 # Match-day fitness rules. Client text (NEWS_101 / NEWS_122) counts recovery in
 # MATCHES; the published FO3 guide gives light = no missed match, orange = 1-3
 # matches at 50% stamina, red = 4-7 matches out, and stamina back to full after
 # 2-3 rested matches. Friendly matches consume nothing. Native owns the exact
 # roll, so these are server-side ranges/gains, not a hidden switch.
-INJURY_REST_MATCHES = {0: (0, 0), 1: (0, 0), 2: (1, 3), 3: (4, 7)}
-STAMINA_REST_GAIN = 0.25
+INJURY_REST_MATCHES = _gs.INJURY_REST_MATCHES
+STAMINA_REST_GAIN = _gs.STAMINA_REST_GAIN
 FITNESS_PREFIXES = ("", "ranked", "es2")  # stored club cards: match_side nulls rankedcards for my side
 # Generated cup/national squads have no rankedcard/es2card variants -- the client never reads
 # those fields for a system-provided side. Keep ONE stamina/injury set per cup card instead.
@@ -47,23 +48,23 @@ CUP_FITNESS_PREFIXES = ("",)
 # Liga kickoff recovery: a FRACTION OF THE MISSING bar, restored before each league match.
 # Played the previous round -> 60%, rested -> 80%; s' = s + p*(1-s), capped at 1. No week counter,
 # no round history, and deliberately no env override -- this is a gameplay rule, not a debug knob.
-LEAGUE_PLAYED_RECOVERY = 0.60
-LEAGUE_RESTED_RECOVERY = 0.80
+LEAGUE_PLAYED_RECOVERY = _gs.LEAGUE_PLAYED_RECOVERY
+LEAGUE_RESTED_RECOVERY = _gs.LEAGUE_RESTED_RECOVERY
 # Cup rounds are much closer together than league rounds, so the same rule uses lower percentages.
-CUP_PLAYED_RECOVERY = 0.30
-CUP_RESTED_RECOVERY = 0.50
+CUP_PLAYED_RECOVERY = _gs.CUP_PLAYED_RECOVERY
+CUP_RESTED_RECOVERY = _gs.CUP_RESTED_RECOVERY
 # CPU sides are rebuilt from the roster every match. The server only receives /match/<id>/end for
 # matches the player actually plays, so an AI club's other fixtures can never be tracked. Give
 # each CPU card a one-off random bar at kickoff rather than pretending to accumulate fatigue.
-CPU_STAMINA_MIN = 0.9
-CPU_STAMINA_MAX = 1.0
+CPU_STAMINA_MIN = _gs.CPU_STAMINA_MIN
+CPU_STAMINA_MAX = _gs.CPU_STAMINA_MAX
 
 # Independent switches. Off means: write the DEFAULT instead of the matchStats value -- injuries
 # off clears every injury field and the rest counter, stamina off pins every stamina variant and
-# longTermStamina to 1.0 (an orange injury's 50% cap no longer applies). Gameplay constants only:
-# edit them here when needed, no environment override.
-INJURY_ENABLED = True
-STAMINA_ENABLED = True
+# longTermStamina to 1.0 (an orange injury's 50% cap no longer applies). Both come from
+# config/game_settings.json (restart the server after editing).
+INJURY_ENABLED = _gs.INJURY_ENABLED
+STAMINA_ENABLED = _gs.STAMINA_ENABLED
 
 
 def _recover_fraction(value, fraction):

@@ -37,6 +37,7 @@ from modules.cup_api import (cup_resources, ep_cup_leave, ep_cup_list, ep_cup_ma
 # 更衣室（LOCKERROOMITEM / 造型 / 号码）相关功能已转由 modules/locker_room.py 实现；
 # 下方 #region ... #endregion 里的旧实现仅作留档、不再生效。
 from modules import ball_names as _ball_names  # registers ball-name language patch
+from modules import game_settings as _gs
 from modules import language_patches
 from modules.locker_room import (LR_TICKET_ITEM, ep_lockerroom_itemset, ep_lockerroom_jersey,
                                  lockerroom_items)
@@ -853,8 +854,9 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False):
 
 
 # gamesettings.halfLength, in 1/10 minute per half (the game setting screen shows
-# halfLength/10*2 "menit"): 30 = a 6-minute match.
-HALF_LENGTH = int(os.environ.get("FO3_HALF_LENGTH", "30"))
+# halfLength/10*2 "menit"): 30 = a 6-minute match. From config/game_settings.json;
+# FO3_HALF_LENGTH in the environment still overrides it (handled in game_settings).
+HALF_LENGTH = _gs.HALF_LENGTH
 
 # Pre-match settings (issue #31): stadium, time of day, weather, match length. Native
 # ApplyGameSettings / PopulateGameSettings read gamesettings stadium, tod, weather, halfLength as
@@ -877,7 +879,7 @@ TODS = (1, 3)
 #   all four). Labels: Rank's stepper 3 = "Malam"; Liga/Cup's screen shows 3 as "Salju".
 WEATHERS = (0, 1, 2, 3)
 WEATHERS_RANDOM = (0, 1, 3)  # "random": clear, rain or overcast (snow only when picked)
-HALF_LENGTHS = (30, 40, 50, 60)  # 6, 8, 10, 12 minutes: the Rank stepper's list
+HALF_LENGTHS = (20, 30, 40, 50, 60)  # 4, 6, 8, 10, 12 minutes: the Rank stepper's list
 # balls with a model (data_2.big ball_<id>.rx3; native plays ball 88 for a missing one), a name
 # Ball ids offered in the pre-match picker. Each has a name (BALL_NAME_TYPE<id> in the
 # language pack), a real pre-rendered PNG icon in assets/externalAssets/balls/ and a mesh/texture in the
@@ -2275,7 +2277,7 @@ def team_kit(teamid):
     return {"availables": {k: {"id": teamid << 5 | t} for k, t in (("home", 0), ("away", 1), ("goalie", 2))}}
 
 
-START_EP = 10000000000 # 起步资金
+START_EP = _gs.START_EP  # 起步资金, from config/game_settings.json
 
 # The economy (issue #30, the reporter: "make player prices and player card packs more expensive
 # and realistic ... configurable through the GM Admin Panel"). gamedata/economy.json, set on the
@@ -3415,9 +3417,10 @@ MATCH_REWARD_DEFAULT = {
     "cards": [[30, {"ep": 1000}], [25, {"ep": 3000}], [15, {"ep": 5000}], [8, {"ep": 10000}],
               [10, 92000000], [7, 92000014], [5, 501]]}  # Semua Pemain, '14 Top 200, Lucky EP
 # Player exp: everyone in the 18-man squad gets a share. Unused subs get half the base result exp;
-# starters get 0.5 + rating/10 (rating 5 = baseline, 10 = 1.5x), plus goals/assists. No env knob.
-PLAYER_SUB_EXP_FACTOR = 0.5
-PLAYER_RATING_BASE = 5.0
+# starters get 0.5 + rating/10 (rating 5 = baseline, 10 = 1.5x), plus goals/assists.
+# From config/game_settings.json.
+PLAYER_SUB_EXP_FACTOR = _gs.PLAYER_SUB_EXP_FACTOR
+PLAYER_RATING_BASE = _gs.PLAYER_RATING_BASE
 
 
 def player_exp_factor(report, starter):
@@ -4424,7 +4427,7 @@ def ep_offer_collect(offerid, coupon, query, body):
 # + TeamManagementPlayerEnhancingPopupScreen): two cards of the same player, the lower-grade
 # one (material) is consumed. Buy a second copy on the Market to have a pair.
 # --------------------------------------------------------------------------- #
-ENHANCE_RATE = (1.0, 1.0, 0.81, 0.64, 0.50, 0.26, 0.15, 0.07, 0.04, 0.02, 0)  # +g -> +(g+1) chance
+ENHANCE_RATE = _gs.ENHANCE_RATE  # +g -> +(g+1) chance, from config/game_settings.json
 ENHANCE_DROP_FROM = 5  # a failed upgrade from +5 or higher drops one grade
 
 
@@ -4535,8 +4538,8 @@ def ep_enhance(a, b, boost, guard, query, body):
 #     gives back (usepoint.currency "EP": the popup checks money.ep then; points are free in the Shop).
 # The original numbers were server data; these are ours.
 # --------------------------------------------------------------------------- #
-ES_BOOST = 0.10
-ES_RESTORE = 3  # restoring a dropped grade costs the points of this many failures
+ES_BOOST = _gs.ES_BOOST
+ES_RESTORE = _gs.ES_RESTORE  # restoring a dropped grade costs the points of this many failures
 # GET /static/db/PE2STATICVALUES. The popup's constructor reads all three keys (a missing one
 # threw #1010 there, so the popup came up half-built with dead buttons): bonus.use = the point
 # boost in 1/100 %; simplify_step.use = cards cheaper than this restore without the button

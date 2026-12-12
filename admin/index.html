@@ -78,6 +78,34 @@
   .chip.t2 { background: #6b5a1a; color: #fbe7a1; }
   .chip.new { background: var(--gold); color: var(--gold-ink); } .chip.changed { background: #2563c6; color: #fff; }
   .muted { color: var(--mute); }
+  /* Game settings: sub-tabs + cards (no raw variable names on the page) */
+  .gs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+  .gs-card { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; }
+  .gs-card > label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
+  .gs-card input[type=text], .gs-card select, .gs-level input[type=text], .gs-level select,
+  .gs-range-grid input[type=text] { width: min(280px, 100%); font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+  .gs-card input[type=checkbox] { width: 18px; height: 18px; }
+  .gs-note { color: var(--mute); font-size: 12px; line-height: 1.5; margin-top: 6px; }
+  .gs-block { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; margin-bottom: 12px; }
+  .gs-block h3 { margin: 0 0 8px; font-size: 15px; }
+  .gs-levels { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; }
+  .gs-level { display: grid; grid-template-columns: minmax(104px, 1fr) 110px; align-items: center; gap: 8px; }
+  .gs-level .gs-note { grid-column: 1 / -1; margin-top: 0; }
+  .gs-levels-weights { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  .gs-levels-weights .gs-level { grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+  .gs-levels-weights .gs-level > span { text-align: center; }
+  .gs-levels-weights .gs-level input[type=text] { width: 100%; text-align: center; }
+  .gs-levels-weights .gs-level .gs-note { grid-column: 1; text-align: center; }
+  .gs-range-grid { display: grid; gap: 6px 10px; align-items: center; overflow-x: auto; }
+  .gs-range-grid input[type=text] { width: 100%; }
+  .gs-range-label { color: var(--mute); font-size: 12px; white-space: nowrap; }
+  .gs-range-head { text-align: center; font-weight: 600; }
+  .gs-range-head .gs-note { text-align: center; margin-top: 2px; }
+  #gsTabs { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: var(--radius);
+            background: #172430; overflow: hidden; }
+  #gsTabs button { border-right: 1px solid var(--line); }
+  #gsTabs button:last-child { border-right: 0; }
+  #gsTabs button[aria-selected="true"] { background: #243443; }
 
   .status { position: sticky; top: 0; z-index: 2; margin: -20px -24px 16px; padding: 8px 24px; min-height: 36px;
             background: #172430; border-bottom: 1px solid var(--line); color: var(--mute); }
@@ -163,6 +191,7 @@
 <div class="shell">
   <nav role="tablist" data-i18n-aria="menu">
     <button role="tab" data-tab="ringkasan" aria-selected="true" data-i18n="nav_ringkasan"></button>
+    <button role="tab" data-tab="gamesettings" data-i18n="nav_settings"></button>
     <button role="tab" data-tab="pemain" data-i18n="nav_pemain"></button>
     <button role="tab" data-tab="tambah" data-i18n="nav_tambah"></button>
     <button role="tab" data-tab="item" data-i18n="nav_item"></button>
@@ -195,6 +224,18 @@
         <button class="b" data-mode="sub" data-i18n="ep_sub"></button>
         <button class="b" data-mode="set" data-i18n="ep_set"></button>
       </form>
+    </section>
+
+    <section id="gamesettings" hidden>
+      <h2 data-i18n="gs_title"></h2>
+      <p class="lead" data-i18n="gs_lead"></p>
+      <p class="muted" id="gsFile"></p>
+      <div class="row">
+        <button class="b primary" id="gsSave" data-i18n="save"></button>
+        <button class="b danger" id="gsReset" data-i18n="gs_reset"></button>
+      </div>
+      <div class="seg" id="gsTabs" role="tablist"></div>
+      <div id="gsPanes"></div>
     </section>
 
     <section id="pemain" hidden>
@@ -716,6 +757,176 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const SCOUT_NAMES = {default_A01: "Scout Amatir", default_B01: "Scout Profesional", igr: "Scout Cyberindo (PC)", vip: "Scout Spesial VIP",
                      event: "Scout Khusus (event)", vvip: "VVIP Scout"};
 const QUEST_KEY = {require_value: "q_value", require_grade: "q_grade", require_grade_count: "q_count", require_season: "q_season", require_season_count: "q_count"};
+// config/game_settings.json: input kinds live here; section order comes from the server.
+// "levels"/"weights"/"range" render one input per grade and are reassembled on save.
+const GS_KINDS = {
+  HALF_LENGTH: "int", INJURY_ENABLED: "bool", STAMINA_ENABLED: "bool",
+  LEAGUE_PLAYED_RECOVERY: "float", LEAGUE_RESTED_RECOVERY: "float",
+  CUP_PLAYED_RECOVERY: "float", CUP_RESTED_RECOVERY: "float",
+  INJURY_REST_MATCHES: "range", STAMINA_REST_GAIN: "float",
+  CPU_STAMINA_MIN: "float", CPU_STAMINA_MAX: "float",
+  CONDITION_GRADE_WEIGHTS: "weights", CONDITION_GRADE_FIXED: "optint",
+  PLAYER_SUB_EXP_FACTOR: "float", PLAYER_RATING_BASE: "float",
+  ENHANCE_RATE: "levels", ES_BOOST: "float", ES_RESTORE: "int", START_EP: "int",
+};
+const GS_HALF_LENGTHS = [20, 30, 40, 50, 60];  // 4/6/8/10/12 minutes (value / 5)
+const GS_CONDITION_GRADES = [5, 2, 0, -2, -5];
+let gsTab = null;
+function gsGradeKey(level) { return "gs_grade_" + String(level).replace("-", "n"); }
+function gsGradeLabel(level) {
+  const key = gsGradeKey(level), s = t(key);
+  return s === key ? String(level) : s;
+}
+function gsGroupLabel(name) {
+  const k = "gs_group_" + name, s = t(k);
+  return s === k ? name : s;
+}
+function gsGroups(d) {
+  return (d.groups || []).map(g => ({name: g.name,
+    keys: g.keys.filter(k => k in GS_KINDS)})).filter(g => g.keys.length);
+}
+function gsText(v) {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (Array.isArray(v)) return v.join(", ");
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}:${Array.isArray(x) ? x.join("-") : x}`).join("; ");
+  return String(v);
+}
+function gsNum(s, key, integer) {
+  const n = Number(s);
+  if (s === "" || !Number.isFinite(n) || (integer && !Number.isInteger(n))) throw new Error(t("e_gs_value", key));
+  return n;
+}
+function gsNumberKeys(cur, def, ascending) {
+  const keys = [];
+  for (const src of [def, cur]) {
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    for (const k of Object.keys(src)) if (/^-?\d+$/.test(k) && !keys.includes(k)) keys.push(k);
+  }
+  return keys.sort((a, b) => ascending ? Number(a) - Number(b) : Number(b) - Number(a));
+}
+function gsNote(text) { return `<div class="gs-note">${esc(text)}</div>`; }
+function gsFieldInput(key, kind, v, attrs = "") {
+  if (kind === "bool") return `<input type="checkbox" data-gs="${key}"${v ? " checked" : ""}${attrs}>`;
+  return `<input type="text" data-gs="${key}"${attrs} value="${esc(gsText(v))}">`;
+}
+function gsSimpleHtml(key, d) {
+  const kind = GS_KINDS[key], v = d.values[key] ?? d.defaults[key], def = d.defaults[key];
+  let input, defText;
+  if (key === "HALF_LENGTH") {
+    const cur = Number(v);
+    const opts = [...new Set([...GS_HALF_LENGTHS, cur])].sort((a, b) => a - b);
+    input = `<select data-gs="${key}">` + opts.map(n =>
+      `<option value="${n}"${n === cur ? " selected" : ""}>${esc(t("pm_minutes", n / 5))}</option>`).join("") + `</select>`;
+    defText = t("pm_minutes", Number(def) / 5);
+  } else if (key === "CONDITION_GRADE_FIXED") {
+    const cur = v === null || v === undefined ? "" : String(v);
+    const opts = [["", t("gs_fixed_off")], ...GS_CONDITION_GRADES.map(g => [String(g), gsGradeLabel(g)])];
+    input = `<select data-gs="${key}">` + opts.map(([val, label]) =>
+      `<option value="${val}"${val === cur ? " selected" : ""}>${esc(label)}</option>`).join("") + `</select>`;
+    defText = def === null || def === undefined ? t("gs_fixed_off") : gsText(def);
+  } else {
+    input = gsFieldInput(key, kind, v);
+    defText = gsText(def);
+  }
+  return `<div class="gs-card"><label><span>${esc(t("gs_lbl_" + key))}</span>${input}</label>`
+    + gsNote(t("gs_default", defText)) + `</div>`;
+}
+function gsLevelsHtml(key, d, labelKey, integer) {
+  const defList = Array.isArray(d.defaults[key]) ? d.defaults[key] : [];
+  const curList = Array.isArray(d.values[key]) && d.values[key].length ? d.values[key] : defList;
+  const defMap = d.defaults[key] && typeof d.defaults[key] === "object" && !Array.isArray(d.defaults[key]) ? d.defaults[key] : {};
+  const curMap = d.values[key] && typeof d.values[key] === "object" && !Array.isArray(d.values[key]) ? d.values[key] : {};
+  const levels = integer ? gsNumberKeys(curMap, defMap, false) : curList.map((_, i) => i);
+  const wide = key === "CONDITION_GRADE_WEIGHTS";
+  const rows = levels.map((level, i) => {
+    const v = integer ? (curMap[level] ?? defMap[level]) : curList[i];
+    const def = integer ? defMap[level] : defList[i];
+    const label = integer ? gsGradeLabel(level) : t(labelKey, level);
+    return `<div class="gs-level"><span>${esc(label)}</span>`
+      + gsFieldInput(key, "text", v, ` data-level="${level}"`)
+      + gsNote(t("gs_default", gsText(def))) + `</div>`;
+  }).join("");
+  return `<section class="gs-block"><h3>${esc(t("gs_lbl_" + key))}</h3>`
+    + `<div class="gs-levels${wide ? " gs-levels-weights" : ""}">${rows}</div></section>`;
+}
+function gsRangeHtml(key, d) {
+  const cur = d.values[key] && typeof d.values[key] === "object" ? d.values[key] : {};
+  const def = d.defaults[key] && typeof d.defaults[key] === "object" ? d.defaults[key] : {};
+  const levels = gsNumberKeys(cur, def, true);
+  const column = (part, title) => levels.map(level => {
+    const v = cur[level] || def[level] || [0, 0];
+    return gsFieldInput(key, "text", part === "lo" ? v[0] : v[1],
+      ` data-level="${level}" data-part="${part}" title="${esc(title)}"`);
+  }).join("");
+  const heads = levels.map(k => {
+    const f = def[k] || [0, 0];
+    return `<div class="gs-range-head">${esc(t("gs_lvl_injury", k))}`
+      + gsNote(t("gs_default", `${gsText(f[0])}-${gsText(f[1])}`)) + `</div>`;
+  }).join("");
+  const grid = `<div class="gs-range-grid" style="grid-template-columns: 96px repeat(${levels.length}, minmax(110px, 1fr))">`
+    + `<div></div>${heads}`
+    + `<div class="gs-range-label">${esc(t("gs_min"))}</div>${column("lo", t("gs_min"))}`
+    + `<div class="gs-range-label">${esc(t("gs_max"))}</div>${column("hi", t("gs_max"))}`
+    + `</div>`;
+  return `<section class="gs-block"><h3>${esc(t("gs_lbl_" + key))}</h3>${grid}</section>`;
+}
+function gsFieldHtml(key, d) {
+  const kind = GS_KINDS[key];
+  if (kind === "levels") return gsLevelsHtml(key, d, "gs_lvl_enhance", false);
+  if (kind === "weights") return gsLevelsHtml(key, d, "gs_lvl_condition", true);
+  if (kind === "range") return gsRangeHtml(key, d);
+  return gsSimpleHtml(key, d);
+}
+function renderGs(d) {
+  $("#gsFile").textContent = t("gs_file", d.file);
+  const groups = gsGroups(d);
+  if (!groups.some(g => g.name === gsTab)) gsTab = groups.length ? groups[0].name : "";
+  $("#gsTabs").innerHTML = groups.map(g => `<button type="button" role="tab" aria-selected="${g.name === gsTab}" data-gs-tab="${esc(g.name)}">${esc(gsGroupLabel(g.name))}</button>`).join("");
+  $("#gsPanes").innerHTML = groups.map(g => `<div class="gs-pane" data-gs-pane="${esc(g.name)}"${g.name === gsTab ? "" : " hidden"}>`
+    + g.keys.map(k => gsFieldHtml(k, d)).join("") + `</div>`).join("");
+  $$("[data-gs-tab]", $("#gsTabs")).forEach(b => b.addEventListener("click", () => {
+    gsTab = b.dataset.gsTab;
+    $$("[data-gs-tab]", $("#gsTabs")).forEach(x => x.setAttribute("aria-selected", x.dataset.gsTab === gsTab));
+    $$(".gs-pane", $("#gsPanes")).forEach(p => p.hidden = p.dataset.gsPane !== gsTab);
+  }));
+}
+function gsCollect(key, kind) {
+  if (kind === "levels") {
+    return $$(`[data-gs="${key}"][data-level]`, $("#gsPanes"))
+      .sort((a, b) => Number(a.dataset.level) - Number(b.dataset.level))
+      .map(el => gsNum(el.value.trim(), key, false));
+  }
+  if (kind === "weights") {
+    const out = {};
+    for (const el of $$(`[data-gs="${key}"][data-level]`, $("#gsPanes"))) out[el.dataset.level] = gsNum(el.value.trim(), key, true);
+    return out;
+  }
+  if (kind === "range") {
+    const out = {};
+    for (const el of $$(`[data-gs="${key}"][data-level]`, $("#gsPanes"))) {
+      const k = el.dataset.level;
+      (out[k] ||= {})[el.dataset.part] = gsNum(el.value.trim(), key, true);
+    }
+    for (const [k, v] of Object.entries(out)) {
+      if (!(v.lo <= v.hi)) throw new Error(t("e_gs_value", key));
+      out[k] = [v.lo, v.hi];
+    }
+    return out;
+  }
+  const el = $(`[data-gs="${key}"]`, $("#gsPanes"));
+  if (!el) throw new Error(key);
+  if (kind === "bool") return el.checked;
+  const s = el.value.trim();
+  if (kind === "int") return gsNum(s, key, true);
+  if (kind === "float") return gsNum(s, key, false);
+  return s === "" || s === "null" ? null : gsNum(s, key, true);
+}
+function readGs() {
+  const values = {};
+  for (const [key, kind] of Object.entries(GS_KINDS)) values[key] = gsCollect(key, kind);
+  return values;
+}
 let packs = [], packsReady, current = "ringkasan";
 
 function applyLang() {
@@ -813,6 +1024,7 @@ const loaders = {
     mrChances();
     renderLadderRewards(await api("ladder_rewards"));
   },
+  async gamesettings() { renderGs(await api("game_settings")); },
   async prematch() {
     const d = await api("prematch");
     const opts = (rows, cur) => rows.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${esc(l)}</option>`).join("");
@@ -1453,6 +1665,16 @@ $("#pmSave").addEventListener("click", () => act(async () => {
                              halfLength: v("#pmLength"), ball: v("#pmBall")});
   await loaders.prematch();
 }, t("pm_saved")));
+
+$("#gsSave").addEventListener("click", () => act(async () => {
+  renderGs(await api("game_settings_set", {values: readGs()}));
+}, t("gs_saved")));
+$("#gsReset").addEventListener("click", () => {
+  if (confirm(t("gs_reset_confirm"))) act(async () => {
+    renderGs(await api("game_settings_reset", {}));
+  }, t("gs_reset_done"));
+});
+
 // the virtual managers' generation: a new crowd (or the first one again) from the server's next start
 function showVmGen(g) {
   $("#vmGen").textContent = t("vm_gen_now", g.gen, fmt(g.count));
