@@ -3703,9 +3703,9 @@ def match_squad_cards(st, stats):
 # players) by result, and the cards [[weight, itemid | {"ep": amount}]] as in shop.json's boxes.
 MATCH_REWARD_FILE = os.path.join(HERE, "gamedata", "match_rewards.json")
 MATCH_REWARD_DEFAULT = {
-    "result": {"win": {"ep": 2000, "coach": 300, "player": 150}, "draw": {"ep": 1000, "coach": 200, "player": 100},
-               "loss": {"ep": 500, "coach": 100, "player": 60}},
-    "cards": [[30, {"ep": 1000}], [25, {"ep": 3000}], [15, {"ep": 5000}], [8, {"ep": 10000}],
+    "result": {"win": {"ep": 200000, "coach": 300, "player": 150}, "draw": {"ep": 100000, "coach": 200, "player": 100},
+               "loss": {"ep": 50000, "coach": 100, "player": 60}},
+    "cards": [[30, {"ep": 100000}], [25, {"ep": 300000}], [15, {"ep": 500000}], [8, {"ep": 1000000}],
               [10, 92000000], [7, 92000014], [5, 501]]}  # Semua Pemain, '14 Top 200, Lucky EP
 # Player exp: everyone in the 18-man squad gets a share. Unused subs get half the base result exp;
 # starters get 0.5 + rating/10 (rating 5 = baseline, 10 = 1.5x), plus goals/assists.
@@ -6476,8 +6476,8 @@ def ep_item_depot(query, body):
 # items [{itemid, count}] expanded via /static/cache/item, players [{spid, grade}]).
 # --------------------------------------------------------------------------- #
 DAILY_FILE = os.path.join(HERE, "gamedata", "daily_rewards.json")
-DAILY_DEFAULT = [{"ep": 10000}, {"ep": 20000}, {"pack": 28007}, {"ep": 30000}, {"pack": 28006},
-                 {"ep": 50000}, {"ep": 100000, "pack": 82214068}]  # day 1..7
+DAILY_DEFAULT = [{"ep": 1000000}, {"ep": 2000000}, {"pack": 28007}, {"ep": 3000000}, {"pack": 28006},
+                 {"ep": 5000000}, {"ep": 10000000, "pack": 82214068}]  # day 1..7
 WIB = 7 * 3600
 
 
@@ -6511,8 +6511,11 @@ def daily_note(st, now=None):
     items = [{**it, "staticdata": item_def(it["itemid"])} for it in reward_items(table[(n - 1) % len(table)])]
     return {**note("event", "reward", {
         "type": "daily", "opts": {"dailytype": "continuous"}, "rewardindex": n - 1, "assets": {}, "items": items,
-        "title": "Hadiah login harian", "messages": {"popup": {"name": "Hadiah login harian", "description":
-            f"Login {n} hari berturut-turut. Hadiahnya sudah masuk Bag (Item saya)."}}}, now), "stackable": True}
+        "title": tr("DAILY.note.title", "Hadiah login harian"),
+        "messages": {"popup": {"name": tr("DAILY.note.title", "Hadiah login harian"),
+            "description": trf("DAILY.note.description",
+                "Login {n} hari berturut-turut. Hadiahnya sudah masuk Bag (Item saya).", n=n)}}},
+        now), "stackable": True}
 
 
 def ep_event_daily(query, body):
@@ -6537,7 +6540,7 @@ def ep_event_daily(query, body):
 # limit.reward. The time is the server's play time (note_activity: request gaps up to PLAYTIME_GAP)
 # since that WIB day began.
 PLAYTIME_FILE = os.path.join(HERE, "gamedata", "playtime_rewards.json")
-PLAYTIME_DEFAULT = [{"minutes": 10, "ep": 10000}, {"minutes": 30, "ep": 30000}, {"minutes": 60, "pack": 28007}]
+PLAYTIME_DEFAULT = [{"minutes": 10, "ep": 1000000}, {"minutes": 30, "ep": 3000000}, {"minutes": 60, "pack": 28007}]
 DT_EVENTID = 1002
 
 
@@ -6631,8 +6634,11 @@ def daily_login(st, now=None):
     d["total"] += 1
     d["last"] = today_wib(now)
     table, n = daily_table(), d["streak"]
-    return bag_add(st, f"Hadiah login harian - hari ke-{n}", reward_items(table[(n - 1) % len(table)]),
-                   msg=f"Login {n} hari berturut-turut. Login lagi besok untuk hadiah hari ke-{n + 1}.")
+    return bag_add(st, trf("DAILY.login.title", "Hadiah login harian - hari ke-{n}", n=n),
+                   reward_items(table[(n - 1) % len(table)]),
+                   msg=trf("DAILY.login.msg",
+                           "Login {n} hari berturut-turut. Login lagi besok untuk hadiah hari ke-{next}.",
+                           n=n, next=n + 1))
 
 
 def bag_list(st):
