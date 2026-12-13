@@ -6215,8 +6215,9 @@ def ep_monthlypack(query, body):
         for k, m in my_coach(st).get("monthly", {}).items():
             if m["expire"] > time.time() and today_wib(m["rewarded"]) != today and int(k) in MONTHLY:
                 name, _, _, _, daily, _ = MONTHLY[int(k)]
-                e = bag_add(st, f"{name} - hadiah harian", [{"itemid": i, "count": n} for i, n in daily],
-                            msg=f"Hadiah harian {name}.")
+                e = bag_add(st, trf("BAG.monthlypack.title", "{name} - hadiah harian", name=name),
+                            [{"itemid": i, "count": n} for i, n in daily],
+                            msg=trf("BAG.monthlypack.msg", "Hadiah harian {name}.", name=name))
                 e["type"] = "monthlypack"
                 m["rewarded"] = time.time()
         _save(st)
@@ -6618,7 +6619,8 @@ def ep_event_dt(query, body):
     if ok:
         d["rewarded"] = i + 1
         items = reward_items(table[i])
-        bag_add(st, f"Hadiah main {table[i]['minutes']} menit", items, msg=f"Kamu sudah main {table[i]['minutes']} menit hari ini.")
+        bag_add(st, trf("BAG.playtime.title", "Hadiah main {minutes} menit", minutes=table[i]["minutes"]), items,
+                msg=trf("BAG.playtime.msg", "Kamu sudah main {minutes} menit hari ini.", minutes=table[i]["minutes"]))
         n = {**note("event", "reward", {
             "type": "dt", "opts": {}, "rewardindex": i, "assets": {}, "title": "Hadiah waktu bermain",
             "items": [{**it, "staticdata": item_def(it["itemid"])} for it in items],
@@ -6737,7 +6739,8 @@ def coach_gain_exp(st, n):
     for level in range(prev["level"] + 1, cur["level"] + 1):
         items = level_reward_items(level)
         if items:
-            bag_add(st, f"Hadiah naik level Lv.{level}", items, msg=f"Level manajer naik ke {level}.")
+            bag_add(st, trf("BAG.coachlevel.title", "Hadiah naik level Lv.{level}", level=level), items,
+                    msg=trf("BAG.coachlevel.msg", "Level manajer naik ke {level}.", level=level))
             coach.setdefault("levelreward", []).extend(items)
     return prev, cur
 
@@ -8567,8 +8570,8 @@ def ep_ladder_reward(query, body):
         return _json({"result": False})
     items = [it for w in due for it in w["items"]]
     for w in due:
-        bag_add(st, f"Hadiah Rank mingguan: {w['from']} kemenangan", w["items"],
-                msg=f"{w['from']} kemenangan Rank minggu ini.")
+        bag_add(st, trf("BAG.ladderweek.title", "Hadiah Rank mingguan: {n} kemenangan", n=w["from"]), w["items"],
+                msg=trf("BAG.ladderweek.msg", "{n} kemenangan Rank minggu ini.", n=w["from"]))
         ladder_week(st)["paid"].append(w["from"])
     _save(st)
     return _json({"result": True, "rewards": {"wins": [[{**it, "staticdata": item_def(it["itemid"])} for it in items]]}})
@@ -8584,8 +8587,9 @@ def ladder_season_pay(st, prev):
     items = [it for i in played for it in divs.get(f"DIVISION_{ladder_division(prev['elo'][i])}", [])[0 if i == best else 1:][:1]]
     if not items:
         return None
-    return bag_add(st, f"Hadiah musim Rank {prev.get('sid', '')}", items,
-                   msg=f"Divisi terbaik: {ladder_division(prev['elo'][best]).replace('_', ' ').title()}.")
+    return bag_add(st, trf("BAG.ladderseason.title", "Hadiah musim Rank {sid}", sid=prev.get("sid", "")), items,
+                   msg=trf("BAG.ladderseason.msg", "Divisi terbaik: {division}.",
+                           division=ladder_division(prev["elo"][best]).replace("_", " ").title()))
 
 
 def my_ladder(st):
@@ -9356,7 +9360,8 @@ def club_earn(st, act, kind=None):
     coach = my_coach(st)  # on the manager: leaving and joining again starts a new club record
     if sum(day.values()) >= CLUB_DAY_GOAL and coach.get("clubpaid") != int(today):
         coach["clubpaid"] = int(today)
-        bag_add(st, "Hadiah klub harian", [{"itemid": EP_ITEM, "count": CLUB_DAY_REWARD}])
+        bag_add(st, tr("BAG.clubdaily.title", "Hadiah klub harian"),
+                [{"itemid": EP_ITEM, "count": CLUB_DAY_REWARD}])
 
 
 def club_view(st):
@@ -10361,7 +10366,9 @@ def ep_koth_reward(query, body):
         out["season"] = {"target": True, "grade": {"rewarded": g_ok, "items": grade}, "ranking": {"rewarded": r_ok, "items": rank}}
         got = grade * g_ok + rank * r_ok
         prev["rewarded"] = True
-        title, msg = f"Hadiah musim King of the Hill {prev['sid']}", f"Peringkat {prev['rank']} di region, divisi {ladder_division(prev['elo']).replace('_', ' ').title()}."
+        title = trf("BAG.kothseason.title", "Hadiah musim King of the Hill {sid}", sid=prev["sid"])
+        msg = trf("BAG.kothseason.msg", "Peringkat {rank} di region, divisi {division}.",
+                  rank=prev["rank"], division=ladder_division(prev["elo"]).replace("_", " ").title())
     elif week is not None:
         w = r["weeks"][week]
         grade = koth_div_items(cfg["week"]["divs"], w["elo"])
@@ -10371,7 +10378,8 @@ def ep_koth_reward(query, body):
         out["week"] = {"type": cfg["week"]["type"], "target": True, "grade": {"rewarded": g_ok, "items": grade}, "win": won, "match": won}
         got = cfg["week"]["items"] * won["rewarded"] + grade * g_ok
         r["paid"] = sorted({*r["paid"], *range(week + 1)})
-        title, msg = f"Hadiah mingguan King of the Hill (minggu {week + 1})", f"{w['wins']} menang dari {w['games']} laga."
+        title = trf("BAG.kothweek.title", "Hadiah mingguan King of the Hill (minggu {n})", n=week + 1)
+        msg = trf("BAG.kothweek.msg", "{wins} menang dari {games} laga.", wins=w["wins"], games=w["games"])
     else:
         return _json({"result": False})
     if got:
@@ -10842,8 +10850,9 @@ def ep_liveboost_reward(query, body):
     if week in coach.get("liveboostrewards", []):
         return _json({"result": False, "reason": "rewarded"})
     items = [{"itemid": EP_ITEM, "count": int(LIVEBOOST_REWARD_EP * ECONOMY["players"])}]
-    bag_add(st, f"Hadiah LIVE BOOST - Team of the Week {lb['week']}", items,
-            msg=f"Kamu memiliki {LIVEBOOST_OWN} pemain Team of the Week {lb['week']}.")
+    bag_add(st, trf("BAG.liveboost.title", "Hadiah LIVE BOOST - Team of the Week {week}", week=lb["week"]), items,
+            msg=trf("BAG.liveboost.msg", "Kamu memiliki {count} pemain Team of the Week {week}.",
+                    count=LIVEBOOST_OWN, week=lb["week"]))
     coach.setdefault("liveboostrewards", []).append(week)
     _save(st)
     return _json({"result": True, "items": [{**it, "staticdata": item_def(it["itemid"])} for it in items]})
