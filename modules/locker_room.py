@@ -3,7 +3,7 @@
 从 http_config.py 的旧 locker-room region 迁出并修正。旧 `asset` 值大多是猜的：
 护腕 67、护膝 1 在客户端没有对应 mesh，球袜长短写反，球鞋多列了 195 个既无图标
 也无模型/文案的 code。这里的取值以原版静态表为准
-(`G:/Games/FIFAOL3/fo3id-整合包-20261104b/server/responses/static_db_LOCKERROOMITEM.json`)；
+(原版发行版的 `server/responses/static_db_LOCKERROOMITEM.json`)；
 链路与证据见 `docs/更衣室.md`。
 
 GET /static/db/LOCKERROOMITEM 每行的 `asset` 被客户端 LockerRoomController 按 category
