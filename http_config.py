@@ -3109,7 +3109,7 @@ def ep_l2_me(query, body):
 def ep_l2_reward(query, body):
     # LeagueCupCreationScreen.onCalendarRewardsResourceReceived: Array indexed by difficulty
     # level (0-9 normal, 10-14 ultimate) of {ep, items[]}
-    return _json([{"ep": 20000 * (i + 1), "items": []} for i in range(15)])
+    return _json([{"ep": 20000 * L2_REWARD_SCALE * (i + 1), "items": []} for i in range(15)])
 
 
 # sponsorid -> its mission id; LEAGUE2SPONSOR.mission[mid] = League2_sponsor_title_<mid> with
@@ -3450,7 +3450,7 @@ def season_leaders(st, me, rank, goals):
     rating = {p["spid"]: player_ovr(p) for p in team["players"]}
     lines = LINES
     starters = [p for p in team["squad"]["positions"] if p["pos"] < POS_SUB]
-    entry = lambda spid, value, ep=0: {"spid": spid, "teamid": me, "value": value, "reward": {"count": ep}}
+    entry = lambda spid, value, ep=0: {"spid": spid, "teamid": me, "value": value, "reward": {"count": ep * L2_REWARD_SCALE}}
     out = {line: [entry(p["spid"], round(min(9.9, 6 + (rating.get(p["spid"], 80) - 80) / 25), 1))
                   for p in starters if p["pos"] in r] for line, r in lines.items()}
     best = lambda line: max((p["spid"] for p in starters if p["pos"] in lines[line]),
@@ -3463,6 +3463,10 @@ def season_leaders(st, me, rank, goals):
     return out
 
 
+# like the cups' 100x prize: every league season EP payout (creation-screen display, place,
+# sponsor, stat leaders) scales together. Static tables / base numbers stay as they are; the
+# multiplier lives here so the whole scale can be reverted in one place.
+L2_REWARD_SCALE = 100
 LEADER_EP = {"ratings": 3000, "goals": 3000, "assists": 2000, "tackles": 2000, "passes": 1000, "saves": 1000}
 PLACE_EP = 2000  # a season's EP per place above the bottom one (ep_l2_end)
 
@@ -3473,7 +3477,7 @@ def season_top_ep():
     with open(os.path.join(RESPONSES, "static_db_LEAGUE2REWARD.json")) as f:
         sponsor = max((v.get("count", 0) for m in json.load(f)["sponsor"].values() for v in m.values()
                        if isinstance(v, dict)), default=0)
-    return LEAGUE_SIZE * PLACE_EP + sponsor + sum(LEADER_EP.values())
+    return (LEAGUE_SIZE * PLACE_EP + sponsor + sum(LEADER_EP.values())) * L2_REWARD_SCALE
 
 
 def league_promote(difficulty):
@@ -3504,12 +3508,12 @@ def ep_l2_end(query, body):
     mid = SPONSORS.get(str(lg.get("sponsor")), "2")
     progress, done = mission_progress(st, mid)
     with open(os.path.join(RESPONSES, "static_db_LEAGUE2REWARD.json")) as f:
-        sponsor_ep = json.load(f)["sponsor"].get(str(int(mid) - 1), {}).get(str(cur), {}).get("count", 0) if done else 0
+        sponsor_ep = json.load(f)["sponsor"].get(str(int(mid) - 1), {}).get(str(cur), {}).get("count", 0) * L2_REWARD_SCALE if done else 0
     leaders = season_leaders(st, me, rank, stats["goals"])
     leader_ep = sum(e["reward"]["count"] for k in ("ratings", "goals", "assists", "tackles", "passes", "saves")
                     for e in leaders[k])
     share = (len(league["teams"]) - rank + 1) * LEAGUE_SIZE / len(league["teams"])  # 1st: as in a 10-club league
-    base_ep = round(share * PLACE_EP)
+    base_ep = round(share * PLACE_EP * L2_REWARD_SCALE)
     season_exp = round(share * 100)
     cprev, ccur = coach_gain_exp(st, season_exp)
     out = {"result": True, "promotion": {"current": cur, "next": nxt},
