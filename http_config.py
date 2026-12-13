@@ -917,9 +917,9 @@ MATCH_PREFS = {"stadium": STADIUMS_SAFE + ("home", "random"), "tod": TODS + ("ra
 
 def match_prefs(st):
     """The player's pre-match choices: stadium id | "home" (the home club's) | "random", tod |
-    "random", weather | "random", halfLength, ball. Unset = what every match had before (112, day,
-    clear, HALF_LENGTH, ball 0)."""
-    p = {"stadium": STADIUM_DEFAULT, "tod": TODS[0], "weather": 0, "halfLength": HALF_LENGTH, "ball": 0}
+    "random", weather | "random", halfLength, ball. Unset defaults: stadium 112, tod/weather random
+    (day/night, clear/rain/overcast), HALF_LENGTH, ball 0."""
+    p = {"stadium": STADIUM_DEFAULT, "tod": "random", "weather": "random", "halfLength": HALF_LENGTH, "ball": 0}
     p.update({k: v for k, v in (st.get("matchprefs") or {}).items()
               if not isinstance(v, bool) and v in MATCH_PREFS.get(k, ())})
     return p
