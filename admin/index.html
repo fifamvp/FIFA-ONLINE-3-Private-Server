@@ -110,6 +110,7 @@
   .gs-block h3 { margin: 0 0 8px; font-size: 15px; }
   .gs-levels { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; }
   .gs-level { display: grid; grid-template-columns: minmax(104px, 1fr) 110px; align-items: center; gap: 8px; }
+  .gs-level[hidden] { display: none; }
   .gs-level .gs-note { grid-column: 1 / -1; margin-top: 0; }
   .gs-levels-weights { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
   .gs-levels-weights .gs-level { grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
@@ -974,8 +975,11 @@ function gsLevelsHtml(key, d, labelKey, integer) {
   const rows = levels.map((level, i) => {
     const v = integer ? (curMap[level] ?? defMap[level]) : curList[i];
     const def = integer ? defMap[level] : defList[i];
-    const label = integer ? gsGradeLabel(level) : t(labelKey, level);
-    return `<div class="gs-level"><span>${esc(label)}</span>`
+    const isEnh = labelKey === "gs_lvl_enhance";
+    const isTop = isEnh && i === levels.length - 1;
+    const label = integer ? gsGradeLabel(level)
+      : isEnh ? t(labelKey, level, level + 1) : t(labelKey, level);
+    return `<div class="gs-level"${isTop ? " hidden" : ""}><span>${esc(label)}</span>`
       + gsFieldInput(key, "text", v, ` data-level="${level}"`)
       + gsNote(t("gs_default", gsText(def))) + `</div>`;
   }).join("");
