@@ -74,7 +74,7 @@ _SCHEMA = {
     "CONDITION_GRADE_FIXED": (_opt_int, None),
     "PLAYER_SUB_EXP_FACTOR": (_float, 0.5),
     "PLAYER_RATING_BASE": (_float, 5.0),
-    "ENHANCE_RATE": (_float_tuple, (1.0, 1.0, 0.81, 0.64, 0.50, 0.26, 0.15, 0.07, 0.04, 0.02, 0)),
+    "ENHANCE_RATE": (_float_tuple, (1.0, 1.0, 0.81, 0.64, 0.50, 0.26, 0.15, 0.07, 0.04, 0.02, 0.01)),
     "ES_BOOST": (_float, 0.10),
     "ES_RESTORE": (_int, 3),
     "START_EP": (_int, 10000000000),
