@@ -634,6 +634,20 @@ def ep_match_squad(mid, side, query, body):
         if team is None or not apply_squad(team, req):
             return _json({"result": False,
                           "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
+    # A pre-match swap/formation must not re-roll the whole XI's HUD condition. Every branch
+    # above rebuilds the side (cup_lineup_side from the raw squad, a club from a deep copy) and
+    # match_side()->roll_match_conditions() then randomises EVERY card.
+    # Carry the already-rolled condition back by instance id as `conditiongrade` (roll_match_
+    # conditions prefers `saved`), plus a condition-fix `buffs` marker if one was applied.
+    prev = {iid(p): p for p in (s["team"].get("players") or ())}
+    for p in team.get("players") or ():
+        old = prev.get(iid(p))
+        if old is None:
+            continue
+        if old.get("condition") is not None:
+            p["conditiongrade"] = old["condition"]
+        if "buffs" in old:
+            p["buffs"] = old["buffs"]
     s.update(match_side(team, s["team"]["teamid"], s["players"][0], s["tactics"]), ready=s["ready"])
     if exhibition:
         s["team"]["teamcolors"] = []
