@@ -972,16 +972,32 @@ def fo4_season():
 
 @functools.lru_cache(maxsize=1)
 def clubs():
-    """{teamid: (name, leagueid)} of the client's clubs (its eng.db in data_0.big, table team)."""
-    from extract_fifadb import decrypt
-    raw = hc.client_big(os.path.join(hc.GAME, "data", "data_0.big"), "data/db2/eng.db.db2")
-    if not raw:
+    """{teamid: (name, leagueid)} of the client's clubs.
+
+    Primary source is the client's eng.db in data_0.big (table team).  Release builds don't ship
+    extract_fifadb.py, so fall back to config/chi_names.json (TEAMNAMES_CHI, already exported for
+    admin display) for the name and gamedata/team_league.json for leagueid, keeping the pickers
+    populated.  Both files ship with the release.  Only if both sources fail is it empty.
+    """
+    try:
+        from extract_fifadb import decrypt
+        raw = hc.client_big(os.path.join(hc.GAME, "data", "data_0.big"), "data/db2/eng.db.db2")
+        if raw:
+            db = decrypt(bytes(raw))
+            db[:16] = b"SQLite format 3\x00"
+            with closing(sqlite3.connect(":memory:")) as c:
+                c.deserialize(bytes(db))
+                return {t: (n, lg) for t, n, lg in c.execute("SELECT teamid, teamname, leagueid FROM team ORDER BY teamname")}
+    except Exception:
+        pass
+    # Fallback: the names exported from chi.big for admin display + the exported league map.
+    try:
+        from modules.team_picker import _team_league_lookup
+        lg = _team_league_lookup()
+        cn = chi_names()["teams"]
+        return {t: (cn.get(str(t), f"Team {t}"), lg.get(t, 0)) for t in sorted(lg)}
+    except Exception:
         return {}
-    db = decrypt(bytes(raw))
-    db[:16] = b"SQLite format 3\x00"
-    with closing(sqlite3.connect(":memory:")) as c:
-        c.deserialize(bytes(db))
-        return {t: (n, lg) for t, n, lg in c.execute("SELECT teamid, teamname, leagueid FROM team ORDER BY teamname")}
 
 
 def load_edits():
