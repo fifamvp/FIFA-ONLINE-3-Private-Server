@@ -1,0 +1,49 @@
+<!doctype html>
+<!--
+  Login notice page: http://127.0.0.1:<FO3_ADMIN_PORT>/notice
+  Opened by StartupNoticeScreen in the game's web renderer. The whole file is served as-is
+  (UTF-8), so edit it freely: plain HTML/CSS/JS all work, no restart needed (re-read per request).
+
+  The TS marker in the img src below is replaced on every request with the current unix
+  timestamp, so replacing the picture (admin > Pengumuman) is not cached by the client.
+
+  This page opens whenever notice.html exists; a picture is optional. If restored, the picture
+  is gamedata/notice.png (admin > Pengumuman), served at /notice.png.
+-->
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#1b232c;overflow:hidden}
+/* table-cell centers the text block both horizontally and vertically; it works in the game's
+   embedded web renderer, where newer flexbox may not. */
+body{display:table;width:100%;height:100%}
+.wrap{display:table-cell;text-align:center;padding:24px}
+h1{font-size:30px;color:#7ed321;margin:0 0 18px;letter-spacing:1px;}
+.intro{margin:30px 0}
+.normal{color:#ffffff;font-size:18px;margin:8px 0;line-height:1.7}
+.wish{color:#8ce6f4;font-size:20px;margin:20px 0}
+.free{color:#fb0707;font-size:20px}
+.sign{color:#9fb0c0;font-size:14px;text-align:right;margin-top:28px;padding-right:16px}
+img{display:block;width:100%;height:100%;object-fit:contain}
+</style></head><body>
+  <div class="wrap">
+    <!-- <img src="/notice.png?t=/*TS*/" alt=""> -->
+    <h1>FIFA OFFLINE 3 公告</h1>
+
+    <div class="intro">
+      <text class="normal">本单机启动器完全</text><text class="free">免费！</text>
+    </div>
+
+    <p class="normal">已还原大部分国服关服前的玩法，</p>
+    <p class="normal">转会市场已经开放国服的赛季卡，</p>
+    <p class="normal">可以在联赛模式选择中超球队，</p>
+    <p class="normal">14世界杯引入老引擎世界杯模式的特殊赛季卡，</p>
+    <p class="normal">其他细节待各位玩家自行探索。</p>
+
+    <p></p>
+    <hr>
+    <p></p>
+
+    <p class="wish">希望大家都能找回青春时的自己！</p>
+
+    <p class="sign">——— fifamvp</p>
+  </div>
+</body></html>

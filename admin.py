@@ -37,6 +37,12 @@ from contextlib import closing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "admin", "index.html")
+# The game's login notice page: editable HTML in responses/, re-read every request (no restart).
+# /*TS*/ in it becomes the current unix time, busting the cached /notice.png after an upload.
+NOTICE_PAGE = os.path.join(HERE, "responses", "notice.html")
+NOTICE_PAGE_DEFAULT = (b'<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;'
+                       b'background:#1b232c;overflow:hidden}img{display:block;width:100%;height:100%;object-fit:contain}'
+                       b'</style></head><body><img src="/notice.png?t=/*TS*/" alt=""></body></html>')
 DEBUG_FILE = os.path.join(HERE, "gamedata", "debug.json")
 CHI_NAMES_FILE = os.path.join(HERE, "config", "chi_names.json")
 POS_NAMES = "GK SW RWB RB RCB CB LCB LB LWB RDM CDM LDM RM RCM CM LCM LM RAM CAM LAM RF CF LF RW RS ST LS LW".split()
@@ -2498,10 +2504,13 @@ class Admin(http.server.BaseHTTPRequestHandler):
                 page = f.read().replace(b"/*I18N*/{}", json.dumps(I18N).replace("</", "<\\/").encode())
             return self._send(200, page, "text/html; charset=utf-8")
         if url.path == "/notice":  # the game's login notice popup (its web renderer opens http_config.notice_url())
-            page = (b'<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;'
-                    b'background:#1b232c;overflow:hidden}img{display:block;width:100%;height:100%;object-fit:contain}'
-                    b'</style></head><body><img src="/notice.png?t=' + str(int(time.time())).encode() + b'" alt=""></body></html>')
-            return self._send(200, page, "text/html; charset=utf-8")
+            try:  # responses/notice.html is editable HTML, hot-reloaded on every request
+                with open(NOTICE_PAGE, "rb") as f:
+                    page = f.read()
+            except OSError:
+                page = NOTICE_PAGE_DEFAULT
+            return self._send(200, page.replace(b"/*TS*/", str(int(time.time())).encode()),
+                              "text/html; charset=utf-8")
         if url.path == "/notice.png":  # the login notice's picture, for the popup and the Pengumuman tab's preview
             if not os.path.isfile(hc.NOTICE_IMAGE):
                 return self._send(404, b"", "image/png")

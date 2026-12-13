@@ -128,21 +128,27 @@ CDN_PREFIX = "cdn/"
 # The server's own images, served first: the draft pack icons (tools/draft_icons.py; the client
 # cache has no draft pictures).
 OWN_ASSETS = os.path.join(HERE, "assets")
-# The login notice popup's picture (issue #36: "upload, replace, or delete announcement images"),
-# an 800x720 PNG the admin page's Pengumuman tab saves here. StartupNoticeScreen.configUI shows the
-# notice two ways: this client (LOCALE not KOR) GETs /game/inweburl/notice and opens its url in the
-# popup's web renderer (LoadWebAddress), so the url is the admin page's /notice (the picture fitted
-# to the window); the Korean client loads externalAssets/notice/notice.png instead (stretched to
-# 800x720), served from here too. Without a picture the popup stays empty (about:blank).
+# The login notice popup (issue #36: "upload, replace, or delete announcement images").
+# StartupNoticeScreen.configUI shows it two ways: this client (LOCALE not KOR) GETs
+# /game/inweburl/notice and opens its url in the popup's web renderer (LoadWebAddress); the url is
+# the admin page's /notice, whose HTML is responses/notice.html (editable, text/picture/anything)
+# and whose picture, when that HTML still shows one, is gamedata/notice.png at /notice.png. The
+# Korean client loads externalAssets/notice/notice.png instead (stretched to 800x720), served from
+# here too. The popup opens whenever notice.html exists — a text-only notice needs no picture.
 NOTICE_IMAGE = os.path.join(HERE, "gamedata", "notice.png")
+NOTICE_PAGE = os.path.join(HERE, "responses", "notice.html")  # same file admin.py serves at /notice
 ADMIN_PORT = int(os.environ.get("FO3_ADMIN_PORT", "8088"))  # the admin page (admin.py); 0 = none
 
 
 def notice_url():
-    """The login notice popup's page: the admin page's picture, or nothing."""
-    if ADMIN_PORT and os.path.isfile(NOTICE_IMAGE):
-        return f"http://127.0.0.1:{ADMIN_PORT}/notice?t={int(os.path.getmtime(NOTICE_IMAGE))}"
-    return "about:blank"
+    """The login notice popup's URL: the admin page whenever notice.html exists (or a picture does).
+    The ?t= stamp is the newest of the HTML and the picture so editing either refreshes the popup."""
+    if not ADMIN_PORT:
+        return "about:blank"
+    files = [f for f in (NOTICE_PAGE, NOTICE_IMAGE) if os.path.isfile(f)]
+    if not files:
+        return "about:blank"
+    return f"http://127.0.0.1:{ADMIN_PORT}/notice?t={max(int(os.path.getmtime(f)) for f in files)}"
 
 
 # Own player pictures (issue #36), the admin Database tab's uploads: FACES/p<id>.png, 128x128,
