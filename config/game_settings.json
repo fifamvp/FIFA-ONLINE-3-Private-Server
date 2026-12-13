@@ -1,6 +1,6 @@
 {
   "Match": {
-    "HALF_LENGTH": 20
+    "HALF_LENGTH": 40
   },
   "Player": {
     "INJURY_ENABLED": true,
