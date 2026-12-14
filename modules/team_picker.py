@@ -193,6 +193,18 @@ def ep_authentic_team(kind, teamid, query, body):
     no cup id)."""
     t = int(teamid)
     entry = tournament_entry_of_team(t)
+    # The picker request carries no cup id. A side can sit in several cups' pots (China is in both
+    # the 2014 and the super World Cup), and the first one is not necessarily the cup being built.
+    # An EXPLICIT per-team card-source override is the only trustworthy hint we have: China 1413
+    # has one only in the 2014 World Cup (season 81 "China strongest"), so prefer that cup for its
+    # preview instead of the super cup's all-season pool. Teams with no override keep the first
+    # pot entry; a side outside every pot borrows the first authentic cup as before.
+    if t in national_teamids():
+        explicit = next((e for e in tournament_config()
+                         if e.get("teamselect") == "authentic"
+                         and (e.get("team_overrides") or {}).get(str(t))), None)
+        if explicit is not None:
+            entry = explicit
     if entry is None and t in national_teamids():
         entry = next((e for e in tournament_config() if e.get("teamselect") == "authentic"), {})
     if entry is not None:

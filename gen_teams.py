@@ -47,6 +47,24 @@ BENCH_ROLES = (
     (12, 16, 23, 27),                   # LM / RM / RW / LW (WM + W)
     (20, 21, 22, 24, 25, 26),           # ST / CF
 )
+# FIFA-standard role name -> Enums.PLAYERPOSITION indices (see http_config.POS_ROLE). Used by
+# compose's roster_prefs: a card fits a role through ANY of preferredposition1..4, so a natural
+# second/third position counts ("no first-position restriction"). Config uses the familiar FIFA
+# names; the indices are the client's (where RB/LB are FB, CDM is DM, RW/LW/RM/LM are W/WM).
+ROLE_POS = {
+    "GK":  {0},
+    "SW":  {1},
+    "CB":  {1, 4, 5, 6},                   # SW counts as a centre-back
+    "RB":  {2, 3},                          # RB + RWB
+    "LB":  {7, 8},                          # LB + LWB
+    "CDM": {9, 10, 11},                     # DM
+    "CM":  {13, 14, 15},
+    "CAM": {17, 18, 19},                    # AM
+    "RM":  {12}, "LM": {16}, "RW": {23}, "LW": {27},
+    "ST":  {20, 21, 22, 24, 25, 26},        # ST + CF ("at least two ST/CF")
+    "CF":  {20, 21, 22},
+    "W":   {12, 16, 23, 27},                # every winger: RM/LM/RW/LW (the cross-line team floor)
+}
 # starting = [attacking participation, defensive participation, x, y]; 1 = medium
 PARTICIPATION = 1
 # The squad screen lets a player's participation go up to his own work rate and no higher
@@ -177,6 +195,7 @@ def _hc():
 
 
 _NATION_CODES = None
+_NATIONAL_CODES = {}  # teamid -> nationality, cached (national_code scans players with no index)
 NATIONS_JSON = os.path.join(HERE, "config", "nations.json")
 
 # NG engine bare gaps: `players` are cards hidden from CPU squads (the player's own
@@ -291,11 +310,16 @@ def national_code(c, teamid):
     """A national team's nationality code: fifadb links the two 1:1 (England 1318 -> 14), but only
     on the cards that kept the link -- 547 of the 1040 14W cards carry nationalteamid -1 and
     Italy's 49 carry none at all, so the code is read from the cards that do have it. A side whose
-    cards lost it completely is looked up by its teamid in config/nations.json (France 1335 -> 18):
-    the pool is filtered by nationality anyway, the id link was only ever a way to find the code."""
-    r = c.execute("""SELECT nationality FROM players WHERE nationalteamid = ?
-                     GROUP BY nationality ORDER BY count(*) DESC, nationality LIMIT 1""", (teamid,)).fetchone()
-    return r[0] if r else nation_codes().get(int(teamid))
+    cards lost it completely is looked up by its teamid in config/nations.json (France 1335 -> 18).
+    Cached per teamid: the lookup scans all 65k players (no index) yet the answer is fixed for the
+    life of the process; a cold World Cup draw asked it 64 times for the same 32 ids (0.55s)."""
+    teamid = int(teamid)
+    if teamid not in _NATIONAL_CODES:
+        r = c.execute("""SELECT nationality FROM players WHERE nationalteamid = ?
+                         GROUP BY nationality ORDER BY count(*) DESC, nationality LIMIT 1""",
+                      (teamid,)).fetchone()
+        _NATIONAL_CODES[teamid] = r[0] if r else nation_codes().get(teamid)
+    return _NATIONAL_CODES[teamid]
 
 
 def _team_filter(teamid, nation):
@@ -397,6 +421,128 @@ def squad_pool(c, teamid, sources=None, nation=None):
             else [current_rows(c, teamid, nation)])
 
 
+def _counts_from_pools(pools):
+    """{line: distinct players} from already-fetched card-source row lists, in source order.
+    Shared by squad_line_counts and squad_line_counts_batch so both dedupe identically."""
+    counts = {"GK": 0, "DF": 0, "MF": 0, "FW": 0}
+    seen = set()
+    for rows in pools:
+        for r in rows:
+            pid = r["playerid"]
+            if pid in seen:
+                continue
+            seen.add(pid)
+            counts[player_line(r["preferredposition1"])] += 1
+    return counts
+
+
+def squad_line_counts(c, teamid, sources=None, nation=None):
+    """{line: distinct players} the card sources offer, using the SAME pool squad_rows builds
+    from (licensed, NG-safe, the sources' seasons / allseason / team overrides). One pass over
+    the sources, de-duplicated by player (first source wins), bucketed by preferredposition1 via
+    player_line -- no XI selection, fill_lines, jersey/name lookups or apply_lineup.
+
+    A cheap stand-in for team() when the caller only needs to know whether the side can field
+    its squad_lines (e.g. GK1/DF4/MF5/FW1): counting heads alone is not enough, a 51-card pool
+    with no keeper is unusable. The draw asks this for every pot team before deciding if a
+    `reserves` swap is needed; generating a whole 23-man squad for that yes/no cost ~5s cold.
+    For a whole cup use squad_line_counts_batch instead -- this one is one fetch per source."""
+    return _counts_from_pools(squad_pool(c, teamid, sources, nation))
+
+
+def squad_line_counts_batch(c, requests, national=True):
+    """squad_line_counts for a whole cup: {teamid: counts} from [(teamid, sources), ...].
+
+    fetches all the cup's nationalities in one GROUP BY and each distinct source shape
+    (season/current × nationality/teamid) in one SELECT, then rebuilds every team's pools
+    in source order and hands them to the shared _counts_from_pools. The 2014 World Cup's
+    can_field pass went from 96 full-table SQL (~1.5s) to 4 (~0.2s) with identical counts.
+
+    `national=True` resolves each team's nationality in bulk (the national_code query, with
+    its nations.json fallback) and filters sources by nationality; False filters by team id.
+    Source shapes the batch cannot express -- `allseason` / a `seasons` list / a current
+    season that differs from LEGACY -- fall back to the ordinary per-source _source_rows,
+    so a future cup using them still gets the exact same answer, just slower."""
+    reqs = [(int(t), tuple(srcs or ({"current": True},))) for t, srcs in requests]
+    if not reqs:
+        return {}
+
+    # 1) all nationalities in one pass, exactly as national_code() would resolve them:
+    #    most common linked code, then nations.json, cached for later team() calls too.
+    ids = sorted({t for t, _ in reqs})
+    nat_of = {}
+    if national:
+        for r in c.execute("SELECT nationalteamid, nationality, count(*) n FROM players "
+                           "WHERE nationalteamid IN (%s) GROUP BY nationalteamid, nationality "
+                           "ORDER BY nationalteamid, n DESC, nationality" %
+                           ",".join(map(str, ids))):
+            nat_of.setdefault(r["nationalteamid"], r["nationality"])
+        codes = nation_codes()
+        for tid in ids:
+            if tid not in nat_of:
+                nat_of[tid] = codes.get(tid)
+            _NATIONAL_CODES[tid] = nat_of[tid]
+    else:
+        nat_of = {tid: None for tid in ids}
+
+    # 2) group every source by the one SELECT that can answer all teams at once.
+    groups = {}   # (kind, mode, season) -> [(key, teamid, source index)]
+    fallback = []  # (teamid, src, index) -- shapes handled by the ordinary path
+    for tid, srcs in reqs:
+        nat = nat_of.get(tid)
+        for i, src in enumerate(srcs):
+            if src.get("allseason") or src.get("seasons"):
+                fallback.append((tid, src, i))
+                continue
+            if src.get("current"):
+                if CURRENT_SEASON != LEGACY_SEASON:  # current_rows' fallback SQL differs
+                    fallback.append((tid, src, i))
+                    continue
+                kind, season = "current", CURRENT_SEASON
+            elif src.get("season"):
+                kind, season = "season", int(src["season"])
+            else:
+                fallback.append((tid, src, i))
+                continue
+            if src.get("team"):
+                mode, key = "team", int(src["team"])
+            elif nat:
+                mode, key = "nat", int(nat)
+            else:
+                mode, key = "team", tid
+            groups.setdefault((kind, mode, season), []).append((key, tid, i))
+
+    # 3) one SELECT per shape; keep each source's own ORDER BY so a player with two cards
+    #    of equal rating is de-duplicated the same way the per-team query would.
+    pools = {}
+    for (kind, mode, season), members in groups.items():
+        keys = sorted({k for k, _, _ in members})
+        joined = ",".join(map(str, keys))
+        cond = ("p.nationality IN (%s)" % joined if mode == "nat" else
+                "(p.teamid IN (%s) OR p.nationalteamid IN (%s))" % (joined, joined))
+        order = "p.overallrating DESC, p.spid" if kind == "current" else "p.overallrating DESC"
+        rows = c.execute("SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid "
+                         "AND m.licensed = 1 WHERE %s%s AND p.spid / 1000000 = ? "
+                         "ORDER BY %s%s" %
+                         (cond, _ng_sql(), ("p.nationality, " if mode == "nat" else ""),
+                          order), (season,)).fetchall()
+        split = {k: [] for k in keys}
+        for r in rows:
+            if mode == "nat":
+                split[r["nationality"]].append(r)
+            else:
+                for k in keys:  # a card can belong to several teamids (team + nationalteam)
+                    if r["teamid"] == k or r["nationalteamid"] == k:
+                        split[k].append(r)
+        for key, tid, i in members:
+            pools[(tid, i)] = split[key]
+    for tid, src, i in fallback:
+        pools[(tid, i)] = _source_rows(c, tid, src, nat_of.get(tid))
+
+    return {tid: _counts_from_pools([pools[(tid, i)] for i in range(len(srcs))])
+            for tid, srcs in reqs}
+
+
 def squad_rows(c, teamid, sources=None, min_players=SELECTABLE, nation=None):
     """The cards a squad is built from, in priority order, one entry per card source:
     [{"season": 77}, {"season": 81, "team": 113395}, {"current": True}]
@@ -448,7 +594,11 @@ def bench_rows(rows, used, count=7):
     gave benches of seven midfielders or seven strikers. Sending the sub slots explicitly
     (pos = Enums.PLAYERPOSITION.SUB, see http_config.POS_SUB) makes the squad screen show a
     real 1 GK / 1 CB / 1 FB / 1 CM / 1 W / 1 ST shape; a hand-written squads.json lineup
-    still replaces these with its own named bench (modules/tournaments.apply_lineup)."""
+    still replaces these with its own named bench (modules/tournaments.apply_lineup).
+
+    The rating fill at the end holds keepers back until no outfielder is left, so the extra
+    substitute is never a second keeper just because it out-rates the remaining field players --
+    the roster's keeper count is decided by compose's quota, not by this bench."""
     out = []
     for slots in BENCH_ROLES:
         best = None
@@ -468,12 +618,22 @@ def bench_rows(rows, used, count=7):
         if best is not None:
             used.add(best[1])
             out.append(best[1])
-    for i in range(len(rows)):
-        if len(out) >= count:
-            break
-        if i not in used:
+    # Fill the remaining slots by rating. A keeper is held back to the last pass: the 23-man
+    # roster already carries its quota of three (one starts, one takes the GK role slot above),
+    # so rating-filling a third keeper into the bench is what used to produce two GK substitutes.
+    # Only when no outfielder is left does a keeper get picked here ("unless nobody else").
+    for keepers in (False, True):
+        for i, r in enumerate(rows):
+            if len(out) >= count:
+                break
+            if i in used:
+                continue
+            if (r["preferredposition1"] == 0) != keepers:
+                continue
             used.add(i)
             out.append(i)
+        if len(out) >= count:
+            break
     return out[:count]
 
 
@@ -519,17 +679,159 @@ def fill_lines(c, teamid, sources, rows, mins, nation=None):
     return (rows[:max(0, 30 - len(extra))] + extra) if len(rows) + len(extra) > 30 else rows + extra
 
 
-def compose(rows, size, mins=None, max_gk=MAX_GK):
-    """Take `size` cards out of `rows` (already in priority order) for a real roster: the per-line
-    minimums first ("GK":1,"DF":4,"MF":5,"FW":1), at most `max_gk` keepers, then the best of the
-    rest. The result keeps the priority order of `rows`, so rows[0] is still the side's best card
-    (gen_teams.team names the default captain after it).
+def compose(rows, size, mins=None, max_gk=MAX_GK, quota=None, prefs=None):
+    """Take `size` cards out of `rows` (already in priority order) for a real roster.
+
+    Two shaping modes, both keeping `rows`'s priority order (rows[0] stays the captain):
+      * `quota` (config `roster_quota`, e.g. {"GK":3,"DF":8,"MF":7,"FW":4}) is the target HEAD
+        COUNT per line: take that many best cards of each line. Unlike `mins` (a floor that must
+        be met but can be exceeded by the rating fill), a quota is the intended distribution of
+        the STRUCTURED part of the roster -- it is what stops a 51-card pool of high-rated
+        midfielders from squeezing the defenders out. `GK` doubles as the keeper cap. The quota
+        need not add up to `size`: 3+8+7+4 = 22 of 23 leaves one WILDCARD place, taken at the end
+        from the highest-rated card left in the whole pool, regardless of line or role -- except a
+        keeper once the quota is met (no fourth GK unless the pool cannot field `size`).
+      * `prefs` (config `roster_prefs`, needs `quota`) refines each line into POSITION roles,
+        e.g. {"DF":{"CB":4,"RB":2,"LB":2},"MF":{"CDM":1,"CM":2},"FW":{"ST":2},
+              "_team":{"W":2}}. Each role's number is a TARGET head count: take that many best
+        cards fitting the role through ANY preferredposition1..4 (see ROLE_POS). Roles the pool
+        cannot fill, and line head-count shortfalls, go to the OTHER lines round-robin so the
+        spare places are shared instead of dumped on one high-rated line. `_team` holds cross-line
+        floors (W = RM/LM/RW/LW). A role whose indices add up to more than its line quota is capped
+        at the line quota; the remainder of each line (quota minus its named roles) is filled by
+        rating from whatever fits the line.
+      * without a quota, the old `mins` floor ("GK":1,"DF":4,"MF":5,"FW":1) plus at most `max_gk`
+        keepers, then the best of the rest (clubs / a config that opts out).
 
     Needed because a rating-ordered cut does not respect a squad's shape: Brazil's 14W set has four
-    keepers and a nation can end up with two left backs and no striker. Only the minimums that the
-    pool cannot meet are skipped -- a side with three defenders still fields three."""
+    keepers and a nation can end up with two left backs and no striker. Only what the pool cannot
+    meet is skipped -- a side with three defenders still fields three."""
     if size <= 0 or len(rows) <= size:
         return rows
+
+    def line_of(r):
+        return player_line(r["preferredposition1"])
+
+    if quota:
+        targets = {ln: max(0, int(quota.get(ln, 0))) for ln in ("GK", "DF", "MF", "FW")}
+        prefs = prefs or {}
+        # The quota shapes the STRUCTURED places; any places up to `size` that it does not cover
+        # (3+8+7+4 = 22 of 23) are wildcards, filled at the end by the best card left in the pool.
+        structured = min(size, sum(targets.values()))
+        keep, counts = set(), {}
+
+        def add(i, ln):
+            keep.add(i)
+            counts[ln] = counts.get(ln, 0) + 1
+
+        def role_fits(r, role):
+            return any(r[f"preferredposition{k}"] in ROLE_POS.get(role, ())
+                       for k in (1, 2, 3, 4))
+
+        # 1) Named roles first, best (highest-rated) card per role. Each line's named roles are
+        #    capped at that line's quota so a bad config cannot overrun the structured places.
+        #    GK has no slots beyond its own count; it is taken whole first to guarantee the habit.
+        for ln in ("GK", "DF", "MF", "FW"):
+            named = prefs.get(ln) or {}
+            if ln == "GK":
+                named = {"GK": targets["GK"]}
+            room = targets[ln]
+            for role, want in sorted(named.items(), key=lambda kv: -int(kv[1])):
+                want = min(max(0, int(want)), room)
+                for i, r in enumerate(rows):
+                    if want <= 0 or len(keep) >= structured:
+                        break
+                    # The role is matched on ANY preferredposition1..4, but the card must still
+                    # BELONG to this line (by preferredposition1) -- otherwise an MF card whose
+                    # p2 is CB would fill a DF role and head-count it as MF, breaking the quota.
+                    if i in keep or line_of(r) != ln or not role_fits(r, str(role)):
+                        continue
+                    add(i, ln)
+                    want -= 1
+                    room -= 1
+
+        # 2) Cross-line team floors (currently W = at least N of RM/LM/RW/LW). A card already
+        #    picked for a line role counts; only the shortfall is picked from the pool, by rating.
+        for role, want in (prefs.get("_team") or {}).items():
+            want = max(0, int(want))
+            have = sum(1 for i in keep if role_fits(rows[i], str(role)))
+            for i, r in enumerate(rows):
+                if have >= want or len(keep) >= structured:
+                    break
+                if i in keep or not role_fits(r, str(role)):
+                    continue
+                add(i, line_of(r))
+                have += 1
+
+        # 3) Fill each line up to its quota by rating (roles not named, or a role the pool could
+        #    not fill), never exceeding a line's target while other lines are still short.
+        for ln in ("GK", "DF", "MF", "FW"):
+            for i, r in enumerate(rows):
+                if counts.get(ln, 0) >= targets[ln] or len(keep) >= structured:
+                    break
+                if i in keep or line_of(r) != ln:
+                    continue
+                add(i, ln)
+
+        # 4) Shortfall round-robin: whatever the pool could not supply on one line is handed to
+        #    the OTHER lines turn by turn, allowing them to EXCEED their quota, so FW missing 3
+        #    becomes MF+2/DF+1 (roughly even) instead of all three going to the highest-rated line.
+        #    A line whose pool is exhausted drops out. Keepers stay capped at their quota, so a
+        #    shortfall never smuggles in a fourth GK. Only fills the STRUCTURED places.
+        lines = [ln for ln in ("DF", "MF", "FW", "GK") if any(line_of(r) == ln for r in rows)]
+        while len(keep) < structured:
+            picked = False
+            for ln in list(lines):
+                if len(keep) >= structured:
+                    break
+                if ln == "GK" and counts.get("GK", 0) >= targets["GK"]:
+                    lines.remove("GK")
+                    continue
+                got = next((i for i, r in enumerate(rows)
+                            if i not in keep and line_of(r) == ln), None)
+                if got is None:  # this line's pool is exhausted -> stop offering it a turn
+                    lines.remove(ln)
+                    continue
+                add(got, ln)
+                picked = True
+            if not picked:
+                break
+
+        # 5) Last resort for the STRUCTURED places: only keepers left (or every other line
+        #    exhausted). Fill by rating; hold the keeper cap first, break it only if that is
+        #    literally all there is.
+        gk_cap = targets["GK"]
+        for i, r in enumerate(rows):
+            if len(keep) >= structured:
+                break
+            if i in keep:
+                continue
+            ln = line_of(r)
+            if ln == "GK" and counts.get("GK", 0) >= gk_cap:
+                continue
+            add(i, ln)
+        for i in range(len(rows)):
+            if len(keep) >= structured:
+                break
+            if i not in keep:
+                add(i, line_of(rows[i]))
+
+        # 6) Wildcards: a quota that sums to less than `size` (3+8+7+4 = 22 of 23) leaves places
+        #    for the highest-rated cards still unselected, whatever line or role they belong to --
+        #    i.e. the best players who did not make the structured 22. Keepers are excluded once
+        #    the quota is met: a fourth keeper only happens when the pool itself is too small to
+        #    field `size` (compose returns early in that case, so the wildcard never smuggles one in).
+        for i, r in enumerate(rows):
+            if len(keep) >= size:
+                break
+            if i in keep:
+                continue
+            ln = line_of(r)
+            if ln == "GK" and counts.get("GK", 0) >= gk_cap:
+                continue
+            add(i, ln)
+        return [r for i, r in enumerate(rows) if i in keep]
+
     mins = {k: int(v) for k, v in (mins or {}).items()}
     keep, counts = set(), {}
 
@@ -563,14 +865,17 @@ def compose(rows, size, mins=None, max_gk=MAX_GK):
 
 
 def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lines=None, by_nation=False,
-         squad_size=None, formation=None):
+         squad_size=None, formation=None, roster_quota=None, roster_prefs=None):
     """A stored team {teamid, summary, team}. `sources` picks the card seasons (see squad_rows);
     `national` says the team is a national side even when its cards are filed under a club (China
     fields "2016 中国最强", whose cards carry nationalteamid -1), so the squad still counts as a
     national team for the league/nation fields; `min_lines` ({"GK": 1, "DF": 4, ...}) tops the
     squad up per line, see fill_lines; `squad_size` cuts the roster to that many cards with the
     per-line shape above (a tournament's 23, see compose) -- None keeps the club default of 30 --
-    and asks for a few spare cards so the cut can drop surplus keepers; `by_nation` builds a
+    and asks for a few spare cards so the cut can drop surplus keepers; `roster_quota` overrides
+    that floor with a target head count per line ({"GK":3,"DF":8,"MF":7,"FW":4}, see compose);
+    `roster_prefs` further refines each line into position roles (see compose/ROLE_POS);
+    `by_nation` builds a
     national squad from its players' nationality instead of nationalteamid (which half the 14W
     cards lost); `formation` is the shape the XI lines up in -- a client formation entry, see
     formation_slots; None is the 4-4-2 below. Cards whose bare has no engine row are excluded by
@@ -594,7 +899,12 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
         best = {}
         for r in rows:
             best.setdefault(r["playerid"], r)
-        rows = list(best.values())[:30]
+        # A roster_quota must pick from the WHOLE pool: the rating top-30 is mostly
+        # midfielders (Spain's 1839-card allseason pool has 603 DF, but only 5 of them
+        # are in the top 30), so carving a 3/8/7/4 distribution out of 30 cards can never
+        # reach 8 DF. Keep every de-duplicated card and let compose take each line's
+        # best quota. Without a quota the club keeps its historic 30-card cut.
+        rows = list(best.values()) if roster_quota else list(best.values())[:30]
     else:
         best = {}
         # the club's current-season cards (as on fifaaddict); older seasons (former players, e.g.
@@ -608,8 +918,8 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
         rows = sorted(best.values(), key=lambda r: (r["spid"] // 1000000 != CURRENT_SEASON, -r["overallrating"]))[:30]
     if min_lines:  # 1 GK / 4 DF / 5 MF / 1 FW, before the XI is picked
         rows = fill_lines(c, teamid, sources, rows, min_lines, nat)
-    if squad_size:  # a tournament's 23: per-line minimums, at most three keepers
-        rows = compose(rows, int(squad_size), min_lines)
+    if squad_size:  # a tournament's 23: a roster_quota if given, else per-line minimums + keeper cap
+        rows = compose(rows, int(squad_size), min_lines, quota=roster_quota, prefs=roster_prefs)
     if len(rows) < 11:
         return None
     # XI: best (player, slot) pairs by the client's rating at that slot (the "Attr" the squad

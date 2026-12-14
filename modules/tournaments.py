@@ -54,6 +54,22 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        # most 3 keepers (gen_teams.compose).
                        "squad_size": gen_teams.ROSTER_SIZE,
                        "squad_lines": {"GK": 1, "DF": 4, "MF": 5, "FW": 1},
+                       # roster_quota is the target distribution of the STRUCTURED 22
+                       # (GK3/DF8/MF7/FW4); the 23rd is a wildcard: best card left in the pool,
+                       # never a fourth keeper. Distinct from squad_lines' XI floor: compose()
+                       # uses it to pick the roster, squad_lines still decides whether a side
+                       # can field an XI in the draw. A line the pool cannot fill gives its
+                       # structured places to the others round-robin.
+                       "roster_quota": {"GK": 3, "DF": 8, "MF": 7, "FW": 4},
+                       # roster_prefs refines each line into position roles (needs roster_quota).
+                       # Role numbers are targets through ANY preferredposition1..4 (ROLE_POS);
+                       # DF 4CB+2RB+2LB, MF >=1CDM+2CM, FW >=2 ST/CF, and a cross-line floor of
+                       # 2 wingers (RM/LM/RW/LW). Each line's roles should sum to its roster_quota;
+                       # unfilled roles and quota shortfalls go to the other lines round-robin.
+                       "roster_prefs": {"DF": {"CB": 4, "RB": 2, "LB": 2},
+                                        "MF": {"CDM": 1, "CM": 2},
+                                        "FW": {"ST": 2},
+                                        "_team": {"W": 2}},
                        "min_players": 11, "type": "wcpve",
                        # scope decides what the draw fields and how a squad is built:
                        #   "nation"  national teams, picked by NATIONALITY (see gen_teams._team_filter)
@@ -483,9 +499,9 @@ def _pool(c, team, entry, teamid):
     extra = [int(p["spid"]) for p in team.get("players") or () if str(p["spid"]) not in rows]
     if extra:
         q = ",".join("?" * len(extra))
-        for r in c.execute(f"""SELECT spid, playerid, preferredposition1, attackingworkrate,
-                                      defensiveworkrate, overallrating
-                               FROM players WHERE spid IN ({q})""", extra):
+        # Keep every column: _best/slot_rating score these rows on ROLE_WEIGHTS attributes that a
+        # 6-column projection lacks (IndexError: No item with that key on an empty card pool).
+        for r in c.execute(f"SELECT p.* FROM players p WHERE p.spid IN ({q})", extra):
             rows.setdefault(str(r["spid"]), r)  # keyed by str like every other spid in here
     pids = sorted({r["playerid"] for r in rows.values()})
     names_of = {}
@@ -777,6 +793,20 @@ def tournament_roster(teamid, entry=None):
     club = (entry or {}).get("scope") == "club"
     form = hc.club_formation(teamid)  # client table (clubs AND nations); None -> generated 4-4-2
     lines = (entry or {}).get("squad_lines") or (formation_lines(form) if form else None)
+    # Roster shape: config/squads.json's per-team entry (defaults <- teams.<id> <-
+    # cups.<metaid>.teams.<id>, via lineup_entry) overrides the cup config, same as card_sources.
+    # `roster_slots` is the old name for roster_prefs; still read for cups created before the rename.
+    sq = lineup_entry(entry, teamid) or {}
+    quota = sq.get("roster_quota")
+    if quota is None:
+        quota = (entry or {}).get("roster_quota")
+    prefs = sq.get("roster_prefs")
+    if prefs is None:
+        prefs = sq.get("roster_slots")
+    if prefs is None:
+        prefs = (entry or {}).get("roster_prefs")
+    if prefs is None:
+        prefs = (entry or {}).get("roster_slots")
     with closing(hc._db()) as c:
         team = gen_teams.team(c, teamid, tournament_card_sources(entry, teamid),
                               national=True if not club else False,
@@ -784,7 +814,9 @@ def tournament_roster(teamid, entry=None):
                               min_players=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
                               min_lines=lines,
                               squad_size=int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE),
-                              formation=form)
+                              formation=form,
+                              roster_quota=quota,
+                              roster_prefs=prefs)
     if team:
         generated = copy.deepcopy(team)
         apply_lineup(team["team"], entry, teamid)
@@ -863,20 +895,60 @@ def tournament_draw(entry, mine_teamid, seed=None):
     floor = int(entry.get("min_players") or 11)
     reserves = [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in entry.get("reserves") or ()]
     used = {t[0] for pot in pots for t in pot}
-    dealt = []
-    for pot in pots:
-        row = []
-        for team in pot:
-            if len(tournament_squad(entry, team[0]).get("players") or ()) >= floor:
-                row.append(team)
-                continue
-            sub = next((t for t in reserves if t[0] not in used), None)
-            if sub is None:
-                row.append(team)  # nothing left to swap in: its plain roster still has 11+
-                continue
-            used.add(sub[0])
-            row.append(sub)
-        dealt.append(row)
+    # With no reserves there is nobody to swap in, so the squad-size check below can only end in
+    # "keep the team" -- but it still builds all 32 squads, which is seconds of full-table SQL on a
+    # cold cache (2026-12-14: 2.8s for the super World Cup). Those squads are built lazily by the
+    # first match and cached there anyway, so skip the check entirely when it cannot change a draw.
+    if not reserves:
+        dealt = [list(pot) for pot in pots]
+    else:
+        # The reserves swap needs to know whether a side can make a legal XI: not just `floor`
+        # bodies, but the event's squad_lines (GK1/DF4/MF5/FW1 by default). Counting the card
+        # sources per position line answers that in one pass (gen_teams.squad_line_counts);
+        # building a whole 23-man squad to count heads cost ~5s cold (2026-12-14, 2014 WC). Only a
+        # side the cheap count rejects falls through to the authoritative full generation, so a
+        # conservative count can never wrongly swap a team that could actually field a squad.
+        lines = (entry or {}).get("squad_lines") or TOURNAMENT_DEFAULTS["squad_lines"]
+        club = (entry or {}).get("scope") == "club"
+        with closing(hc._db()) as c:
+            # One batched fetch for every side that might be checked (pots + reserves):
+            # all nationalities in one GROUP BY, each source shape in one SELECT. The old
+            # per-team path issued 96 full-table scans for a 32-team cup (~1.5s); this does 4
+            # (~0.2s). Reserves are included up front so a swap needs no further SQL.
+            all_ids = list(used) + [r[0] for r in reserves]
+            counts = gen_teams.squad_line_counts_batch(
+                c, [(tid, tournament_card_sources(entry, tid)) for tid in all_ids],
+                national=not club)
+
+            def can_field(teamid):
+                cnt = counts.get(int(teamid)) or {}
+                # A team with no cards at all must not pass the empty-count shortcut.
+                return (sum(cnt.values()) >= floor
+                        and all(cnt.get(k, 0) >= v for k, v in lines.items()))
+            # First pass: settle the 32. A pot side is kept when the cheap line count says it can
+            # field a legal XI; only a side the count rejects gets the authoritative full-squad
+            # check (so a conservative count never swaps a team that could actually play).
+            dealt = []
+            short = []  # (pot index, seat index) of sides that need a reserve
+            for pot in pots:
+                row = []
+                for team in pot:
+                    ok = can_field(team[0])
+                    if not ok:
+                        ok = len(tournament_squad(entry, team[0]).get("players") or ()) >= floor
+                    row.append(team)
+                    if not ok:
+                        short.append((len(dealt), len(row) - 1))
+                dealt.append(row)
+            # Second pass: only now that some seat is short do we look at reserves -- and a reserve
+            # is only usable if IT can field the lines too (the 11 spare sides are not vetted by
+            # the pots). Checking them lazily keeps the common case (32 all fit) at one SQL pass.
+            for pi, si in short:
+                sub = next((t for t in reserves if t[0] not in used and can_field(t[0])), None)
+                if sub is None:
+                    continue  # nothing suitable left: its plain roster still has 11+
+                used.add(sub[0])
+                dealt[pi][si] = sub
     mine = int(mine_teamid or 0)
     my_pot = next((i for i, pot in enumerate(dealt) if any(t[0] == mine for t in pot)), None)
     if my_pot is None:  # an outsider: the last pot, replacing a random team from it
