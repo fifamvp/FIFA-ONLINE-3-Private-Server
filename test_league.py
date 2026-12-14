@@ -2497,8 +2497,12 @@ def main():
         m = mk(); m["gamesettings"]["home"] = False; hc.apply_prematch(hc._state(), m, hc.random.Random(1)); gs = m["gamesettings"]
         assert gs["stadium"] == (hc.club_stadium(243) if hc.club_stadium(243) in hc.STADIUMS_SAFE else hc.STADIUM_DEFAULT)
         assert gs["tod"] in hc.TODS and gs["weather"] in hc.WEATHERS
-        for k in range(30):  # a random weather is clear, rain or overcast: snow only when picked
-            m2 = mk(); hc.apply_prematch(hc._state(), m2, hc.random.Random(k)); assert m2["gamesettings"]["weather"] != 2
+        for k in range(30):  # a random weather is clear, rain or dusk: snow only when picked
+            m2 = mk(); hc.apply_prematch(hc._state(), m2, hc.random.Random(k)); gs2 = m2["gamesettings"]
+            assert gs2["weather"] != 2 and not (gs2["tod"] == 3 and gs2["weather"] == 3)  # night + dusk hangs the client
+        st = dict(hc._state()); st["matchprefs"] = {"ball": 0, "tod": 3, "weather": 3}
+        m3 = mk(); hc.apply_prematch(st, m3)
+        assert (m3["gamesettings"]["tod"], m3["gamesettings"]["weather"]) == (1, 3)  # keep dusk, fall back to day
         st = hc._state(); st["match"] = m; hc._save(st)  # Rank's steppers: several keys may come in one body
         put = lambda **b: body(hc.route(f"/match/{m['id']}/gamesettings")("", json.dumps({**b, "_method": "PUT"}).encode()))
         r = put(stadium=137, tod=3, weather=2, halfLength=50, side=0, kit="away")
@@ -2512,6 +2516,9 @@ def main():
         put(ball={"id": 41})  # the ball stepper
         assert hc._state()["match"]["gamesettings"]["ball"]["id"] == 41
         assert A("prematch")["stadium"] == 137 and hc.match_prefs(hc._state()) == dict(stadium=137, tod=3, weather=2, halfLength=50, ball=41)
+        put(tod=3, weather=3)  # the Rank steppers: night + dusk falls back to day + dusk
+        gs = hc._state()["match"]["gamesettings"]
+        assert (gs["tod"], gs["weather"]) == (1, 3)
         st = hc._state(); st.pop("match"); st.pop("matchprefs"); hc._save(st)
         hl, hc.HALF_LENGTH = hc.HALF_LENGTH, 20  # a FO3_HALF_LENGTH off the stepper's list: kept, the stepper off
         m = mk(); hc.apply_prematch(hc._state(), m)

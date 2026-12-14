@@ -898,10 +898,13 @@ STADIUM_DEFAULT = 112  # the lobby's stadium: what every match used before
 # - tod picks the stadium's light set: 1 day, 3 night (every stadium has only these two; 0, 2, 4
 #   render as day, 5 has no files). The client's labels: 1 "Waktu" (its COMMON_TIME_DAY), 3 "Malam".
 TODS = (1, 3)
-# - weather: 0 clear, 1 rain, 2 snow, 3 overcast by day / dusk by night (every stadium renders
-#   all four). Labels: Rank's stepper 3 = "Malam"; Liga/Cup's screen shows 3 as "Salju".
+# - weather: 0 clear, 1 rain, 2 snow, 3 dusk (rendered as overcast by day, sunset/dusk at night).
+#   Every stadium renders all four, but the client reliably hangs loading with tod=3 + weather=3
+#   (verified across stadiums/teams). Rank's stepper can select weather 3, so a night request falls
+#   back to day + dusk rather than dropping the player's dusk choice; Liga/Cup label 3 as "Salju".
 WEATHERS = (0, 1, 2, 3)
-WEATHERS_RANDOM = (0, 1, 3)  # "random": clear, rain or overcast (snow only when picked)
+WEATHERS_RANDOM = (0, 1, 3)  # "random": clear, rain or dusk (snow only when picked)
+WEATHERS_NIGHT_SAFE = (0, 1)  # night "random" never rolls dusk
 HALF_LENGTHS = (20, 30, 40, 50, 60)  # 4, 6, 8, 10, 12 minutes: the Rank stepper's list
 # balls with a model (data_2.big ball_<id>.rx3; native plays ball 88 for a missing one), a name
 # Ball ids offered in the pre-match picker. Each has a name (BALL_NAME_TYPE<id> in the
@@ -929,7 +932,8 @@ def match_prefs(st):
 
 def apply_prematch(st, match, rnd=random):
     """A new match's stadium / tod / weather / halfLength from match_prefs, and the Rank screen's
-    steppers on. Call after gamesettings.home is set ("home" = the home side's club stadium)."""
+    steppers on. Call after gamesettings.home is set ("home" = the home side's club stadium).
+    Night + dusk (tod=3, weather=3) hangs the client loading, so it falls back to day + dusk."""
     p, gs = match_prefs(st), match["gamesettings"]
     stadium = p["stadium"]
     if stadium == "home":
@@ -937,8 +941,12 @@ def apply_prematch(st, match, rnd=random):
     elif stadium == "random":
         stadium = rnd.choice(STADIUMS_SAFE)
     pick = lambda v, opts: rnd.choice(opts) if v == "random" else v
+    tod = pick(p["tod"], TODS)
+    weather = pick(p["weather"], WEATHERS_NIGHT_SAFE if tod == 3 else WEATHERS_RANDOM)
+    if tod == 3 and weather == 3:  # night + dusk crashes the client: keep dusk, move to daytime
+        tod = 1
     gs.update(stadium=stadium if stadium in STADIUMS_SAFE else STADIUM_DEFAULT,
-              tod=pick(p["tod"], TODS), weather=pick(p["weather"], WEATHERS_RANDOM), halfLength=p["halfLength"],
+              tod=tod, weather=weather, halfLength=p["halfLength"],
               ball={"id": p["ball"], "availables": list(BALLS)},  # ints: MatchProxy maps each to BALL_NAME_TYPE<id>
               # a FO3_HALF_LENGTH off the stepper's list keeps the length fixed
               stadiumchange=True, timechange=True, weatherchange=True, matchtimechange=p["halfLength"] in HALF_LENGTHS)
@@ -3820,6 +3828,8 @@ def ep_match_gamesettings(mid, query, body):
         v = int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) or str(v).isdigit() else None
         if v in ok:
             gs[key] = st.setdefault("matchprefs", {})[key] = v
+    if gs.get("tod") == 3 and gs.get("weather") == 3:  # Rank steppers: keep dusk, move to daytime
+        gs["tod"] = st.setdefault("matchprefs", {})["tod"] = 1
     ball = req.get("ball").get("id") if isinstance(req.get("ball"), dict) else None
     if not isinstance(ball, bool) and ball in [b.get("id") if isinstance(b, dict) else b for b in gs["ball"]["availables"]]:
         gs["ball"]["id"] = ball
