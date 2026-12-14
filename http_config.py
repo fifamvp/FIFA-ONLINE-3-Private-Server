@@ -782,9 +782,11 @@ def roster(teamid):
         # generated client-rating numbers are ~1.5 stars lower.
         canned = f
     with closing(_db()) as c:
+        # The client's formations.json is the first choice for every side, club or nation; a team
+        # with no row there falls back to the generated 4-4-2. A national side no longer gets a
+        # forced 4-4-2 -- its formation (e.g. Germany 4-2-3-1(2)) is the shape its cards are laid
+        # out in. apply_configured_lineup below still overrides it when squads.json has an entry.
         form = club_formation(teamid)
-        if form and gen_teams.national_code(c, teamid) is not None:
-            form = None  # a national side keeps the generated 4-4-2, as in a cup (scope "nation")
         t = (gen_teams.team(c, teamid, sources=sources, formation=form,
                             min_lines=formation_lines(form) if form else None)
              or gen_teams.team(c, teamid, sources=sources, national=True, by_nation=True))

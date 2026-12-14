@@ -768,12 +768,14 @@ def tournament_roster(teamid, entry=None):
     gets its full set. Its formation / XI / bench come from config/squads.json when the team has an
     entry (apply_lineup), the generated 4-4-2 otherwise.
 
-    scope "club" turns both of those off: a club is its teamid's cards, filed under the league its
-    cards carry (gen_teams.team would otherwise file it under league 78, the national-team group,
-    and take its squad by the club's most common nationality). It also lines the side up in the
-    club's own shape (club_formation), with that shape's per-line floor."""
+    scope "club" is about card ownership, not shape: a club is its teamid's cards, filed under the
+    league its cards carry (gen_teams.team would otherwise file it under league 78, the national-
+    team group, and take its squad by the club's most common nationality). Shape is independent:
+    every side, club or nation, lines up in the formation the client keeps in formations.json
+    (hc.club_formation), falling back to the generated 4-4-2 when that team has no row there.
+    A config/squads.json lineup still overrides both, so a hand-written XI keeps its own shape."""
     club = (entry or {}).get("scope") == "club"
-    form = club_formation(teamid) if club else None
+    form = hc.club_formation(teamid)  # client table (clubs AND nations); None -> generated 4-4-2
     lines = (entry or {}).get("squad_lines") or (formation_lines(form) if form else None)
     with closing(hc._db()) as c:
         team = gen_teams.team(c, teamid, tournament_card_sources(entry, teamid),
