@@ -11117,6 +11117,20 @@ class H(http.server.BaseHTTPRequestHandler):
         pass  # we do our own logging
 
 
+def init():
+    """One-time warm-up before the server takes requests. Keep it synchronous-friendly: the
+    caller runs it before serve_forever so the first match request cannot race the warm-up."""
+    # team colors are built from 128 per-color player queries (~1.8 s cold). Do it synchronously
+    # so the first cup/match request (active_teamcolors twice) cannot stall the client on loading.
+    # Only reads static config + players, no state.
+    tc_build()
+    threading.Thread(target=warm_packs, daemon=True, name="packs").start()
+    threading.Thread(target=presence_loop, daemon=True, name="presence").start()
+    threading.Thread(target=market_loop, daemon=True, name="market").start()
+    threading.Thread(target=live_boost_loop, daemon=True, name="liveboost").start()
+    threading.Thread(target=news_loop, daemon=True, name="news").start()
+
+
 if __name__ == "__main__":
     # Windows SO_REUSEADDR lets a second copy bind the same port and split the client's
     # requests between two servers; refuse instead (a second play.bat then just fails)
@@ -11136,9 +11150,5 @@ if __name__ == "__main__":
         import admin
         admin.start(sys.modules[__name__], ADMIN_PORT)
         print(f"admin page on http://127.0.0.1:{ADMIN_PORT}/", flush=True)
-    threading.Thread(target=warm_packs, daemon=True, name="packs").start()
-    threading.Thread(target=presence_loop, daemon=True, name="presence").start()
-    threading.Thread(target=market_loop, daemon=True, name="market").start()
-    threading.Thread(target=live_boost_loop, daemon=True, name="liveboost").start()
-    threading.Thread(target=news_loop, daemon=True, name="news").start()
+    init()
     srv.serve_forever()

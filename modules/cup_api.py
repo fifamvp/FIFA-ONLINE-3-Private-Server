@@ -167,15 +167,19 @@ def ep_cup_match(cupid, query, body):
     g, leg = hc.cup_my_pair(cup) if cup else (None, None)
     if leg is None or "score" in leg:
         return hc._json({"result": False, "reason": "already played match"})
-    me = hc.coach_me(st, hc._default_slot(st))
+    # A match side only needs the coach's identity. coach_me() also rebuilds the entire
+    # /coach/me payload (virtual-manager ladder simulation + team-color templates) for every
+    # cup fixture, and match_side() already computes the side's own team colors; reading the
+    # coach directly keeps the reply identical without that overhead.
+    coach = hc.my_coach(st)
     tournament = cup.get("type") == "wcpve"
     # In a tournament cup the side I coach is cup["nation"] (a national team for a World Cup, my
     # own club for a scope-"club" cup such as the Champions League), so home/away/opponent all key
     # off that id instead of the coach's club teamid.
-    teamid = cup["nation"] if tournament else me["teamid"]
+    teamid = cup["nation"] if tournament else coach["teamid"]
     home = g["teams"][leg["homeidx"]]["teamid"]; away = g["teams"][leg["awayidx"]]["teamid"]
     opp = away if home == teamid else home
-    user = {"id": me["id"], "name": me["name"], "levelinfo": me["levelinfo"]}
+    user = {"id": coach["_id"], "name": coach["name"], "levelinfo": hc.coach_levelinfo(coach)}
     if tournament:
         entry = tournament_entry(cup.get("metaid"))
         club_cup = is_club_cup(cup)
