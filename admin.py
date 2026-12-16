@@ -65,7 +65,7 @@ def name_col(table):
 
 
 API = {}
-READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "game_settings",
+READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "game_settings", "tournaments", "team_options",
              "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "builtin_teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
 hc = None  # the http_config module, set by start() (or by tests)
 
@@ -634,6 +634,140 @@ def prematch_set(p):
     st["matchprefs"] = prefs
     hc._save(st)
     return hc.match_prefs(st)
+
+
+TOURNAMENTS_FILE = os.path.join(HERE, "config", "tournaments.json")
+
+
+def tournaments_read():
+    """config/tournaments.json as-is: the whole tree, so every field (incl. nested pots, format,
+    cpu_difficulty) survives a round-trip. The server re-reads on mtime, so a save needs no restart
+    for NEW cups; an existing cup keeps the format copy stored on the cup instance."""
+    with open(TOURNAMENTS_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@api("tournaments")
+def tournaments(p):
+    st = hc._state()
+    active = sorted({int(e.get("metaid") or 0) for e in (st.get("cups") or {}).values()
+                     if isinstance(e, dict) and e.get("metaid")})
+    from modules import tournaments as _t
+    # The file's `defaults` may omit a key the engine still has a default for (scope, above all).
+    # Hand those to the form as a separate view so it can show "default: ..." without writing
+    # engine defaults into config/tournaments.json on the next save.
+    engine = {k: _t.TOURNAMENT_DEFAULTS.get(k) for k in
+              ("scope", "teamselect", "quality", "matchcount", "format", "cpu_difficulty")}
+    return {"file": rel(TOURNAMENTS_FILE), "config": tournaments_read(),
+            "active": active, "engine_defaults": engine}
+
+
+_TN_SEASON_OPTIONS = None
+
+
+def _tn_season_options():
+    """[[season code, Chinese name]] for the tournament form's season pickers.
+
+    The client's own localization is the source of truth: TRANSFERMARKET_SEASON_<code> is the
+    name a player sees in the game, CHATTING_SEASON_HEADER_<code> covers a few extra codes (79 =
+    World Cup). Custom seasons and any code present in the engine are appended so a configured
+    value is always selectable. Cached: the language table is large and never changes at runtime.
+    """
+    global _TN_SEASON_OPTIONS
+    if _TN_SEASON_OPTIONS is not None:
+        return _TN_SEASON_OPTIONS
+    import re
+    out = {}
+    path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "assets", "localization",
+                        "LANGUAGESTRING_CHI.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lang = json.load(f)
+        for prefix in ("TRANSFERMARKET_SEASON_", "CHATTING_SEASON_HEADER_"):
+            for key, value in lang.items():
+                m = re.fullmatch(prefix + r"(\d+)", key)
+                if m and isinstance(value, str) and value.strip():
+                    out.setdefault(int(m.group(1)), value.strip())
+    except (OSError, ValueError):
+        pass
+    try:
+        for code, info in load_seasons().items():
+            out[int(code)] = (info or {}).get("name") or f"赛季 {code}"
+    except (TypeError, ValueError):
+        pass
+    try:
+        with closing(hc._db()) as c:
+            for (code,) in c.execute("SELECT DISTINCT spid / 1000000 FROM players WHERE spid >= 1000000"):
+                out.setdefault(int(code), f"赛季 {code}")
+    except Exception:  # a read-only options API must never fail because of the engine
+        pass
+    _TN_SEASON_OPTIONS = sorted(out.items())
+    return _TN_SEASON_OPTIONS
+
+
+@api("team_options")
+def team_options(p):
+    """Pick lists for the tournament form: teams, leagues and seasons.
+
+    Teams come from config/chi_names.json (display only), scope from gamedata/team_league.json
+    (league 78 = national sides). Leagues are the same file's Chinese league names, used by the
+    random-rule editor. Seasons come from the client's Chinese localization; see _tn_season_options.
+    """
+    with open(os.path.join(HERE, "config", "chi_names.json"), encoding="utf-8") as f:
+        names = json.load(f).get("teams") or {}
+    with open(os.path.join(HERE, "gamedata", "team_league.json"), encoding="utf-8") as f:
+        leagues = json.load(f)
+    clubs, nations = set(), set()
+    for lid, info in leagues.items():
+        ids = nations if str(lid) == "78" else clubs
+        ids.update(int(t) for t in (info.get("teamids") or []))
+    all_names = {k: v for k, v in names.items() if isinstance(v, str)}
+    league_options = sorted((int(lid), (info or {}).get("chi_name") or str(lid))
+                            for lid, info in leagues.items())
+    try:
+        current_season = int(hc.gen_teams.CURRENT_SEASON)
+    except (AttributeError, TypeError, ValueError):
+        current_season = None
+    return {"all": all_names, "clubs": sorted(clubs), "nations": sorted(nations),
+            "leagues": league_options, "seasons": _tn_season_options(),
+            "current_season": current_season}
+
+
+@api("tournaments_set")
+def tournaments_set(p):
+    """Write the whole tree atomically. Validate the shape the loader relies on: {cups:[...],
+    leagues:{...}, defaults:{...}} with each cup's metaid an int. Unknown keys are kept."""
+    cfg = p.get("config")
+    if not isinstance(cfg, dict):
+        raise AdminError("e_tn_config")
+    for key in ("defaults", "leagues"):
+        if key in cfg and not isinstance(cfg[key], dict):
+            raise AdminError("e_tn_field", key)
+    cups = cfg.get("cups", [])
+    if not isinstance(cups, list):
+        raise AdminError("e_tn_field", "cups")
+    seen = set()
+    for i, c in enumerate(cups):
+        if not isinstance(c, dict):
+            raise AdminError("e_tn_field", f"cups[{i}]")
+        try:
+            metaid = int(c.get("metaid"))
+        except (TypeError, ValueError):
+            raise AdminError("e_tn_field", f"cups[{i}].metaid")
+        if metaid in seen:
+            raise AdminError("e_tn_dup", metaid)
+        seen.add(metaid)
+        # Reject a named-teams pot that can't field the group count: it would raise at draw time.
+        from modules import tournaments as _t
+        bad = _t.validate_pots(c)
+        if bad:
+            raise AdminError(*bad)
+    tmp = TOURNAMENTS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, TOURNAMENTS_FILE)
+    return {"file": rel(TOURNAMENTS_FILE), "saved": True}
 
 
 def game_settings_module():
@@ -2593,6 +2727,102 @@ def start(module, port):
 # API's error messages (AdminError / tr). Adding a language = one more table.
 I18N = {
     "id": dict(
+        tn_add_random="Tambah aturan acak",
+        tn_sec_basic="Info dasar",
+        tn_sec_roster="Parameter skuad",
+        tn_sec_prefs="Preferensi posisi",
+        tn_sec_format="Format kompetisi",
+        tn_sec_cards="Sumber kartu",
+        tn_sec_pots="Pot undian",
+        tn_sec_reserves="Tim cadangan",
+        tn_sec_overrides="Override per tim",
+        tn_sec_difficulty="Boost & level pemain CPU",
+        tn_sec_pairs="Pasangan knockout",
+        tn_hint_roster="Garis minimum menentukan apakah skuad bisa bermain; kuota menentukan kartu yang diambil. Slot terakhir untuk kartu terbaik bukan GK.",
+        tn_hint_prefs="Jumlah target per posisi; kosong = tanpa batas. W = pemain sayap seluruh skuad (RM/LM/RW/LW).",
+        tn_hint_cards="Sumber dibaca berurutan: sumber pertama mengisi skuad sebelum sumber berikutnya dipakai.",
+        tn_hint_card_modes="Jenis sumber: 【Musim saat ini】hanya kartu musim saat ini (kode 88); 【Semua musim】kartu tertinggi tiap pemain dari semua musim; 【Semua musim (urutan)】musim dicoba sesuai urutan di bawah, musim lebih awal menang dan tiap pemain hanya satu kartu; 【Musim】hanya kartu musim yang dipilih; 【Musim + tim】hanya kartu tim itu sendiri (musim tetap bisa dipilih).",
+        tn_hint_pots="Satu tim per pot masuk tiap grup; pot dengan aturan acak diundi saat piala baru dibuat.",
+        tn_hint_reserves="Cadangan menggantikan tim di pot yang sama bila tidak bisa menyusun jumlah pemain minimum.",
+        tn_hint_overrides="Override sumber kartu untuk satu teamid; tim lain tetap memakai sumber di atas.",
+        tn_hint_difficulty="Peningkatan kartu dan level pemain CPU per kesulitan; kosong = pakai default.",
+        tn_hint_pairs="Pasangan indeks dalam daftar tim lolos, misal 0,3 = peringkat 1 vs 4.",
+        tn_add="Tambah",
+        tn_del="Hapus",
+        tn_add_pot="Tambah pot",
+        tn_add_team="Tambah tim",
+        tn_add_override="Tambah konfigurasi",
+        tn_add_card="Tambah kandidat",
+        tn_add_pair="Tambah pasangan",
+        tn_f_source="Jenis kandidat",
+        tn_f_season="Musim",
+        tn_f_seasons="Musim (pilih banyak)",
+        tn_f_team="ID tim",
+        tn_f_count="Jumlah undian",
+        tn_f_top="Top N",
+        tn_f_leagues="Liga",
+        tn_f_grade="Kartu +",
+        tn_f_level="Level pemain",
+        tn_f_pot="Pot",
+        tn_f_random="Aturan acak",
+        tn_f_comment="Catatan",
+        tn_v_inherit="Pakai default",
+        tn_rand_teams="Tim tertentu", tn_rand_league="Undian liga",
+        tn_hint_named_random="Memakai tim yang tercantum di bawah apa adanya; liga dan Top N tidak berlaku. Jumlah tim harus minimal sebanyak yang dibutuhkan pot ini (jumlah grup, atau 「Jumlah undian」 jika diisi); jika kurang, undian gagal dan tim yang kurang TIDAK diisi dari liga. Tim yang sudah dipakai di pot lain dilewati.",
+        tn_hint_league_random="Mengambil dari kumpulan klub sesuai cakupan tim; 「Liga」membatasi ke liga itu, 「Top N」mengambil N terkuat. Tim yang sudah dipakai di pot lain tidak diambil lagi.",
+        tn_hint_random="Dua mode yang saling eksklusif: tim tertentu dipakai apa adanya; undian liga memilih dari kumpulan klub. Mengganti mode hanya mengubah mana yang dipakai; kolom kedua mode tetap disimpan agar bisa kembali.",
+        tn_on="Aktif", tn_inherit_note="Kosong = pakai bawaan", tn_inherit_fmt="Bawaan: {0}", tn_f_group_count="Jumlah grup", tn_diff_label="Tingkat CPU", tn_ph_team="Nama tim atau ID", tn_ph_league="Cari nama liga atau ID",
+        tn_hint_count="Dihitung dari format; hanya untuk ditampilkan.",
+        tn_diff_0="Amatir", tn_diff_1="Profesional", tn_diff_2="Ahli", tn_diff_3="Kelas dunia", tn_diff_4="Legendaris",
+        tn_v_nation="Tim nasional",
+        tn_v_club="Klub",
+        tn_v_authentic="Tim berlisensi",
+        tn_v_nation_sel="Pemilih negara",
+        tn_v_user="Klub saya",
+        tn_v_current="Musim saat ini",
+        tn_v_allseason="Semua musim",
+        tn_v_allseason_seasons="Semua musim (urutan)",
+        tn_v_season="Beberapa musim",
+        tn_v_season_team="Musim + tim",
+        tn_f_metaid="ID acara",
+        tn_f_name="Nama",
+        tn_f_enabled="Aktif",
+        tn_f_listed="Tampil di dalam game",
+        tn_f_scope="Cakupan undian",
+        tn_f_teamselect="Pemilihan tim",
+        tn_f_type="Jenis",
+        tn_f_quality="Bintang",
+        tn_f_matchcount="Jumlah pertandingan pemain:",
+        tn_f_reward="EP pemenang",
+        tn_f_trophy="Trofi",
+        tn_f_skin="Kulit",
+        tn_f_cardgrade="Kartu default +",
+        tn_f_squadsize="Jumlah skuad",
+        tn_f_minplayers="Pemain minimum",
+        tn_f_gk_line="GK (garis min)",
+        tn_f_df_line="DF (garis min)",
+        tn_f_mf_line="MF (garis min)",
+        tn_f_fw_line="FW (garis min)",
+        tn_f_gk_quota="GK (kuota)",
+        tn_f_df_quota="DF (kuota)",
+        tn_f_mf_quota="MF (kuota)",
+        tn_f_fw_quota="FW (kuota)",
+        tn_f_group_names="Nama grup",
+        tn_f_group_size="Tim per grup",
+        tn_f_group_rounds="Ronde grup",
+        tn_f_group_schedule="Pola kandang/tandang",
+        tn_f_qualify="Lolos per grup",
+        tn_f_best_thirds="Peringkat 3 terbaik",
+        tn_f_ko_legs="Ronde knockout",
+        tn_f_final_legs="Ronde final",
+        tn_f_away_goals="Aturan gol tandang",
+        nav_tournaments="Konfigurasi turnamen", tn_lead="Entri PvE dari {0}. Simpan menimpa seluruh berkas; server membaca ulang otomatis, tapi piala yang sudah berjalan memakai salinan format lama.",
+        tn_cups="Piala", tn_leagues="Liga", tn_entry="Entri", tn_defaults="Default bersama", tn_new="Baru",
+        tn_confirm_del="Hapus {0}? Tidak bisa dibatalkan.", tn_json="JSON konfigurasi", tn_bad_json="JSON tidak valid: {0}",
+        tn_saved="Konfigurasi turnamen disimpan. Piala baru memakainya; yang sudah berjalan tetap memakai format lama.",
+        tn_active="{0} piala sedang berjalan", tn_reload="Muat ulang dari berkas",
+        e_tn_config="Konfigurasi turnamen bukan objek JSON.", e_tn_field="Kolom {0} bertipe salah.", e_tn_dup="metaid piala {0} dipakai lebih dari sekali.",
+        e_tn_pot_short="Pot {0}: tim tertentu kurang — butuh {1}, hanya {2} tersedia (tim yang sudah dipakai di pot lain atau ditulis di pot ini tidak dihitung). Undian akan gagal dan tidak diisi dari liga; tambah tim atau ganti ke Undian liga.",
         ep_balance="Saldo EP", language="Bahasa", menu="Menu admin",
         nav_ringkasan="Ringkasan", nav_pemain="Pemain klub", nav_tambah="Tambah pemain", nav_item="Pak & Bag", nav_shop="Shop",
         nav_harian="Hadiah harian", nav_scout="Scout", nav_log="Log server", nav_settings="Pengaturan game",
@@ -2711,6 +2941,102 @@ I18N = {
         t_PLAYER_GROWTH_RESET='Reset poin taktik (Perkembangan pemain)',
     ),
     "en": dict(
+        tn_add_random="Add random rule",
+        tn_sec_basic="Basic info",
+        tn_sec_roster="Roster parameters",
+        tn_sec_prefs="Position preferences",
+        tn_sec_format="Competition format",
+        tn_sec_cards="Card sources",
+        tn_sec_pots="Draw pots",
+        tn_sec_reserves="Reserve teams",
+        tn_sec_overrides="Per-team overrides",
+        tn_sec_difficulty="CPU player boost & level",
+        tn_sec_pairs="Knockout pairs",
+        tn_hint_roster="Minimum lines decide if a squad can play; quotas decide which cards are picked. The last slot goes to the best remaining non-GK card.",
+        tn_hint_prefs="Target player count per role; leave blank to ignore. W = wide players across the whole squad (RM/LM/RW/LW).",
+        tn_hint_cards="Sources are read in order: the first source fills the squad before the next is used.",
+        tn_hint_card_modes="Source types: 【Current season】only current-season (code 88) cards; 【All seasons】each player's highest-rated card across all seasons; 【All seasons (ordered)】seasons are tried in the order listed below, earlier seasons win and each player contributes one card; 【Season】only cards of the selected season(s); 【Season + team】only that team's own cards (season(s) still selectable).",
+        tn_hint_pots="One team per pot enters each group; pots with a random rule are drawn when a new cup is created.",
+        tn_hint_reserves="A reserve replaces a team in the same pot when it cannot field the minimum number of players.",
+        tn_hint_overrides="Override card sources for a specific teamid; all other teams use the sources above.",
+        tn_hint_difficulty="CPU card enhancement and player level per difficulty; blank inherits the defaults.",
+        tn_hint_pairs="Index pairs in the qualified-team list, e.g. 0,3 means group winner 1 vs group runner-up 4.",
+        tn_add="Add",
+        tn_del="Delete",
+        tn_add_pot="Add pot",
+        tn_add_team="Add team",
+        tn_add_override="Add config",
+        tn_add_card="Add candidate",
+        tn_add_pair="Add pair",
+        tn_f_source="Candidate type",
+        tn_f_season="Season",
+        tn_f_seasons="Seasons (multi-select)",
+        tn_f_team="Team ID",
+        tn_f_count="Draw count",
+        tn_f_top="Top N",
+        tn_f_leagues="Leagues",
+        tn_f_grade="Card +",
+        tn_f_level="Player LV",
+        tn_f_pot="Pot",
+        tn_f_random="Random rule",
+        tn_f_comment="Note",
+        tn_v_inherit="Inherit default",
+        tn_rand_teams="Named teams", tn_rand_league="League draw",
+        tn_hint_named_random="Uses the teams listed below as-is; leagues and Top N do not apply. You must list at least as many teams as this pot needs (the group count, or 「Draw count」 if set) — a short list fails the draw, and missing teams are NOT filled from any league. Teams already used in another pot are skipped.",
+        tn_hint_league_random="Draws from the club pool of the team scope; 「Leagues」restrict it to those leagues, 「Top N」keeps the N strongest. A team already used in another pot is never drawn twice.",
+        tn_hint_random="Two mutually exclusive modes: named teams are used as-is; league draw picks from the club pool by league and strength. Switching only changes which one applies; both modes' fields are kept so you can switch back.",
+        tn_on="On", tn_inherit_note="Blank = inherit the default", tn_inherit_fmt="Default: {0}", tn_f_group_count="Group count", tn_diff_label="CPU level", tn_ph_team="Team name or ID", tn_ph_league="Search league by name or ID",
+        tn_hint_count="Calculated from the format; display only.",
+        tn_diff_0="Amateur", tn_diff_1="Professional", tn_diff_2="Expert", tn_diff_3="World Class", tn_diff_4="Legendary",
+        tn_v_nation="National teams",
+        tn_v_club="Clubs",
+        tn_v_authentic="Licensed team",
+        tn_v_nation_sel="Nation picker",
+        tn_v_user="My club",
+        tn_v_current="Current season",
+        tn_v_allseason="All seasons",
+        tn_v_allseason_seasons="All seasons (ordered)",
+        tn_v_season="Season",
+        tn_v_season_team="Season + team",
+        tn_f_metaid="Event ID",
+        tn_f_name="Name",
+        tn_f_enabled="Enabled",
+        tn_f_listed="Show in game",
+        tn_f_scope="Draw scope",
+        tn_f_teamselect="Team select",
+        tn_f_type="Type",
+        tn_f_quality="Stars",
+        tn_f_matchcount="Player matches:",
+        tn_f_reward="Winner EP",
+        tn_f_trophy="Trophy",
+        tn_f_skin="Skin",
+        tn_f_cardgrade="Default card +",
+        tn_f_squadsize="Squad size",
+        tn_f_minplayers="Min players",
+        tn_f_gk_line="GK (min line)",
+        tn_f_df_line="DF (min line)",
+        tn_f_mf_line="MF (min line)",
+        tn_f_fw_line="FW (min line)",
+        tn_f_gk_quota="GK (quota)",
+        tn_f_df_quota="DF (quota)",
+        tn_f_mf_quota="MF (quota)",
+        tn_f_fw_quota="FW (quota)",
+        tn_f_group_names="Group names",
+        tn_f_group_size="Teams per group",
+        tn_f_group_rounds="Group rounds",
+        tn_f_group_schedule="Home/away pattern",
+        tn_f_qualify="Qualify per group",
+        tn_f_best_thirds="Best thirds",
+        tn_f_ko_legs="Knockout legs",
+        tn_f_final_legs="Final legs",
+        tn_f_away_goals="Away goals rule",
+        nav_tournaments="Event config", tn_lead="PvE entries in {0}. Saving rewrites the whole file; the server reloads it on the next request, but cups already in progress keep the format copy stored on them.",
+        tn_cups="Cups", tn_leagues="Leagues", tn_entry="Entry", tn_defaults="Shared defaults", tn_new="New",
+        tn_confirm_del="Delete {0}? This cannot be undone.", tn_json="Config JSON", tn_bad_json="Invalid JSON: {0}",
+        tn_saved="Event config saved. New cups use it; cups already in progress keep their old format.",
+        tn_active="{0} cup(s) in progress", tn_reload="Reload from file",
+        e_tn_config="Event config must be a JSON object.", e_tn_field="Field {0} has the wrong type.", e_tn_dup="Cup metaid {0} is used more than once.",
+        e_tn_pot_short="Pot {0}: not enough named teams — need {1}, only {2} available (teams already used in another pot or written into this pot are excluded). The draw would fail and won't fill from a league; add teams or switch to League draw.",
         ep_balance="EP balance", language="Language", menu="Admin menu",
         nav_ringkasan="Overview", nav_pemain="Club players", nav_tambah="Add players", nav_item="Packs & Bag", nav_shop="Shop",
         nav_harian="Daily rewards", nav_scout="Scouts", nav_log="Server log", nav_settings="Game settings",
@@ -2829,6 +3155,102 @@ I18N = {
         t_PLAYER_GROWTH_RESET='Tactic point reset (Player Growth)',
     ),
     "zh": dict(
+        tn_add_random="添加随机规则",
+        tn_sec_basic="基本信息",
+        tn_sec_roster="阵容参数",
+        tn_sec_prefs="位置偏好",
+        tn_sec_format="赛制",
+        tn_sec_cards="赛季卡候选",
+        tn_sec_pots="分档",
+        tn_sec_reserves="替补球队",
+        tn_sec_overrides="特殊球队配置",
+        tn_sec_difficulty="CPU 球员强化与等级",
+        tn_sec_pairs="淘汰赛对阵",
+        tn_hint_roster="最低线只决定能否出场；结构名额决定每条线取哪些卡，剩余一个名额给未入选的最高分非门将卡。",
+        tn_hint_prefs="各位置的目标人数；留空表示不限制。W 是全队边路人数（RM/LM/RW/LW）。",
+        tn_hint_cards="数组即优先级：第一个源取满后才用下一个。",
+        tn_hint_card_modes="候选类型说明：【当前赛季】只用当前赛季（代码 88）的卡；【全赛季】每个球员取所有赛季里评分最高的一张；【全赛季指定顺序】按下面填的赛季先后取，靠前的赛季优先、每个球员只取一张；【指定赛季】只取勾选赛季的卡；【赛季+球队】只取指定球队自己的卡（赛季仍可多选）。",
+        tn_hint_pots="每档一队进每组；带随机配置的档在新建杯赛时抽取。",
+        tn_hint_reserves="某队凑不出最低人数时，替补就地顶替同档位置。",
+        tn_hint_overrides="为指定球队单独设一套赛季卡候选；其余球队仍用上面这套。",
+        tn_hint_difficulty="按难度设 CPU 卡强化与球员等级；留空表示继承默认值。",
+        tn_hint_pairs="出线队列表的下标对，例如 0,3 表示小组第 1 对第 4。",
+        tn_add="添加",
+        tn_del="删除",
+        tn_add_pot="添加分档",
+        tn_add_team="添加球队",
+        tn_add_override="添加配置",
+        tn_add_card="添加候选",
+        tn_add_pair="添加对阵",
+        tn_f_source="候选类型",
+        tn_f_season="赛季",
+        tn_f_seasons="赛季（可多选）",
+        tn_f_team="球队 ID",
+        tn_f_count="抽取数量",
+        tn_f_top="前 N 强",
+        tn_f_leagues="联赛",
+        tn_f_grade="卡强化",
+        tn_f_level="球员等级",
+        tn_f_pot="档位",
+        tn_f_random="随机规则",
+        tn_f_comment="备注",
+        tn_v_inherit="继承默认",
+        tn_rand_teams="指定球队随机", tn_rand_league="联赛球队随机",
+        tn_hint_named_random="直接采用下面列出的球队，联赛与前 N 强不起作用。球队数量必须达到本档所需（小组数；若填了「抽取数量」则按该数），不足会抽签失败，且不会从联赛补位。已被其它档位抽走的队不会再出现。",
+        tn_hint_league_random="从「球队分类」对应的俱乐部池里抽取：「联赛」限定到这些联赛，「前 N 强」按实力取前 N 名。已被其它档位抽走的队不会再出现。",
+        tn_hint_random="两种模式互斥：指定球队随机直接用填好的球队；联赛球队随机从俱乐部池按联赛与实力抽取。切换只改生效模式，两种模式的字段都会保留，随时可切回。",
+        tn_on="开启", tn_inherit_note="留空 = 继承默认值", tn_inherit_fmt="默认：{0}", tn_f_group_count="小组数量", tn_diff_label="CPU 等级", tn_ph_team="输入球队名或 ID", tn_ph_league="搜索联赛名或 ID",
+        tn_hint_count="按赛制结构自动计算，仅作显示。",
+        tn_diff_0="业余级", tn_diff_1="职业级", tn_diff_2="专家级", tn_diff_3="世界级", tn_diff_4="传奇级",
+        tn_v_nation="国家队",
+        tn_v_club="俱乐部",
+        tn_v_authentic="授权球队",
+        tn_v_nation_sel="国家滚轮",
+        tn_v_user="自己的球队",
+        tn_v_current="当前赛季",
+        tn_v_allseason="全赛季",
+        tn_v_allseason_seasons="全赛季(指定顺序)",
+        tn_v_season="指定赛季（可多选）",
+        tn_v_season_team="赛季+球队（可多选）",
+        tn_f_metaid="赛事 ID",
+        tn_f_name="名称",
+        tn_f_enabled="启用",
+        tn_f_listed="在游戏中显示",
+        tn_f_scope="球队分类",
+        tn_f_teamselect="选队方式",
+        tn_f_type="类型",
+        tn_f_quality="星级",
+        tn_f_matchcount="玩家比赛场次：",
+        tn_f_reward="冠军奖励 EP",
+        tn_f_trophy="奖杯",
+        tn_f_skin="皮肤",
+        tn_f_cardgrade="默认卡强化",
+        tn_f_squadsize="名单人数",
+        tn_f_minplayers="最低人数",
+        tn_f_gk_line="门将(最低线)",
+        tn_f_df_line="后卫(最低线)",
+        tn_f_mf_line="中场(最低线)",
+        tn_f_fw_line="前锋(最低线)",
+        tn_f_gk_quota="门将(结构名额)",
+        tn_f_df_quota="后卫(结构名额)",
+        tn_f_mf_quota="中场(结构名额)",
+        tn_f_fw_quota="前锋(结构名额)",
+        tn_f_group_names="小组名",
+        tn_f_group_size="每组队数",
+        tn_f_group_rounds="小组轮次",
+        tn_f_group_schedule="主客序列",
+        tn_f_qualify="每组出线",
+        tn_f_best_thirds="最佳第三出线",
+        tn_f_ko_legs="淘汰赛回合",
+        tn_f_final_legs="决赛回合",
+        tn_f_away_goals="客场进球优先",
+        nav_tournaments="赛事设置", tn_lead="PvE 赛事条目存于 {0}。保存会重写整个文件；服务端会按修改时间自动重读，但已开赛的杯赛沿用建赛时的赛制副本。",
+        tn_cups="杯赛", tn_leagues="联赛", tn_entry="条目", tn_defaults="公共默认", tn_new="新建",
+        tn_confirm_del="确定删除 {0}？此操作不可撤销。", tn_json="配置 JSON", tn_bad_json="JSON 格式错误：{0}",
+        tn_saved="赛事设置已保存。新建的杯赛使用新配置；已开赛的杯赛仍沿用旧赛制。",
+        tn_active="{0} 个杯赛进行中", tn_reload="从文件重新载入",
+        e_tn_config="赛事设置必须是 JSON 对象。", e_tn_field="字段 {0} 类型错误。", e_tn_dup="杯赛 metaid {0} 重复。",
+        e_tn_pot_short="第 {0} 档的指定球队不够：需要 {1} 支，实际只有 {2} 支可用（已排除其它档用过的队和本档写死的队）。抽签会失败且不会从联赛补位，请补足球队或改用「联赛球队随机」。",
         lang_name="简体中文", locale="zh-CN",
         ep_balance="EP 余额", language="语言", menu="管理菜单",
         nav_ringkasan="概览", nav_pemain="俱乐部球员", nav_tambah="添加球员", nav_item="卡包与 Bag", nav_shop="商城",
@@ -2948,6 +3370,102 @@ I18N = {
         t_PLAYER_GROWTH_RESET='战术点重置（球员成长）',
     ),
     "th": dict(
+        tn_add_random="เพิ่มกฎสุ่ม",
+        tn_sec_basic="Basic info",
+        tn_sec_roster="Roster parameters",
+        tn_sec_prefs="Position preferences",
+        tn_sec_format="Competition format",
+        tn_sec_cards="Card sources",
+        tn_sec_pots="Draw pots",
+        tn_sec_reserves="Reserve teams",
+        tn_sec_overrides="Per-team overrides",
+        tn_sec_difficulty="CPU player boost & level",
+        tn_sec_pairs="Knockout pairs",
+        tn_hint_roster="Minimum lines decide if a squad can play; quotas decide which cards are picked. The last slot goes to the best remaining non-GK card.",
+        tn_hint_prefs="Target player count per role; leave blank to ignore. W = wide players across the whole squad (RM/LM/RW/LW).",
+        tn_hint_cards="Sources are read in order: the first source fills the squad before the next is used.",
+        tn_hint_card_modes="Source types: 【Current season】only current-season (code 88) cards; 【All seasons】each player's highest-rated card across all seasons; 【All seasons (ordered)】seasons are tried in the order listed below, earlier seasons win and each player contributes one card; 【Season】only cards of the selected season(s); 【Season + team】only that team's own cards (season(s) still selectable).",
+        tn_hint_pots="One team per pot enters each group; pots with a random rule are drawn when a new cup is created.",
+        tn_hint_reserves="A reserve replaces a team in the same pot when it cannot field the minimum number of players.",
+        tn_hint_overrides="Override card sources for a specific teamid; all other teams use the sources above.",
+        tn_hint_difficulty="CPU card enhancement and player level per difficulty; blank inherits the defaults.",
+        tn_hint_pairs="Index pairs in the qualified-team list, e.g. 0,3 means group winner 1 vs group runner-up 4.",
+        tn_add="เพิ่ม",
+        tn_del="ลบ",
+        tn_add_pot="Add pot",
+        tn_add_team="Add team",
+        tn_add_override="Add config",
+        tn_add_card="Add candidate",
+        tn_add_pair="Add pair",
+        tn_f_source="Candidate type",
+        tn_f_season="ฤดูกาล",
+        tn_f_seasons="Seasons (multi-select)",
+        tn_f_team="ID ทีม",
+        tn_f_count="Draw count",
+        tn_f_top="Top N",
+        tn_f_leagues="Leagues",
+        tn_f_grade="Card +",
+        tn_f_level="Player LV",
+        tn_f_pot="Pot",
+        tn_f_random="Random rule",
+        tn_f_comment="Note",
+        tn_v_inherit="Inherit default",
+        tn_rand_teams="ทีมที่ระบุ", tn_rand_league="จับสลากจากลีก",
+        tn_hint_named_random="ใช้รายชื่อทีมด้านล่างตามที่ระบุเลย โดยไม่สนลีกและ Top N จำนวนทีมต้องมีอย่างน้อยเท่าที่ pot นี้ต้องการ (จำนวนกลุ่ม หรือ 「จำนวน undian」 หากกรอก); หากไม่พอ การจับสลากจะล้มเหลว และทีมที่ขาดจะไม่ถูกดึงจากลีก ทีมที่ใช้ไปแล้วใน pot อื่นจะถูกข้าม",
+        tn_hint_league_random="สุ่มจากกลุ่มสโมสรตามขอบเขตทีม: 「Liga」จำกัดเฉพาะลีกนั้น, 「Top N」เอา N ที่แข็งแกร่งที่สุด ทีมที่ใช้ไปแล้วใน pot อื่นจะไม่ซ้ำ",
+        tn_hint_random="สองโหมดที่ไม่ใช้พร้อมกัน: ทีมที่ระบุใช้ตามที่กรอก; จับสลากจากลีกเลือกจากกลุ่มสโมสร การเปลี่ยนโหมดจะเปลี่ยนเพียงโหมดที่ใช้งาน และเก็บฟิลด์ของทั้งสองโหมดไว้ให้สลับกลับได้",
+        tn_on="เปิด", tn_inherit_note="เว้นว่าง = ใช้ค่าเริ่มต้น", tn_inherit_fmt="ค่าเริ่มต้น: {0}", tn_f_group_count="จำนวนกลุ่ม", tn_diff_label="ระดับ CPU", tn_ph_team="ชื่อทีมหรือ ID", tn_ph_league="ค้นหาชื่อลีกหรือ ID",
+        tn_hint_count="คำนวณจากรูปแบบการแข่งขัน แสดงผลอย่างเดียว",
+        tn_diff_0="สมัครเล่น", tn_diff_1="มืออาชีพ", tn_diff_2="เชี่ยวชาญ", tn_diff_3="ระดับโลก", tn_diff_4="ตำนาน",
+        tn_v_nation="National teams",
+        tn_v_club="Clubs",
+        tn_v_authentic="Licensed team",
+        tn_v_nation_sel="Nation picker",
+        tn_v_user="My club",
+        tn_v_current="Current season",
+        tn_v_allseason="All seasons",
+        tn_v_allseason_seasons="All seasons (ordered)",
+        tn_v_season="Season",
+        tn_v_season_team="Season + team",
+        tn_f_metaid="Event ID",
+        tn_f_name="ชื่อ",
+        tn_f_enabled="เปิดใช้งาน",
+        tn_f_listed="Show in game",
+        tn_f_scope="Draw scope",
+        tn_f_teamselect="Team select",
+        tn_f_type="Type",
+        tn_f_quality="Stars",
+        tn_f_matchcount="Player matches:",
+        tn_f_reward="Winner EP",
+        tn_f_trophy="Trophy",
+        tn_f_skin="Skin",
+        tn_f_cardgrade="Default card +",
+        tn_f_squadsize="Squad size",
+        tn_f_minplayers="Min players",
+        tn_f_gk_line="GK (min line)",
+        tn_f_df_line="DF (min line)",
+        tn_f_mf_line="MF (min line)",
+        tn_f_fw_line="FW (min line)",
+        tn_f_gk_quota="GK (quota)",
+        tn_f_df_quota="DF (quota)",
+        tn_f_mf_quota="MF (quota)",
+        tn_f_fw_quota="FW (quota)",
+        tn_f_group_names="Group names",
+        tn_f_group_size="Teams per group",
+        tn_f_group_rounds="Group rounds",
+        tn_f_group_schedule="Home/away pattern",
+        tn_f_qualify="Qualify per group",
+        tn_f_best_thirds="Best thirds",
+        tn_f_ko_legs="Knockout legs",
+        tn_f_final_legs="Final legs",
+        tn_f_away_goals="Away goals rule",
+        nav_tournaments="ตั้งค่ารายการ", tn_lead="รายการ PvE อยู่ใน {0} การบันทึกจะเขียนไฟล์ใหม่ทั้งหมด เซิร์ฟเวอร์อ่านใหม่อัตโนมัติ แต่คัพที่เริ่มไปแล้วใช้รูปแบบเดิม",
+        tn_cups="คัพ", tn_leagues="ลีก", tn_entry="รายการ", tn_defaults="ค่าเริ่มต้นร่วม", tn_new="ใหม่",
+        tn_confirm_del="ลบ {0}? ไม่สามารถย้อนกลับได้", tn_json="JSON การตั้งค่า", tn_bad_json="JSON ไม่ถูกต้อง: {0}",
+        tn_saved="บันทึกการตั้งค่ารายการแล้ว คัพใหม่ใช้ค่านี้ คัพที่เริ่มไปแล้วยังใช้รูปแบบเดิม",
+        tn_active="{0} คัพกำลังดำเนินการ", tn_reload="โหลดใหม่จากไฟล์",
+        e_tn_config="การตั้งค่ารายการต้องเป็นวัตถุ JSON", e_tn_field="ฟิลด์ {0} มีประเภทไม่ถูกต้อง", e_tn_dup="metaid คัพ {0} ซ้ำ",
+        e_tn_pot_short="Pot {0}: ทีมที่ระบุไม่พอ — ต้องการ {1} มีเพียง {2} (ทีมที่ใช้ไปแล้วใน pot อื่นหรือระบุไว้ใน pot นี้ไม่นับ) การจับสลากจะล้มเหลวและไม่ดึงจากลีก เพิ่มทีมหรือเปลี่ยนเป็นจับสลากจากลีก",
         lang_name="ไทย", locale="th-TH",
         ep_balance="ยอด EP", language="ภาษา", menu="เมนูผู้ดูแล",
         nav_ringkasan="ภาพรวม", nav_pemain="นักเตะในสโมสร", nav_tambah="เพิ่มนักเตะ", nav_item="แพ็คและ Bag", nav_shop="ร้านค้า",
@@ -3067,6 +3585,102 @@ I18N = {
         t_PLAYER_GROWTH_RESET='รีเซ็ตแต้มแท็กติก (พัฒนานักเตะ)',
     ),
     "vi": dict(
+        tn_add_random="Thêm quy tắc ngẫu nhiên",
+        tn_sec_basic="Basic info",
+        tn_sec_roster="Roster parameters",
+        tn_sec_prefs="Position preferences",
+        tn_sec_format="Competition format",
+        tn_sec_cards="Card sources",
+        tn_sec_pots="Draw pots",
+        tn_sec_reserves="Reserve teams",
+        tn_sec_overrides="Per-team overrides",
+        tn_sec_difficulty="CPU player boost & level",
+        tn_sec_pairs="Knockout pairs",
+        tn_hint_roster="Minimum lines decide if a squad can play; quotas decide which cards are picked. The last slot goes to the best remaining non-GK card.",
+        tn_hint_prefs="Target player count per role; leave blank to ignore. W = wide players across the whole squad (RM/LM/RW/LW).",
+        tn_hint_cards="Sources are read in order: the first source fills the squad before the next is used.",
+        tn_hint_card_modes="Source types: 【Current season】only current-season (code 88) cards; 【All seasons】each player's highest-rated card across all seasons; 【All seasons (ordered)】seasons are tried in the order listed below, earlier seasons win and each player contributes one card; 【Season】only cards of the selected season(s); 【Season + team】only that team's own cards (season(s) still selectable).",
+        tn_hint_pots="One team per pot enters each group; pots with a random rule are drawn when a new cup is created.",
+        tn_hint_reserves="A reserve replaces a team in the same pot when it cannot field the minimum number of players.",
+        tn_hint_overrides="Override card sources for a specific teamid; all other teams use the sources above.",
+        tn_hint_difficulty="CPU card enhancement and player level per difficulty; blank inherits the defaults.",
+        tn_hint_pairs="Index pairs in the qualified-team list, e.g. 0,3 means group winner 1 vs group runner-up 4.",
+        tn_add="Thêm",
+        tn_del="Xóa",
+        tn_add_pot="Add pot",
+        tn_add_team="Add team",
+        tn_add_override="Add config",
+        tn_add_card="Add candidate",
+        tn_add_pair="Add pair",
+        tn_f_source="Candidate type",
+        tn_f_season="Mùa",
+        tn_f_seasons="Seasons (multi-select)",
+        tn_f_team="ID đội",
+        tn_f_count="Draw count",
+        tn_f_top="Top N",
+        tn_f_leagues="Leagues",
+        tn_f_grade="Card +",
+        tn_f_level="Player LV",
+        tn_f_pot="Pot",
+        tn_f_random="Random rule",
+        tn_f_comment="Note",
+        tn_v_inherit="Inherit default",
+        tn_rand_teams="Đội chỉ định", tn_rand_league="Rút từ giải đấu",
+        tn_hint_named_random="Dùng nguyên danh sách đội bên dưới; giải đấu và Top N không áp dụng. Số đội phải ít nhất bằng số đội pot này cần (số bảng, hoặc 「Draw count」 nếu đã điền); nếu thiếu, lượt rút sẽ thất bại và đội thiếu KHÔNG được lấy từ giải đấu. Đội đã dùng ở pot khác sẽ bị bỏ qua.",
+        tn_hint_league_random="Rút từ nhóm CLB theo phạm vi đội: 「Leagues」giới hạn các giải đó, 「Top N」giữ N mạnh nhất. Đội đã dùng ở pot khác sẽ không rút lại.",
+        tn_hint_random="Hai chế độ loại trừ nhau: đội chỉ định dùng nguyên; rút từ giải đấu chọn từ nhóm CLB. Chuyển chế độ chỉ đổi chế độ đang dùng; trường của cả hai vẫn được giữ để chuyển lại.",
+        tn_on="Bật", tn_inherit_note="Trống = dùng mặc định", tn_inherit_fmt="Mặc định: {0}", tn_f_group_count="Số bảng", tn_diff_label="Cấp CPU", tn_ph_team="Tên đội hoặc ID", tn_ph_league="Tìm giải đấu theo tên hoặc ID",
+        tn_hint_count="Tính từ thể thức; chỉ để hiển thị.",
+        tn_diff_0="Nghiệp dư", tn_diff_1="Chuyên nghiệp", tn_diff_2="Chuyên gia", tn_diff_3="Cấp thế giới", tn_diff_4="Huyền thoại",
+        tn_v_nation="National teams",
+        tn_v_club="Clubs",
+        tn_v_authentic="Licensed team",
+        tn_v_nation_sel="Nation picker",
+        tn_v_user="My club",
+        tn_v_current="Current season",
+        tn_v_allseason="All seasons",
+        tn_v_allseason_seasons="All seasons (ordered)",
+        tn_v_season="Season",
+        tn_v_season_team="Season + team",
+        tn_f_metaid="Event ID",
+        tn_f_name="Tên",
+        tn_f_enabled="Bật",
+        tn_f_listed="Show in game",
+        tn_f_scope="Draw scope",
+        tn_f_teamselect="Team select",
+        tn_f_type="Type",
+        tn_f_quality="Stars",
+        tn_f_matchcount="Player matches:",
+        tn_f_reward="Winner EP",
+        tn_f_trophy="Trophy",
+        tn_f_skin="Skin",
+        tn_f_cardgrade="Default card +",
+        tn_f_squadsize="Squad size",
+        tn_f_minplayers="Min players",
+        tn_f_gk_line="GK (min line)",
+        tn_f_df_line="DF (min line)",
+        tn_f_mf_line="MF (min line)",
+        tn_f_fw_line="FW (min line)",
+        tn_f_gk_quota="GK (quota)",
+        tn_f_df_quota="DF (quota)",
+        tn_f_mf_quota="MF (quota)",
+        tn_f_fw_quota="FW (quota)",
+        tn_f_group_names="Group names",
+        tn_f_group_size="Teams per group",
+        tn_f_group_rounds="Group rounds",
+        tn_f_group_schedule="Home/away pattern",
+        tn_f_qualify="Qualify per group",
+        tn_f_best_thirds="Best thirds",
+        tn_f_ko_legs="Knockout legs",
+        tn_f_final_legs="Final legs",
+        tn_f_away_goals="Away goals rule",
+        nav_tournaments="Cấu hình giải đấu", tn_lead="Các mục PvE nằm trong {0}. Lưu sẽ ghi lại toàn bộ tệp; máy chủ tự đọc lại theo thời gian sửa, nhưng giải đã bắt đầu vẫn dùng bản sao định dạng cũ.",
+        tn_cups="Cúp", tn_leagues="Giải đấu", tn_entry="Mục", tn_defaults="Mặc định chung", tn_new="Mới",
+        tn_confirm_del="Xóa {0}? Không thể hoàn tác.", tn_json="JSON cấu hình", tn_bad_json="JSON không hợp lệ: {0}",
+        tn_saved="Đã lưu cấu hình giải đấu. Giải mới dùng cấu hình này; giải đang diễn ra vẫn dùng định dạng cũ.",
+        tn_active="{0} giải đang diễn ra", tn_reload="Tải lại từ tệp",
+        e_tn_config="Cấu hình giải đấu phải là đối tượng JSON.", e_tn_field="Trường {0} sai kiểu.", e_tn_dup="metaid cúp {0} bị trùng.",
+        e_tn_pot_short="Pot {0}: đội chỉ định không đủ — cần {1}, chỉ có {2} (đội đã dùng ở pot khác hoặc ghi trong pot này không tính). Lượt rút sẽ thất bại và không lấy từ giải đấu; hãy thêm đội hoặc đổi sang Rút từ giải đấu.",
         lang_name="Tiếng Việt", locale="vi-VN",
         ep_balance="Số dư EP", language="Ngôn ngữ", menu="Menu quản trị",
         nav_ringkasan="Tổng quan", nav_pemain="Cầu thủ CLB", nav_tambah="Thêm cầu thủ", nav_item="Gói & Bag", nav_shop="Cửa hàng",
@@ -3186,6 +3800,102 @@ I18N = {
         t_PLAYER_GROWTH_RESET='Đặt lại điểm chiến thuật (Phát triển cầu thủ)',
     ),
     "ko": dict(
+        tn_add_random="무작위 규칙 추가",
+        tn_sec_basic="Basic info",
+        tn_sec_roster="Roster parameters",
+        tn_sec_prefs="Position preferences",
+        tn_sec_format="Competition format",
+        tn_sec_cards="Card sources",
+        tn_sec_pots="Draw pots",
+        tn_sec_reserves="Reserve teams",
+        tn_sec_overrides="Per-team overrides",
+        tn_sec_difficulty="CPU player boost & level",
+        tn_sec_pairs="Knockout pairs",
+        tn_hint_roster="Minimum lines decide if a squad can play; quotas decide which cards are picked. The last slot goes to the best remaining non-GK card.",
+        tn_hint_prefs="Target player count per role; leave blank to ignore. W = wide players across the whole squad (RM/LM/RW/LW).",
+        tn_hint_cards="Sources are read in order: the first source fills the squad before the next is used.",
+        tn_hint_card_modes="Source types: 【Current season】only current-season (code 88) cards; 【All seasons】each player's highest-rated card across all seasons; 【All seasons (ordered)】seasons are tried in the order listed below, earlier seasons win and each player contributes one card; 【Season】only cards of the selected season(s); 【Season + team】only that team's own cards (season(s) still selectable).",
+        tn_hint_pots="One team per pot enters each group; pots with a random rule are drawn when a new cup is created.",
+        tn_hint_reserves="A reserve replaces a team in the same pot when it cannot field the minimum number of players.",
+        tn_hint_overrides="Override card sources for a specific teamid; all other teams use the sources above.",
+        tn_hint_difficulty="CPU card enhancement and player level per difficulty; blank inherits the defaults.",
+        tn_hint_pairs="Index pairs in the qualified-team list, e.g. 0,3 means group winner 1 vs group runner-up 4.",
+        tn_add="추가",
+        tn_del="삭제",
+        tn_add_pot="Add pot",
+        tn_add_team="Add team",
+        tn_add_override="Add config",
+        tn_add_card="Add candidate",
+        tn_add_pair="Add pair",
+        tn_f_source="Candidate type",
+        tn_f_season="시즌",
+        tn_f_seasons="Seasons (multi-select)",
+        tn_f_team="팀 ID",
+        tn_f_count="Draw count",
+        tn_f_top="Top N",
+        tn_f_leagues="Leagues",
+        tn_f_grade="Card +",
+        tn_f_level="Player LV",
+        tn_f_pot="Pot",
+        tn_f_random="Random rule",
+        tn_f_comment="Note",
+        tn_v_inherit="Inherit default",
+        tn_rand_teams="지정 팀", tn_rand_league="리그 추첨",
+        tn_hint_named_random="아래 적힌 팀을 그대로 사용하며 리그와 Top N은 적용되지 않습니다. 팀 수는 이 포트에 필요한 수(조 수, 또는 「추첨 수」를 적었다면 그 수) 이상이어야 합니다. 부족하면 추첨이 실패하며 부족한 팀을 리그에서 채우지 않습니다. 이미 다른 포트에서 뽑힌 팀은 제외됩니다.",
+        tn_hint_league_random="팀 범위의 구단 풀에서 추첨: 「Leagues」는 해당 리그로 제한, 「Top N」은 강한 순위 N개만. 이미 다른 포트에서 뽑힌 팀은 중복되지 않습니다.",
+        tn_hint_random="두 모드는 상호 배타적입니다: 지정 팀은 그대로 사용하고, 리그 추첨은 구단 풀에서 선택합니다. 모드를 바꾸면 적용되는 모드만 바뀌며 두 모드의 필드는 모두 보관되어 다시 전환할 수 있습니다.",
+        tn_on="켜기", tn_inherit_note="비우면 기본값 사용", tn_inherit_fmt="기본값: {0}", tn_f_group_count="조 개수", tn_diff_label="CPU 수준", tn_ph_team="팀 이름 또는 ID", tn_ph_league="리그 이름 또는 ID 검색",
+        tn_hint_count="형식에 따라 자동 계산, 표시용입니다.",
+        tn_diff_0="아마추어", tn_diff_1="프로", tn_diff_2="전문가", tn_diff_3="월드클래스", tn_diff_4="레전드",
+        tn_v_nation="National teams",
+        tn_v_club="Clubs",
+        tn_v_authentic="Licensed team",
+        tn_v_nation_sel="Nation picker",
+        tn_v_user="My club",
+        tn_v_current="Current season",
+        tn_v_allseason="All seasons",
+        tn_v_allseason_seasons="All seasons (ordered)",
+        tn_v_season="Season",
+        tn_v_season_team="Season + team",
+        tn_f_metaid="Event ID",
+        tn_f_name="이름",
+        tn_f_enabled="사용",
+        tn_f_listed="Show in game",
+        tn_f_scope="Draw scope",
+        tn_f_teamselect="Team select",
+        tn_f_type="Type",
+        tn_f_quality="Stars",
+        tn_f_matchcount="Player matches:",
+        tn_f_reward="Winner EP",
+        tn_f_trophy="Trophy",
+        tn_f_skin="Skin",
+        tn_f_cardgrade="Default card +",
+        tn_f_squadsize="Squad size",
+        tn_f_minplayers="Min players",
+        tn_f_gk_line="GK (min line)",
+        tn_f_df_line="DF (min line)",
+        tn_f_mf_line="MF (min line)",
+        tn_f_fw_line="FW (min line)",
+        tn_f_gk_quota="GK (quota)",
+        tn_f_df_quota="DF (quota)",
+        tn_f_mf_quota="MF (quota)",
+        tn_f_fw_quota="FW (quota)",
+        tn_f_group_names="Group names",
+        tn_f_group_size="Teams per group",
+        tn_f_group_rounds="Group rounds",
+        tn_f_group_schedule="Home/away pattern",
+        tn_f_qualify="Qualify per group",
+        tn_f_best_thirds="Best thirds",
+        tn_f_ko_legs="Knockout legs",
+        tn_f_final_legs="Final legs",
+        tn_f_away_goals="Away goals rule",
+        nav_tournaments="대회 설정", tn_lead="PvE 항목은 {0} 에 있습니다. 저장하면 전체 파일을 다시 씁니다. 서버가 자동으로 다시 읽지만, 이미 시작된 컵은 형식 사본을 유지합니다.",
+        tn_cups="컵", tn_leagues="리그", tn_entry="항목", tn_defaults="공통 기본값", tn_new="새로 만들기",
+        tn_confirm_del="{0} 을(를) 삭제하시겠습니까? 되돌릴 수 없습니다.", tn_json="설정 JSON", tn_bad_json="JSON 형식 오류: {0}",
+        tn_saved="대회 설정을 저장했습니다. 새 컵은 새 설정을 사용하고, 진행 중인 컵은 이전 형식을 유지합니다.",
+        tn_active="{0} 개 컵 진행 중", tn_reload="파일에서 다시 불러오기",
+        e_tn_config="대회 설정은 JSON 객체여야 합니다.", e_tn_field="필드 {0} 의 형식이 잘못되었습니다.", e_tn_dup="컵 metaid {0} 이(가) 중복되었습니다.",
+        e_tn_pot_short="포트 {0}: 지정 팀이 부족합니다 — {1}개가 필요하나 {2}개만 사용 가능(다른 포트에서 뽑힌 팀과 이 포트에 적힌 팀은 제외). 추첨이 실패하며 리그에서 채우지 않습니다. 팀을 추가하거나 리그 추첨으로 바꾸세요.",
         lang_name="한국어", locale="ko-KR",
         ep_balance="EP 잔액", language="언어", menu="관리자 메뉴",
         nav_ringkasan="개요", nav_pemain="구단 선수", nav_tambah="선수 추가", nav_item="팩 & Bag", nav_shop="상점",

@@ -367,6 +367,17 @@ def _source_rows(c, teamid, src, nation=None):
     if src.get("current"):
         return current_rows(c, team, nat)
     cond, args = _team_filter(team, nat)
+    seasons = src.get("seasons")
+    if seasons and not src.get("allseason"):
+        # Strict multi-season pick: only these seasons of this team's own cards (nationality
+        # for a national side). The admin form offers several seasons in one card-source row;
+        # a single selection is stored as {"season": N} so the fast batch path still applies.
+        codes = [int(s) for s in seasons if str(s).strip()]
+        if codes:
+            return c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                                 WHERE {cond}{_ng_sql()} AND p.spid / 1000000 IN ({','.join('?' * len(codes))})
+                                 ORDER BY p.overallrating DESC, p.spid DESC""",
+                             tuple(args) + tuple(codes)).fetchall()
     if src.get("allseason"):
         # Every season of this club's cards, plus the career cards of players who once played
         # here. Two membership paths, deliberately OR'd:
@@ -549,8 +560,10 @@ def squad_rows(c, teamid, sources=None, min_players=SELECTABLE, nation=None):
 
     - {"season": N} = the team's own cards of season N, licensed only (an unlicensed card never
       joins a squad). For a national team "own" means its nationality, not nationalteamid (see
-      _team_filter). {"season": N, "team": T} = another team's cards of that season -- China's best
-      squad is "2016 中国最强" (team 113395, 39 cards), filed under that club, not under
+      _team_filter). {"seasons": [N, M]} = the same rule for several seasons at once (the admin
+      form's multi-select; order does not matter, cards are sorted by rating). {"season": N,
+      "team": T} / {"seasons": [...], "team": T} = another team's cards of those seasons -- China's
+      best squad is "2016 中国最强" (team 113395, 39 cards), filed under that club, not under
       nationalteamid 1413.
     - {"current": True} = strictly the current season (88 while no 26 LIVE, see current_rows).
     - {"allseason": True} = every season of the club's own cards (p.teamid = team, no historyopen

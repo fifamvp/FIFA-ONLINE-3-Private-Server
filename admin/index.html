@@ -51,6 +51,7 @@
   .facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; font-stretch: condensed; }
 
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 8px 0; }
+  .row[hidden] { display: none; }
   label.f { display: grid; gap: 3px; font-size: 13px; color: var(--mute); }
   label.check { display: flex; gap: 6px; align-items: center; color: var(--mute); font-size: 14px; }
   input, select, textarea { background: #172330; border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 9px; min-width: 0; }
@@ -98,6 +99,49 @@
   .chip.t2 { background: #6b5a1a; color: #fbe7a1; }
   .chip.new { background: var(--gold); color: var(--gold-ink); } .chip.changed { background: #2563c6; color: #fff; }
   .muted { color: var(--mute); }
+  /* Tournament config: field-by-field editor */
+  .tn-block { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; margin-bottom: 12px; }
+  .tn-block > h3 { margin: 0 0 4px; font-size: 15px; }
+  .tn-block > .tn-hint { margin: 0 0 10px; }
+  .tn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; }
+  .tn-f { display: grid; gap: 3px; font-size: 13px; color: var(--mute); min-width: 0; }
+  .tn-f input[type=text], .tn-f input[type=number], .tn-f select { width: 100%; }
+  .tn-f.wide { grid-column: 1 / -1; }
+  .tn-f .tn-val { font-size: 14px; color: var(--ink); font-family: Consolas, "Cascadia Mono", monospace; }
+  .tn-hint { color: var(--mute); font-size: 12px; line-height: 1.5; }
+  .tn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; margin: 6px 0; }
+  .tn-row input[type=text] { width: 130px; }
+  .tn-row input[type=number] { width: 90px; }
+  .tn-row select { width: 150px; }
+  .tn-row label { display: grid; gap: 2px; font-size: 12px; color: var(--mute); }
+  .tn-sub { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 8px 0; background: #111c2680; }
+  .tn-sub > .tn-hint { margin: 4px 0 0; }
+  .tn-subhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+  .tn-subhead strong { font-size: 14px; }
+  .tn-pill { font: 12px Consolas, monospace; color: var(--mute); }
+  .tn-team { display: flex; gap: 4px; margin: 3px 0; align-items: center; min-width: 0; }
+  .tn-team input[type=number] { width: 110px; }
+  .tn-team input[type=text] { flex: 1 1 auto; width: 100%; min-width: 0; }
+  .tn-teams { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 12px; }
+  .tn-teams .tn-team button { flex: 0 0 auto; padding: 2px 6px; }
+  .tn-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tn-five { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .tn-diff { display: grid; grid-template-columns: auto 1fr 1fr; align-items: end; gap: 6px; min-width: 0; }
+  .tn-diff > .tn-pill { align-self: end; padding-bottom: 7px; text-align: center; white-space: nowrap; }
+  .tn-diff input[type=number] { width: 100%; }
+  .tn-count { margin: 10px 0 0; }
+  .tn-count strong { color: var(--gold); font-size: 14px; }
+  .tn-chips { grid-column: 1 / -1; min-width: 0; }
+  .tn-chips .listbox { margin: 0 0 4px; }
+  .tn-chips input { width: 100%; }
+  .tn-season-f { grid-column: 1 / -1; }
+  .tn-league-f { grid-column: 1 / -1; }
+  .tn-inline { display: inline-flex; align-items: center; gap: 6px; }
+  .tn-inline input[type=checkbox] { width: auto; }
+  .tn-mode { display: flex; gap: 18px; flex-wrap: wrap; margin: 6px 0 8px; }
+  .tn-mode label { cursor: pointer; font-size: 13px; color: var(--ink); }
+  .tn-mode input[type=radio] { width: auto; }
+  .tn-def { color: var(--gold); font-size: 11px; font-weight: 400; }
   /* Game settings: sub-tabs + cards (no raw variable names on the page) */
   .gs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
   .gs-card { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; }
@@ -230,6 +274,7 @@
     <button role="tab" data-tab="harian" data-i18n="nav_harian"></button>
     <button role="tab" data-tab="match" data-i18n="nav_match"></button>
     <button role="tab" data-tab="prematch" data-i18n="nav_prematch"></button>
+    <button role="tab" data-tab="tournaments" data-i18n="nav_tournaments"></button>
     <button role="tab" data-tab="economy" data-i18n="nav_economy"></button>
     <button role="tab" data-tab="chat" data-i18n="nav_chat"></button>
     <button role="tab" data-tab="notice" data-i18n="nav_notice"></button>
@@ -482,6 +527,32 @@
         <button class="b" id="krAdd" data-i18n="kr_add"></button>
         <button class="b primary" id="krSave" data-i18n="save"></button>
         <button class="b danger" id="krReset" data-i18n="wq_reset"></button>
+      </div>
+    </section>
+
+    <section id="tournaments" hidden>
+      <h2 data-i18n="nav_tournaments"></h2>
+      <p class="lead" id="tnLead"></p>
+      <div class="seg" id="tnTabs">
+        <button role="tab" data-kind="cups" aria-selected="true" data-i18n="tn_cups"></button>
+        <button role="tab" data-kind="leagues" data-i18n="tn_leagues"></button>
+      </div>
+      <div class="row">
+        <label class="f"><span data-i18n="tn_entry"></span><select id="tnSel"></select></label>
+        <button class="b" id="tnNew" data-i18n="tn_new"></button>
+        <button class="b danger" id="tnDel" data-i18n="delete"></button>
+        <span class="muted" id="tnActive"></span>
+      </div>
+      <div class="row" id="tnLeagueNewRow" hidden>
+        <label class="f"><span data-i18n="tn_ph_league"></span><input type="text" id="tnLeagueNewInput" list="tnLeagueNewDL" data-i18n-ph="tn_ph_league" class="wide"></label>
+        <datalist id="tnLeagueNewDL"></datalist>
+        <button class="b primary" id="tnLeagueNewAdd" data-i18n="tn_new"></button>
+        <button class="b" id="tnLeagueNewCancel" data-i18n="cancel"></button>
+      </div>
+      <div id="tnForm"></div>
+      <div class="row">
+        <button class="b primary" id="tnSave" data-i18n="save"></button>
+        <button class="b" id="tnReload" data-i18n="tn_reload"></button>
       </div>
     </section>
 
@@ -1161,6 +1232,7 @@ const loaders = {
     renderLadderRewards(await api("ladder_rewards"));
   },
   async gamesettings() { renderGs(await api("game_settings")); },
+  async tournaments() { await tnLoad(); },
   async prematch() {
     const d = await api("prematch");
     const opts = (rows, cur) => rows.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${esc(l)}</option>`).join("");
@@ -1805,6 +1877,515 @@ $("#pmSave").addEventListener("click", () => act(async () => {
                              halfLength: v("#pmLength"), ball: v("#pmBall")});
   await loaders.prematch();
 }, t("pm_saved")));
+
+// config/tournaments.json: field-by-field editor. Every visible control maps to a key in the
+// entry; on save the edited entry replaces the original in a copy of the tree, so keys the page
+// does not expose (e.g. _comment) survive unchanged.
+let TN = null, TN_TEAMS = null, tnKind = "cups", tnKey = "", tnDraft = null;
+const tnEntries = () => {
+  const rows = tnKind === "cups" ? (TN?.config?.cups || []) : (TN?.config?.leagues || {});
+  if (tnKind === "cups") return Object.fromEntries(rows.map(c => [String(c.metaid), c]));
+  return rows;
+};
+function tnSaveConfig(cfg) { return api("tournaments_set", {config: cfg}); }
+const tnGet = (o, p) => p.split(".").reduce((x, k) => x == null ? undefined : x[k], o);
+function tnSet(o, p, v) {
+  const ks = p.split("."); let x = o;
+  for (let i = 0; i < ks.length - 1; i++) {
+    if (x[ks[i]] == null || typeof x[ks[i]] !== "object") x[ks[i]] = {};
+    x = x[ks[i]];
+  }
+  x[ks[ks.length - 1]] = v;
+}
+function tnDel(o, p) {
+  const ks = p.split("."); let x = o;
+  for (let i = 0; i < ks.length - 1; i++) { x = x?.[ks[i]]; if (!x) return; }
+  delete x[ks[ks.length - 1]];
+}
+function tnArr(o, prefix) {
+  const p = prefix.replace(/\.$/, ""); let a = tnGet(o, p);
+  if (!Array.isArray(a)) { a = []; tnSet(o, p, a); }
+  return a;
+}
+
+// [path, label key, input type, options]; "sel" deletes the key when empty (= inherits default).
+const TN_BASIC = [
+  {k:"metaid", l:"tn_f_metaid", t:"num"}, {k:"name", l:"tn_f_name", t:"text"},
+  {k:"scope", l:"tn_f_scope", t:"sel", o:[["", "tn_v_inherit"], ["nation", "tn_v_nation"], ["club", "tn_v_club"]]},
+  {k:"teamselect", l:"tn_f_teamselect", t:"sel", o:[["", "tn_v_inherit"], ["authentic", "tn_v_authentic"],
+    ["nation", "tn_v_nation_sel"], ["user", "tn_v_user"]]},
+  {k:"listed", l:"tn_f_listed", t:"bool"}, {k:"quality", l:"tn_f_quality", t:"numsel"},
+  {k:"reward", l:"tn_f_reward", t:"num", lo:0}, {k:"trophy", l:"tn_f_trophy", t:"text"},
+  {k:"skin", l:"tn_f_skin", t:"text"}
+];
+const TN_FORMAT = [
+  {k:"format.group_count", l:"tn_f_group_count", t:"num", lo:1, hi:26},
+  {k:"format.group_size", l:"tn_f_group_size", t:"num", lo:1, hi:26},
+  {k:"format.group_rounds", l:"tn_f_group_rounds", t:"num", lo:1, hi:99},
+  {k:"format.group_schedule", l:"tn_f_group_schedule", t:"text"},
+  {k:"format.qualify_per_group", l:"tn_f_qualify", t:"num", lo:0, hi:26},
+  {k:"format.best_thirds", l:"tn_f_best_thirds", t:"num", lo:0, hi:26},
+  {k:"format.knockout_legs", l:"tn_f_ko_legs", t:"num", lo:1, hi:5},
+  {k:"format.final_legs", l:"tn_f_final_legs", t:"num", lo:1, hi:5},
+  {k:"format.away_goals", l:"tn_f_away_goals", t:"bool", on:true}
+];
+const TN_DIFF_LABELS = ["tn_diff_0", "tn_diff_1", "tn_diff_2", "tn_diff_3", "tn_diff_4"];
+const TN_CARD_MODES = [["current", "tn_v_current"], ["allseason", "tn_v_allseason"],
+  ["allseason_seasons", "tn_v_allseason_seasons"], ["season", "tn_v_season"],
+  ["season_team", "tn_v_season_team"]];
+const tnCardMode = c => !c || typeof c !== "object" ? "current"
+  : c.current ? "current" : c.allseason ? (c.seasons ? "allseason_seasons" : "allseason")
+  : "team" in c ? "season_team" : "season";
+const tnSeasonOptions = () => TN_TEAMS?.seasons || [];
+const tnLeagueName = id => (TN_TEAMS?.leagues || []).find(x => Number(x[0]) === Number(id))?.[1] || String(id ?? "");
+function tnParseCsvIds(s) {
+  const out = [];
+  String(s || "").split(",").forEach(tok => {
+    const str = tok.trim(), m = str.match(/\((\d+)\)\s*$/);
+    const v = m ? Number(m[1]) : /^\d+$/.test(str) ? Number(str) : NaN;
+    if (Number.isFinite(v) && !out.includes(v)) out.push(v);
+  });
+  return out;
+}
+
+// Team picks from chi_names.json, filtered by the entry's scope (club vs national team).
+const tnTeamLabel = id => {
+  if (!id) return "";  // 0 / empty = an unfilled picker, not a team named "0"
+  const n = TN_TEAMS?.all?.[String(id)];
+  return n ? `${n} (${id})` : String(id);
+};
+function tnTeamLabelOf(id) { return tnTeamLabel(id); }
+function tnTeamIds() {
+  const ids = tnDraft?.scope === "club" ? TN_TEAMS?.clubs : TN_TEAMS?.nations;
+  return ids || [];
+}
+function tnParseTeam(s) {
+  const str = String(s || "").trim(), m = str.match(/\(\s*(\d+)\s*\)\s*$/);
+  if (m) return [Number(m[1]), str.slice(0, m.index).trim()];
+  return /^\d+$/.test(str) ? [Number(str), ""] : null;
+}
+// "Pick several values by typing + choosing a suggestion" widget, same interaction as the
+// combo-bonus player picker: chosen ids become removable chips; the raw input keeps a datalist.
+function tnChipsHtml(path, ids, listId, label, nameOf) {
+  const chosen = (ids || []).map(Number).filter(Number.isFinite);
+  return `<div class="tn-chips" data-tnchips="${esc(path)}"><div class="listbox">` +
+    chosen.map((id, i) => `<span class="tag">${esc(nameOf(id))}<button type="button" data-tnuntag="${i}" aria-label="${esc(t("remove"))}">×</button></span>`).join("") +
+    `</div><input type="text" list="${listId}" data-tnchipinput="1" placeholder="${esc(t("ph_pick"))}"></div>`;
+}
+function tnSeasonName(code) {
+  // The current season is code 88, whose client name is a misleading "2016"; show it as
+  // "current season" everywhere in this form, keeping the code in parentheses for the picker.
+  if (TN_TEAMS?.current_season != null && Number(code) === Number(TN_TEAMS.current_season))
+    return `${t("tn_v_current")} (${code})`;
+  const hit = tnSeasonOptions().find(x => Number(x[0]) === Number(code));
+  return hit ? `${hit[1]} (${hit[0]})` : String(code);
+}
+function tnDatalistHtml() {
+  const ids = new Set(tnTeamIds().map(Number));
+  // Keep values already configured visible even when they fall outside the current scope.
+  const scan = o => {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) { if (typeof o[0] === "number" && o.length >= 1) ids.add(o[0]); o.forEach(scan); return; }
+    Object.entries(o).forEach(([k, v]) => { if (/^\d+$/.test(k)) ids.add(Number(k)); scan(v); });
+  };
+  scan(tnDraft);
+  return `<datalist id="tnTeamDL">` + [...ids].sort((a, b) => a - b).map(id =>
+    `<option value="${esc(tnTeamLabel(id))}"></option>`).join("") + `</datalist>` +
+    `<datalist id="tnLeagueDL">` + (TN_TEAMS?.leagues || []).map(([id, name]) =>
+    `<option value="${esc(name)} (${id})"></option>`).join("") + `</datalist>` +
+    `<datalist id="tnSeasonDL">` + tnSeasonOptions().map(([code]) =>
+    `<option value="${esc(tnSeasonName(code))}"></option>`).join("") + `</datalist>`;
+}
+function tnDefaultNote(f) {
+  if (f.t === "sel" && !f.o?.some(([v]) => v === "")) return "";
+  const v = tnGet(TN?.viewDefaults || {}, f.k);
+  if (v === undefined || v === null || v === "") return "";
+  const opt = f.o?.find(([val]) => String(val) === String(v));
+  const shown = opt ? t(opt[1]) : typeof v === "boolean" ? t(v ? "tn_on" : "tn_no") : String(v);
+  return `<small class="tn-def">${esc(t("tn_inherit_fmt", shown))}</small>`;
+}
+// Matches the PLAYER plays: one match per group round, then one tie per knock-out round
+// (each tie is knockout_legs matches, the final is final_legs). The other groups' games are
+// played by the CPU and are not counted here.
+function tnMatchCount(d) {
+  const fmt = {...(TN?.viewDefaults?.format || {}), ...(d?.format || {})};
+  const size = Number(fmt.group_size || 4);
+  const rounds = Number(fmt.group_rounds || Math.max(1, size - 1));
+  const pairs = (Array.isArray(fmt.knockout_pairs) && fmt.knockout_pairs.length)
+    ? fmt.knockout_pairs.length
+    : Math.floor(Math.max(2, (fmt.group_names || "ABCDEFGH").length * Number(fmt.qualify_per_group || 2)) / 2);
+  let koRounds = 0;
+  for (let n = Math.max(0, pairs); n >= 1; n = Math.floor(n / 2)) koRounds++;
+  const ko = Math.max(0, koRounds - 1) * Number(fmt.knockout_legs || 1)
+    + (koRounds ? Number(fmt.final_legs || 1) : 0);
+  return rounds + ko;
+}
+function tnCountHtml(d) {
+  return `<p class="tn-hint tn-count">${esc(t("tn_f_matchcount"))} <strong id="tnMatchCount">${tnMatchCount(d)}</strong></p>`;
+}
+function tnUpdateCount() {
+  const el = $("#tnMatchCount");
+  if (el && tnDraft) el.textContent = String(tnMatchCount(tnDraft));
+}
+function tnField(f, d) {
+  let v = f.k === "format.group_count" ? (tnGet(d, "format.group_names") || "ABCDEFGH").length : tnGet(d, f.k);
+  if (f.t === "numsel" && v === undefined) v = 5;
+  const path = `data-tnpath="${esc(f.k)}"`;
+  const bounds = f.t === "num" ? ` min="${f.lo ?? 0}"${f.hi != null ? ` max="${f.hi}"` : ""} step="1"` : "";
+  let inp;
+  if (f.t === "bool") inp = `<span class="tn-inline">${f.on ? `<span>${esc(t("tn_on"))}</span>` : ""}<input type="checkbox" ${path} data-tntype="bool"${v ? " checked" : ""}></span>`;
+  else if (f.t === "sel" || f.t === "numsel") {
+    const opts = f.t === "numsel" ? [1,2,3,4,5].map(n => [n, String(n)]) : f.o;
+    inp = `<select ${path} data-tntype="${f.t}">` + opts.map(([val, lab]) =>
+      `<option value="${esc(val)}"${String(v ?? "") === String(val) ? " selected" : ""}>${esc(f.t === "numsel" ? lab : t(lab))}</option>`).join("") + `</select>`;
+  } else if (f.t === "csvleague") {
+    const names = (v || []).map(id => `${tnLeagueName(id)} (${id})`).join(", ");
+    inp = `<input type="text" list="tnLeagueDL" ${path} data-tntype="csvleague" value="${esc(names)}">`;
+  } else inp = `<input type="${f.t}" ${path} data-tntype="${f.t}" value="${esc(v ?? "")}"${bounds}>`;
+  return `<label class="tn-f"><span>${esc(t(f.l))} ${tnDefaultNote(f)}</span>${inp}</label>`;
+}
+function tnGrid(titleKey, fields, d, hintKey, foot) {
+  return `<div class="tn-block"><h3>${esc(t(titleKey))}</h3>` +
+    (hintKey ? `<p class="tn-hint">${esc(t(hintKey))}</p>` : "") +
+    `<div class="tn-grid">${fields.map(f => tnField(f, d)).join("")}</div>` + (foot || "") + `</div>`;
+}
+function tnNote(d) {
+  const c = d._comment;
+  if (!c) return "";
+  const txt = Array.isArray(c) ? c.join(" ") : String(c);
+  return txt ? `<p class="tn-hint" style="margin:0 0 10px">${esc(txt)}</p>` : "";
+}
+function tnTeamRow(team, prefix, i, delAct) {
+  return `<div class="tn-team"><input type="text" list="tnTeamDL" data-tnpath="${prefix}${i}"
+    data-tntype="team" value="${esc(tnTeamLabel(team?.[0]))}"><button class="b small danger"
+    data-tnact="${delAct}" data-tnprefix="${esc(prefix)}" data-tni="${i}">${esc(t("tn_del"))}</button></div>`;
+}
+function tnCardRow(c, prefix, i) {
+  const mode = tnCardMode(c), p = prefix + i + ".";
+  const picked = c?.seasons || (c?.season != null ? [c.season] : []);
+  return `<div class="tn-row" data-tnrow="${esc(p)}"><label><span>${esc(t("tn_f_source"))}</span>
+    <select data-tncardmode="1" data-tnprefix="${esc(prefix)}" data-tni="${i}">` +
+    TN_CARD_MODES.map(([v, l]) => `<option value="${v}"${v === mode ? " selected" : ""}>${esc(t(l))}</option>`).join("") +
+    `</select></label>` +
+    (mode !== "current" && mode !== "allseason" ? `<label class="tn-season-f"><span>${esc(t("tn_f_season"))}</span>` +
+      tnChipsHtml(`${p}seasons`, picked, "tnSeasonDL", t("tn_f_season"), tnSeasonName) + `</label>` : "") +
+    (mode === "season_team" ? `<label><span>${esc(t("tn_f_team"))}</span><input type="text" list="tnTeamDL"
+      data-tnpath="${p}team" data-tntype="teamid" value="${esc(tnTeamLabel(c?.team))}"></label>` : "") +
+    `<button class="b small danger" data-tnact="delcard" data-tnprefix="${esc(prefix)}" data-tni="${i}">${esc(t("tn_del"))}</button></div>`;
+}
+// Two mutually exclusive ways to fill a `random` pot: an explicit team list, or a draw from the
+// club pool filtered by league / top-N. `mode` is written when the user switches; configs without
+// it fall back to the old shape (teams present => named, otherwise league).
+function tnRandMode(r) {
+  if (r.mode === "teams" || r.mode === "league") return r.mode;
+  return (r.teams && r.teams.length) ? "teams" : "league";
+}
+function tnRandomModeFields(pi, r) {
+  const p = `pots.${pi}.random.`;
+  if (tnRandMode(r) === "teams") {
+    return `<p class="tn-hint tn-rand-note">${esc(t("tn_hint_named_random"))}</p>
+      <div class="tn-teams">${(r.teams || []).map((tm, i) => tnTeamRow(tm, p + "teams.", i, "delrandomteam")).join("")}</div>
+      <button class="b small" data-tnact="addrandomteam" data-tni="${pi}">${esc(t("tn_add_team"))}</button>`;
+  }
+  return `<p class="tn-hint tn-rand-note">${esc(t("tn_hint_league_random"))}</p>
+    <div class="tn-grid">
+      <label class="tn-f"><span>${esc(t("tn_f_top"))}</span><input type="number" min="0" data-tnpath="${p}top" data-tntype="num" value="${esc(r.top ?? "")}"></label>
+      <label class="tn-f tn-league-f"><span>${esc(t("tn_f_leagues"))}</span>` +
+      tnChipsHtml(p + "leagues", r.leagues, "tnLeagueDL", t("tn_f_leagues"), tnLeagueName) + `</label>
+    </div>`;
+}
+function tnPotsBlock() {
+  const pots = tnArr(tnDraft, "pots");
+  return `<div class="tn-block"><h3>${esc(t("tn_sec_pots"))}</h3><p class="tn-hint">${esc(t("tn_hint_pots"))}</p>` +
+    pots.map((pot, pi) => {
+      const p = `pots.${pi}.`, teams = pot.teams || [], r = pot.random || {};
+      return `<div class="tn-sub"><div class="tn-subhead"><strong>${esc(t("tn_f_pot"))}</strong>
+        <input type="number" min="1" data-tnpath="${p}pot" data-tntype="num" value="${esc(pot.pot ?? "")}">
+        <span class="tn-pill">${esc(t("tn_f_comment"))}</span>
+        <input type="text" data-tnpath="${p}_comment" data-tntype="text" value="${esc(Array.isArray(pot._comment) ? pot._comment.join(" ") : pot._comment ?? "")}">
+        <button class="b small danger" data-tnact="delpot" data-tni="${pi}">${esc(t("tn_del"))}</button></div>
+        <div class="tn-teams">${teams.map((tm, i) => tnTeamRow(tm, p + "teams.", i, "delteam")).join("")}</div>
+        <button class="b small" data-tnact="addteam" data-tni="${pi}">${esc(t("tn_add_team"))}</button>
+        ${pot.random ? `<div class="tn-sub"><div class="tn-subhead"><strong>${esc(t("tn_f_random"))}</strong>
+          <button class="b small danger" data-tnact="delrandom" data-tni="${pi}">${esc(t("tn_del"))}</button></div>
+          <div class="tn-mode">
+            <label><input type="radio" data-tnrandmode="teams" data-tni="${pi}"${tnRandMode(r) === "teams" ? " checked" : ""}>${esc(t("tn_rand_teams"))}</label>
+            <label><input type="radio" data-tnrandmode="league" data-tni="${pi}"${tnRandMode(r) === "league" ? " checked" : ""}>${esc(t("tn_rand_league"))}</label>
+          </div>
+          <p class="tn-hint">${esc(t("tn_hint_random"))}</p>
+          <div class="tn-grid">
+            <label class="tn-f"><span>${esc(t("tn_f_count"))}</span><input type="number" min="0" data-tnpath="${p}random.count" data-tntype="num" value="${esc(r.count ?? "")}"></label>
+          </div>` +
+      tnRandomModeFields(pi, r) + `</div>` : `<button class="b small" data-tnact="addrandom" data-tni="${pi}">${esc(t("tn_add_random"))}</button>`}</div>`;
+    }).join("") +
+    `<button class="b" data-tnact="addpot">${esc(t("tn_add_pot"))}</button></div>`;
+}
+function tnTeamListBlock(key, titleKey, hintKey) {
+  const list = tnArr(tnDraft, key + ".");
+  return `<div class="tn-block"><h3>${esc(t(titleKey))}</h3><p class="tn-hint">${esc(t(hintKey))}</p>` +
+    `<div class="tn-teams">${list.map((tm, i) => tnTeamRow(tm, key + ".", i, "delrow")).join("")}</div>` +
+    `<button class="b small" data-tnact="addrow" data-tnkey="${key}">${esc(t("tn_add_team"))}</button></div>`;
+}
+function tnOverridesBlock() {
+  const ov = tnDraft.team_overrides || {};
+  return `<div class="tn-block"><h3>${esc(t("tn_sec_overrides"))}</h3><p class="tn-hint">${esc(t("tn_hint_overrides"))}</p>` +
+    Object.entries(ov).map(([id, v]) => `<div class="tn-sub"><div class="tn-subhead"><strong>${esc(tnTeamLabel(id))}</strong>
+      <button class="b small danger" data-tnact="deloverride" data-tnid="${esc(id)}">${esc(t("tn_del"))}</button></div>` +
+      tnCardsBlockHtmlFrom(v?.card_sources || [], `team_overrides.${id}.card_sources.`) + `</div>`).join("") +
+    `<div class="tn-row"><input type="text" list="tnTeamDL" id="tnNewOverride" placeholder="${esc(t("tn_ph_team"))}">
+      <button class="b small" data-tnact="addoverride">${esc(t("tn_add_override"))}</button></div></div>`;
+}
+function tnCardsBlockHtmlFrom(list, prefix) {
+  return list.map((c, i) => tnCardRow(c, prefix, i)).join("") +
+    `<button class="b small" data-tnact="addcard" data-tnprefix="${esc(prefix)}">${esc(t("tn_add_card"))}</button>`;
+}
+function tnDiffBlock() {
+  const diff = tnDraft.cpu_difficulty || {};
+  const base = TN?.viewDefaults?.cpu_difficulty || {};
+  return `<div class="tn-block"><h3>${esc(t("tn_sec_difficulty"))}</h3><p class="tn-hint">${esc(t("tn_hint_difficulty"))}</p>` +
+    `<div class="tn-grid tn-five">` + ["0", "1", "2", "3", "4"].map(k => {
+      const def = base[k] || {};
+      return `<div class="tn-diff"><strong class="tn-pill">${esc(t(TN_DIFF_LABELS[Number(k)]))}</strong>
+        <label class="tn-f"><span>${esc(t("tn_f_grade"))}</span><input type="number" min="1" max="10" step="1" placeholder="${esc(def.grade ?? "")}" data-tnpath="cpu_difficulty.${k}.grade" data-tntype="num" value="${esc(diff[k]?.grade ?? "")}"></label>
+        <label class="tn-f"><span>${esc(t("tn_f_level"))}</span><input type="number" min="1" max="23" step="1" placeholder="${esc(def.level ?? "")}" data-tnpath="cpu_difficulty.${k}.level" data-tntype="num" value="${esc(diff[k]?.level ?? "")}"></label></div>`;
+    }).join("") + `</div></div>`;
+}
+function tnFormHtml() {
+  const d = tnDraft, cup = tnKind === "cups";
+  let h = tnNote(d);
+  h += tnDatalistHtml();
+  if (cup) {
+    h += tnGrid("tn_sec_basic", TN_BASIC, d);
+    h += tnGrid("tn_sec_format", TN_FORMAT, d, null, tnCountHtml(d));
+  }
+  h += `<div class="tn-block"><h3>${esc(t("tn_sec_cards"))}</h3><p class="tn-hint">${esc(t("tn_hint_cards"))}</p>` +
+    `<p class="tn-hint">${esc(t("tn_hint_card_modes"))}</p>` +
+    tnCardsBlockHtmlFrom(tnArr(d, "card_sources"), "card_sources.") + `</div>`;
+  if (cup) {
+    h += tnPotsBlock();
+    h += tnTeamListBlock("reserves", "tn_sec_reserves", "tn_hint_reserves");
+    h += tnOverridesBlock();
+    h += tnDiffBlock();
+  }
+  return h;
+}
+function tnSyncDraft() {
+  if (!tnDraft) return;
+  $$("#tnForm [data-tnpath]").forEach(el => {
+    const p = el.dataset.tnpath, ty = el.dataset.tntype;
+    let v;
+    if (ty === "bool") v = el.checked;
+    else if (ty === "num") {
+      const s = el.value.trim(); v = s === "" ? undefined : Number(s);
+      if (v !== undefined && el.min !== "") v = Math.max(Number(el.min), v);
+      if (v !== undefined && el.max !== "") v = Math.min(Number(el.max), v);
+    }
+    else if (ty === "numsel") { const s = el.value.trim(); v = s === "" ? undefined : Number(s); }
+    else if (ty === "csvnum") { const s = el.value.trim(); v = s === "" ? undefined
+      : s.split(",").map(x => Number(x.trim())).filter(Number.isFinite); }
+    else if (ty === "csvleague") { v = el.value.trim() === "" ? undefined : tnParseCsvIds(el.value); }
+    else if (ty === "team") { const parsed = tnParseTeam(el.value); v = parsed || tnGet(tnDraft, p) || [0, ""]; }
+    else if (ty === "teamid") { const parsed = tnParseTeam(el.value); v = parsed ? parsed[0] : tnGet(tnDraft, p) ?? 0; }
+    else v = el.value;
+    if (p === "format.group_count") {
+      if (v === undefined) tnDel(tnDraft, "format.group_names");
+      else tnSet(tnDraft, "format.group_names", "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(0, Math.max(1, Math.min(26, v))));
+      return;
+    }
+    if (v === undefined || (ty === "sel" && v === "")) tnDel(tnDraft, p);
+    else tnSet(tnDraft, p, v);
+  });
+  // Match count is derived from the format, never typed. Store it so the saved config and the
+  // cup tile show the same number after the format is edited.
+  if (tnKind === "cups") tnSet(tnDraft, "matchcount", tnMatchCount(tnDraft));
+}
+function tnMutate(fn) {
+  tnSyncDraft();
+  fn(tnDraft);
+  $("#tnForm").innerHTML = tnFormHtml();
+}
+function tnRender() {
+  if (!TN) return;
+  const e = tnEntries(), keys = Object.keys(e);
+  if (!keys.includes(tnKey)) tnKey = keys[0] || "";
+  $("#tnSel").innerHTML = keys.map(k => {
+    const label = tnKind === "cups" ? `${e[k].name || ""} (${k})`
+      : k === "defaults" ? t("tn_defaults") : `${tnLeagueName(k)} (${k})`;
+    return `<option value="${esc(k)}"${k === tnKey ? " selected" : ""}>${esc(label)}</option>`;
+  }).join("");
+  tnDraft = tnKey ? JSON.parse(JSON.stringify(e[tnKey])) : null;
+  $("#tnForm").innerHTML = tnDraft ? tnFormHtml() : "";
+}
+async function tnLoad() {
+  const [r, teams] = await Promise.all([api("tournaments"), api("team_options")]);
+  TN = r; TN_TEAMS = teams;
+  TN.viewDefaults = {...(r.engine_defaults || {}), ...(r.config?.defaults || {})};
+  $("#tnLead").textContent = t("tn_lead", TN.file);
+  $("#tnActive").textContent = t("tn_active", TN.active.length);
+  tnRender();
+}
+$$("#tnTabs button").forEach(b => b.addEventListener("click", () => {
+  tnKind = b.dataset.kind; tnKey = "";
+  $("#tnLeagueNewRow").hidden = true;
+  $$("#tnTabs button").forEach(x => x.setAttribute("aria-selected", x.dataset.kind === tnKind));
+  tnRender();
+}));
+$("#tnSel").addEventListener("change", e => { tnKey = e.target.value; tnRender(); });
+$("#tnReload").addEventListener("click", () => act(async () => { await tnLoad(); }));
+function tnChipAdd(input) {
+  const box = input.closest("[data-tnchips]");
+  if (!box) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  const ids = tnParseCsvIds(raw);
+  const exact = [...(input.list?.options || [])].some(o => o.value === raw);
+  if (!ids.length || (!exact && !/^\d+$/.test(raw))) return;
+  tnMutate(d => {
+    const arr = tnArr(d, box.dataset.tnchips);
+    ids.forEach(id => { if (!arr.includes(id)) arr.push(id); });
+    // seasons and season are two shapes of the same field: keep only one.
+    if (box.dataset.tnchips.endsWith(".seasons")) {
+      const parent = box.dataset.tnchips.slice(0, -8);
+      const src = tnGet(d, parent);
+      if (src) delete src.season;
+    }
+  });
+}
+$("#tnForm").addEventListener("change", e => {
+  if (e.target.matches("[data-tnchipinput]")) { tnChipAdd(e.target); return; }
+  const rm = e.target.closest("[data-tnrandmode]");
+  if (rm) {
+    const mode = rm.dataset.tnrandmode, i = Number(rm.dataset.tni);
+    // Keep both modes' fields: the engine uses `mode` to pick one, so switching is lossless.
+    tnMutate(d => {
+      const r = d.pots[i].random ||= {};
+      r.mode = mode;
+      if (mode === "teams") r.teams ||= [];
+      else r.leagues ||= [];
+    });
+    return;
+  }
+  const s = e.target.closest("[data-tncardmode]");
+  if (s) {
+    const prefix = s.dataset.tnprefix, i = Number(s.dataset.tni), mode = s.value;
+    tnMutate(d => {
+      const arr = tnArr(d, prefix), old = arr[i] || {};
+      // Keep whatever the row already had, but never invent a season/team: a fresh row stays
+      // empty so the picker is filled in deliberately, not silently defaulted to 88 / China.
+      const seasons = old.seasons?.length ? old.seasons.slice()
+        : (old.season != null ? [old.season] : []);
+      arr[i] = mode === "current" ? {current: true}
+        : mode === "allseason" ? {allseason: true}
+        : mode === "allseason_seasons" ? {allseason: true, seasons}
+        : mode === "season" ? {seasons}
+        : {seasons, team: old.team ?? 0};
+    });
+    return;
+  }
+  if (e.target.dataset.tnpath === "scope") tnMutate(() => {});
+  if ((e.target.dataset.tnpath || "").startsWith("format.")) tnUpdateCount();
+});
+$("#tnForm").addEventListener("input", e => {
+  if (e.target.matches("[data-tnchipinput]")) { tnChipAdd(e.target); return; }
+  if ((e.target.dataset.tnpath || "").startsWith("format.")) { tnSyncDraft(); tnUpdateCount(); }
+});
+$("#tnForm").addEventListener("click", e => {
+  const untag = e.target.closest("[data-tnuntag]");
+  if (untag) {
+    const box = untag.closest("[data-tnchips]");
+    tnMutate(d => tnArr(d, box.dataset.tnchips).splice(Number(untag.dataset.tnuntag), 1));
+    return;
+  }
+  const b = e.target.closest("[data-tnact]");
+  if (!b) return;
+  const a = b.dataset.tnact, i = Number(b.dataset.tni), pre = b.dataset.tnprefix;
+  if (a === "addcard") tnMutate(d => tnArr(d, pre).push({current: true}));
+  else if (a === "delcard") tnMutate(d => tnArr(d, pre).splice(i, 1));
+  else if (a === "addpot") tnMutate(d => tnArr(d, "pots").push({pot: tnArr(d, "pots").length + 1, teams: []}));
+  else if (a === "delpot") tnMutate(d => tnArr(d, "pots").splice(i, 1));
+  else if (a === "addteam") tnMutate(d => tnArr(d, `pots.${i}.teams`).push([0, ""]));
+  else if (a === "delteam") tnMutate(d => tnArr(d, pre).splice(i, 1));
+  else if (a === "addrandom") tnMutate(d => { d.pots[i].random = {teams: []}; });
+  else if (a === "delrandom") tnMutate(d => { delete tnDraft.pots[i].random; });
+  else if (a === "addrandomteam") tnMutate(d => tnArr(d, `pots.${i}.random.teams`).push([0, ""]));
+  else if (a === "delrandomteam") tnMutate(d => tnArr(d, pre).splice(i, 1));
+  else if (a === "addrow") tnMutate(d => tnArr(d, b.dataset.tnkey).push([0, ""]));
+  else if (a === "delrow") tnMutate(d => tnArr(d, pre).splice(i, 1));
+  else if (a === "addoverride") {
+    const parsed = tnParseTeam($("#tnNewOverride")?.value);
+    if (!parsed) return say(t("e_tn_field", t("tn_f_team")), "err");
+    const id = String(parsed[0]);
+    if (id in (tnDraft.team_overrides || {})) return say(t("e_tn_dup", id), "err");
+    tnMutate(d => { (d.team_overrides ||= {})[id] = {card_sources: [{current: true}]}; });
+  }
+  else if (a === "deloverride") tnMutate(d => { delete d.team_overrides[b.dataset.tnid]; });
+});
+$("#tnSave").addEventListener("click", () => act(async () => {
+  if (!TN || !tnKey || !tnDraft) return;
+  tnSyncDraft();
+  const cfg = JSON.parse(JSON.stringify(TN.config));
+  if (tnKind === "cups") {
+    const idx = cfg.cups.findIndex(c => String(c.metaid) === tnKey);
+    if (idx < 0) return say(t("e_tn_field", tnKey), "err");
+    cfg.cups[idx] = tnDraft;
+    tnKey = String(tnDraft.metaid ?? tnKey);
+  } else {
+    if (!(tnKey in cfg.leagues)) return say(t("e_tn_field", tnKey), "err");
+    cfg.leagues[tnKey] = tnDraft;
+  }
+  await tnSaveConfig(cfg); await tnLoad();
+}, t("tn_saved")));
+function tnLeagueNewOpen(open) {
+  const row = $("#tnLeagueNewRow");
+  row.hidden = !open;
+  if (open) {
+    const taken = new Set(Object.keys(TN?.config?.leagues || {}));
+    const opts = (TN_TEAMS?.leagues || []).filter(([id]) => !taken.has(String(id)));
+    $("#tnLeagueNewDL").innerHTML = opts.map(([id, name]) =>
+      `<option value="${esc(`${name} (${id})`)}"></option>`).join("");
+    $("#tnLeagueNewInput").value = "";
+    $("#tnLeagueNewInput").focus();
+  }
+}
+function tnLeagueNewAdd() {
+  const parsed = tnParseTeam($("#tnLeagueNewInput").value);
+  if (!parsed) return say(t("e_tn_field", t("tn_ph_league")), "err");
+  const id = String(parsed[0]);
+  if (!(TN_TEAMS?.leagues || []).some(([lid]) => String(lid) === id))
+    return say(t("e_tn_field", t("tn_ph_league")), "err");
+  const cfg = JSON.parse(JSON.stringify(TN.config));
+  if (id in cfg.leagues) return say(t("e_tn_dup", id), "err");
+  cfg.leagues[id] = {card_sources: [{current: true}]};
+  tnKey = id;
+  tnLeagueNewOpen(false);
+  act(async () => { await tnSaveConfig(cfg); await tnLoad(); }, t("tn_saved"));
+}
+$("#tnLeagueNewAdd").addEventListener("click", tnLeagueNewAdd);
+$("#tnLeagueNewInput").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); tnLeagueNewAdd(); } });
+$("#tnLeagueNewCancel").addEventListener("click", () => tnLeagueNewOpen(false));
+$("#tnNew").addEventListener("click", () => {
+  if (tnKind === "leagues") { tnLeagueNewOpen(true); return; }
+  const raw = window.prompt(t("tn_entry"), "");
+  if (raw === null || !/^\d+$/.test(raw.trim())) return;
+  const id = raw.trim();
+  const cfg = JSON.parse(JSON.stringify(TN.config));
+  const e = cfg.cups;
+  if (e.some(c => String(c.metaid) === id)) return say(t("e_tn_dup", id), "err");
+  e.push({metaid: Number(id), name: t("tn_new") + " " + id, enabled: true, listed: true,
+          quality: 5, reward: 6000000, trophy: "66", skin: "120223",
+          card_sources: [{current: true}], pots: [], format: {}});
+  tnKey = id;
+  act(async () => { await tnSaveConfig(cfg); await tnLoad(); }, t("tn_saved"));
+});
+$("#tnDel").addEventListener("click", () => {
+  if (!TN || !tnKey || !confirm(t("tn_confirm_del", tnKey))) return;
+  act(async () => {
+    const cfg = JSON.parse(JSON.stringify(TN.config));
+    if (tnKind === "cups") cfg.cups = cfg.cups.filter(c => String(c.metaid) !== tnKey);
+    else delete cfg.leagues[tnKey];
+    tnKey = ""; await tnSaveConfig(cfg); await tnLoad();
+  }, t("tn_saved"));
+});
 
 $("#gsSave").addEventListener("click", () => act(async () => {
   renderGs(await api("game_settings_set", {values: readGs()}));

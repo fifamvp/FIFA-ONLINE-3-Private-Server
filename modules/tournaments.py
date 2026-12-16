@@ -175,8 +175,42 @@ def tournament_size(entry):
     return total
 
 
+def validate_pots(entry):
+    """Dry-run the pot shape for the admin save: (pot_number, message_key, *args) or None.
+
+    Only checks what can be decided without the DB -- the named-teams mode, whose pool is right
+    there in the config. A short list makes tournament_pots() raise at draw time, so catching it
+    on save gives a useful error instead of a broken cup. The league mode's pool comes from
+    hc.cup_club_ids() (DB); that one is left to the draw itself, which already handles a short
+    pool by raising there.
+    """
+    names = len(tournament_group_names(entry))
+    used = set()
+    for pi, pot in enumerate((entry or {}).get("pots") or ()):
+        written = [int(t[0]) for t in pot.get("teams") or ()]
+        need = names - len(written)
+        rnd = pot.get("random")
+        if rnd:
+            need = int(rnd.get("count") or 0) or need
+            # Same inference as the form: an explicit mode wins; without one, teams present
+            # means the named-teams mode, otherwise it's a league draw (old configs).
+            mode = rnd.get("mode") or ("teams" if rnd.get("teams") else "league")
+            if mode == "teams":
+                pool = {int(t[0]) for t in rnd.get("teams") or ()}
+                avail = len(pool - used - set(written))
+                if avail < max(0, need):
+                    return (pi + 1, "e_tn_pot_short", max(0, need), avail)
+        used.update(written)
+    return None
+
+
 def tournament_random_pool(entry, rnd):
     """The [(teamid, "")] pool a `random` pot draws from, strongest first.
+
+    Two mutually exclusive modes (the admin form writes `mode` when you switch):
+      mode="teams" (default when teams are listed) -- rnd.teams are used as-is, no league/top cut.
+      mode="league" -- rnd.teams is ignored even if stale; draw from the club pool below.
+    Old configs have no `mode`: they keep the original behaviour (teams win when present).
 
     rnd.teams      explicit ids (same shape as a pot's teams)
     rnd.leagues    keep only clubs of these league ids (gamedata/team_league.json)
@@ -185,7 +219,7 @@ def tournament_random_pool(entry, rnd):
 
     The base pool is hc.cup_club_ids() -- clubs with a playable CURRENT-season squad, strongest
     first -- so a cup that asks for `{"random": {}}` still gets real clubs."""
-    explicit = rnd.get("teams") or ()
+    explicit = () if rnd.get("mode") == "league" else (rnd.get("teams") or ())
     if explicit:
         return [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in explicit]
     ids = list(hc.cup_club_ids())
