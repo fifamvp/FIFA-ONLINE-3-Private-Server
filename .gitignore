@@ -24,3 +24,4 @@ assets/externalAssets/shop/staffpack_*.png
 assets/externalAssets/balls/*.png
 
 *.big
+.cache/
