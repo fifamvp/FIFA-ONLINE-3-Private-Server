@@ -71,6 +71,7 @@ NATION_PLACEHOLDER = 300
 CATCH_ALL_LEAGUES = {76, 2028, 9998, 9999}
 CATCH_ALL_NATION = 211
 _CLUBS = []
+_CLUB_POWER = {}  # teamid -> average OVR of the best eleven (upstream all_clubs; Arena's star grades)
 
 
 def club_index():
@@ -100,6 +101,7 @@ def club_index():
             nats.setdefault(lid, collections.Counter())[nat] += 1
         power = {k: sum(sorted(v.values())[-11:]) / 11 for k, v in squads.items()
                  if len(v) >= CLUB_MIN_PLAYERS and k[1] != REST_OF_WORLD}
+        _CLUB_POWER.update({tid: p for (_, tid), p in power.items()})
         leagues = {}
         for (lid, tid), p in power.items():
             leagues.setdefault(lid, []).append((p, tid))

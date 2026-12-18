@@ -55,7 +55,7 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    match_condition_grade, roll_match_conditions,
                                    store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
-                                 ep_sortteam)
+                                 ep_sortteam, _CLUB_POWER)
 from modules.tournaments import cup_lineup_side, cup_or_tournament_meta
 
 
@@ -3085,6 +3085,35 @@ LEAGUE_MAX = 24
 def _db():
     c = sqlite3.connect(gen_teams.DB); c.row_factory = sqlite3.Row
     return c
+
+
+@functools.lru_cache(maxsize=1)
+def kit_teams():
+    """teamids with a kit in the client (data/sceneassets/kit/kit_<id>_*.rx3 in a data_*.big),
+    or None when the client cannot be read. A match against a kit-less club crashed the game
+    before it loaded (upstream a135d79: Ansan Greeners and five other K League Challenge clubs)."""
+    try:
+        if os.path.join(HERE, "tools", "re") not in sys.path:
+            sys.path.insert(0, os.path.join(HERE, "tools", "re"))
+        import bigdir
+        kits = {int(m.group(1)) for big in glob.glob(os.path.join(GAME, "data", "data_*.big"))
+                for n, *_ in bigdir.entries(big) if (m := re.match(r"data/sceneassets/kit/kit_(\d+)_", n))}
+    except Exception as e:
+        print(f"client kits: {e!r}", flush=True)
+        return None
+    return kits or None
+
+
+def has_kit(teamid):
+    kits = kit_teams()
+    return kits is None or int(teamid) in kits
+
+
+def all_clubs():
+    """Upstream's full club list (the clubs club_index is built from). Our club list lives in
+    modules/team_picker.py with the NG-blocked / nation-wheel customizations, so reuse it here;
+    _CLUB_POWER is filled by that same build for the Arena's star grades."""
+    return club_index()
 
 
 def league_teams(leagueid, mine):
