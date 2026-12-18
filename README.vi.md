@@ -1,4 +1,4 @@
-[![SEASON UPGRADE 25, 26, WC18](docs/season-upgrade-25-26-wc18.svg)](https://www.mediafire.com/file/505f9vtgtkfu69w/FO3ID-Season-25-26-LIVE-WC18-client.rar/file)
+[![SEASON UPGRADE 25, 26, WC18, SERIE A](docs/season-upgrade-25-26-wc18.svg)](https://www.mediafire.com/file/ettm1y9u3s0r3t2/FO3ID-Season-25-26-LIVE-WC18-SerieA-client.zip/file)
 
 # FO3ID Private Server
 
@@ -39,6 +39,16 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
 - Luôn có VIP + ưu đãi phòng máy chính thức (IGR), xóa / khôi phục HLV, thẻ mùa '17.
 - Danh sách sơ đồ (sơ đồ riêng của CLB + 33 sơ đồ phổ biến của game, đọc từ bảng sơ đồ của client) và
   cấp HLV / cầu thủ: EXP sau mỗi trận, cầu thủ LV.1-23 (+1 mọi chỉ số mỗi cấp), HLV LV.1-100.
+- Issue #44: *Lepas* (giải phóng) trong danh sách cầu thủ xóa thẻ vĩnh viễn (trước đây cầu thủ vẫn còn
+  trong danh sách; không áp dụng cho cầu thủ đá chính hoặc khi chỉ còn 18 cầu thủ); cầu thủ dự bị được
+  tung vào sân cũng nhận EXP (dự bị không ra sân thì không); ô phần thưởng của cửa sổ Quest hiển thị ảnh
+  đúng tỷ lệ (trước bị kéo giãn); team color "Red Day Boost" ("Red Devil" bản tiếng Thái) là của
+  Manchester United (thẻ '17 / cầu thủ đang hoặc từng ở CLB), trước đây CLB nào cũng có; danh sách đội
+  hình hiển thị mũi tên phong độ của từng thẻ (tốt nhất đến tệ nhất, đổi mới mỗi ngày lúc 00:00 WIB; chưa
+  kiểm tra phong độ ảnh hưởng gì trong trận). *Kontrak pemain* (craft của FO3) đã chạy: 30 cầu thủ Legend
+  tốt nhất, mỗi người cần 10 mảnh cầu thủ, vật phẩm "Kontrak pemain" (Shop) và 5% giá thẻ bằng EP; "Kotak player
+  piece" (Shop, thẻ thưởng sau trận mặc định; trang admin có thể đặt vào bất kỳ phần thưởng nào) cho 1-3 mảnh của một cầu thủ.
+  Tab Shop của trang admin đổi được danh sách (thẻ bất kỳ), số mảnh, phí và cấp.
 - Âm thanh game và nhạc menu EA Trax. `tools/eatrax_song.py` đặt bài hát của bạn lên đầu, nhưng sau đó
   game bị crash sau mỗi trận (xem lỗi đã biết bên dưới).
 - Trang quản trị web tại http://127.0.0.1:8088/ (EP, cầu thủ, gói, quà, quà hằng ngày, thưởng sau trận, cài đặt trận, kinh tế, chat AI, Cửa hàng, nhật ký)
@@ -192,10 +202,12 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
   lâu có người mua hơn), nên mua rẻ bán đắt sẽ có lãi. Các mẫu có sẵn: Dễ (như trước: Shop miễn phí, giá cố
   định), Thực tế (Shop tính phí theo giá trị các thẻ trong gói, Market biến động, 300.000 EP ban đầu) và Khó
   (giá x2, 100.000 EP). EP nhận sau mỗi trận vẫn được chỉnh ở tab Thưởng sau trận.
-  Khi Shop tính phí, không có cách nào tạo EP từ hư không: phí Nâng cấp bằng giá trị trung bình nó thêm vào
-  (khôi phục trả bằng EP), đề nghị của Tukar và Scout không vượt quá giá trị các thẻ đã đưa, phiếu Mô phỏng
-  giải đấu có giá bằng phần thưởng của một vòng, và với Market biến động, giá gói bằng giá trị các thẻ lúc
-  đắt nhất (+13%), vì gói có thể để dành mở vào bất kỳ ngày nào.
+  Khi Shop tính phí, phiếu Mô phỏng giải đấu có giá bằng phần thưởng của một vòng, và với Market biến động,
+  giá gói bằng giá trị các thẻ lúc đắt nhất (+13%), vì gói có thể để dành mở vào bất kỳ ngày nào. Luật chặt
+  (bật ở Khó) khiến Nâng cấp, Tukar và Scout không tạo EP: phí Nâng cấp bằng giá trị trung bình nó thêm vào
+  (khôi phục trả bằng EP), đề nghị của Tukar và Scout không vượt quá giá trị các thẻ đã đưa. Khi tắt (Dễ,
+  Thực tế) dùng luật gốc của game: phí Nâng cấp 2% giá trị thẻ, khôi phục bằng điểm nâng cấp, đề nghị không
+  giới hạn.
   Vật phẩm không chứa EP (tăng tỉ lệ nâng cấp, điểm nâng cấp, viên EXP, đổi tên hoặc đổi đội) có giá cơ bản
   nhân hệ số giá cầu thủ, nên ở mức Khó giá gấp đôi.
   Thay đổi có hiệu lực ngay cả khi game đang chạy: máy chủ báo game bỏ danh sách Shop nó giữ suốt phiên, nên
@@ -268,6 +280,9 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
   HLV ảo làm đối thủ; phòng tự tạo đá vs COM (CLB và cấp độ chọn trong bộ chọn AI, từ Amateur đến Legendary) hoặc
   với một người bạn mà bạn mời từ danh sách. Kết quả được tính là trận giao hữu trong Info Manager, không tính
   vào rating xếp hạng, và đối thủ chat như ở Rank.
+- **Hiệp phụ và đá luân lưu ở Rank và King of the Hill**: hòa sau 90 phút (Rank 1 vs 1, Rank Manager, King of
+  the Hill) thì đá hiệp phụ rồi luân lưu; thắng luân lưu được tính là thắng cho rating, thành tích và phần
+  thưởng trận.
 - **King of the Hill** (issue #36): giải khu vực Esports có một mùa giải mỗi tháng. Chọn một trong 19 vùng của
   Indonesia; bảng xếp hạng của vùng đó gồm các HLV ảo trong vùng, và Mulai cho bạn đá với một người trong số họ
   có rating gần với rating King of the Hill của bạn. Màn hình phần thưởng hiện số điểm được hoặc mất.
@@ -284,7 +299,7 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
 - **Tải ảnh còn thiếu từ trang quản trị** (issue #36): tab Aset (Hình ảnh) tải ảnh mặt cầu thủ (ảnh mùa của từng thẻ và ảnh
   của cầu thủ), logo CLB, logo
   giải đấu và ảnh staff còn thiếu từ fifaaddict.com ở chế độ nền (mỗi lần một loại; dừng và tải tiếp lúc nào cũng
-  được). Tab này chạy `tools/fa_faces.py`, công cụ này giờ nhận thêm `--leagues`. "Default ball" trên màn hình
+  được). Tab này chạy `tools/fa_faces.py`, công cụ này giờ nhận thêm `--leagues` và `--uniforms` (ảnh áo đấu ở màn hình chọn CLB, issue #43). "Default ball" trên màn hình
   cài đặt trận hiện quả bóng EA SPORTS, cờ nhỏ dùng ảnh cờ lớn, và các màn hình Cup có cúp và skin riêng.
   Ảnh cầu thủ fifaaddict không có (hoặc từ chối) sẽ lấy từ FC Online (FO4) (cùng player id của EA; cầu thủ mới của
   server lấy ảnh thẻ FO4 từ fifaaddict), việc quét bao gồm mọi thẻ trong cơ sở dữ liệu, khi bị từ chối sẽ chờ lâu hơn rồi
@@ -365,7 +380,7 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
   cho. *Tạo lại mọi mặt 3D từ ảnh đại diện* làm lại các mặt đã có.
 - **Thế giới FO3 cổ điển** (issue #38): *Dunia game* trong tab Database chọn Hiện đại (CLB AI, phần chọn CLB
   và gói This Season dùng thẻ 26 LIVE, như trước; mùa tự tạo cũng hiện trong tìm kiếm Market) hoặc Cổ điển FO3:
-  mọi CLB dùng đội hình 2017 gốc của FO3, This Season = '17, còn các mùa thêm vào (25 / 26 LIVE, WC18, mùa tự tạo)
+  mọi CLB dùng đội hình 2017 gốc của FO3 (AC Milan, Genoa, Udinese, Bologna, Cagliari và Sampdoria, vốn FO3 ID không có, dùng thẻ FO3 của họ ở mọi năm; issue #43), This Season = '17, còn các mùa thêm vào (25 / 26 LIVE, WC18, mùa tự tạo)
   không có trong gói, Market, giao dịch hay đội hình quản lý ảo: chỉ trang quản trị mới trao được. CLB và bộ sưu
   tập của bạn giữ nguyên, thẻ gốc FO3 không bao giờ bị ghi đè (mùa mới được thêm bên cạnh). Lưu trong
   `gamedata/world.json`; có hiệu lực sau khi khởi động lại (`play.bat`).
@@ -400,6 +415,28 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
   đấu. Điểm chiến thuật đến từ thông số các trận tự chơi (bàn thắng, kiến tạo, chuyền, tắc bóng, cứu thua... cộng kết
   quả; không tính mô phỏng), tối đa 1.200; màn hình sau trận hiển thị. Vật phẩm "Reset poin taktik" (Shop) trả lại
   điểm của một thẻ. Thẻ của HLV ảo cũng phát triển, HLV càng mạnh càng nhiều.
+- **Đội hình cho mượn** (Tim > Skuad Pinjaman, sự kiện đội hình cho mượn của FO3; FO3 ID chỉ có màn hình): mỗi tháng
+  mượn mười một ngôi sao cho một sơ đồ. Màn hình mở với đội hình gợi ý cho sơ đồ đó (mười một thẻ chỉ số 86 ở +3,
+  bằng giới hạn giá trị đội hình, theo giá cầu thủ ở tab Ekonomi); bấm một cầu thủ để xem người thay thế cùng tuyến
+  ở +1..+5, đội hình có thể gồm mười một cầu thủ bất kỳ trong giới hạn. "Konfirmasi sewa" đưa họ vào Tim inti dưới
+  dạng thẻ mượn (biểu tượng cấp thẻ mượn; không bán, nâng cấp, trao đổi hay thả được) đến hết tháng, rồi họ rời đi.
+  Các trận tự chơi cho điểm chuyển nhượng khi đang mượn đội hình (thắng 3, hòa 1); 100 điểm biến một thẻ mượn thành
+  của bạn vĩnh viễn ("Transfer"; thẻ đó không bán hay trao đổi được). Khi còn thẻ mượn, CLB giữ 18 thẻ của mình.
+- **Huy hiệu CLB**: mọi CLB trong menu Klub (60 CLB AI và CLB của bạn) có huy hiệu riêng ở danh sách CLB và trang
+  CLB thay cho huy hiệu mặc định: khiên, hình tròn hoặc cờ đuôi nheo theo màu CLB, do máy chủ vẽ từ id của CLB
+  (PNG 20, 50 và 100 px, như game gốc). Huy hiệu CLB của bạn đổi theo màu chọn ở Klub > Manajemen.
+- **Arena** (nút sự kiện ở sảnh; chế độ "Boxing Day" của client mà FO3 ID chưa từng mở lịch): trả phí vào cửa
+  (100.000 EP, ba lượt mỗi ngày), chọn một trong năm CLB được rút với sức mạnh khác nhau (năm sao đến nửa sao) và
+  chơi tối đa bảy trận bằng đội hình gốc của CLB đó, gặp các CLB ngày càng mạnh và khó hơn, mang tên HLV ảo. Thua
+  hai trận là kết thúc lượt. Mỗi trận thắng trả EP (30.000 đến 300.000; CLB yếu hơn được nhiều hơn, cộng thưởng
+  "Break rank" khi thắng CLB nhiều sao hơn). Phòng chờ liệt kê các trận và giá trị từng trận, màn hình thưởng trả
+  tất cả khi lượt kết thúc; bỏ cuộc thì mất thưởng. Số EP theo giá cầu thủ ở tab Ekonomi.
+- **Survival** (nút sự kiện thứ hai ở sảnh; loại "premier" của cùng chế độ): thử thách chuỗi thắng bằng đội hình của
+  chính bạn ở ba hạng Bronze, Silver và Gold (phí vào 50.000 / 150.000 / 400.000 EP, mỗi hạng ba lượt một ngày). Mỗi
+  trận gặp một HLV ảo có điểm Rank tăng theo hạng và độ dài chuỗi thắng; hòa thì đá hiệp phụ và luân lưu. Mỗi trận
+  thắng cộng EP vào phần thưởng đã tích lũy (Bronze 30.000 đến 140.000 cho trận thắng thứ năm; Silver gấp ba, Gold
+  gấp tám). "Menyerah" kết thúc lượt với phần đã tích lũy, thua thì kết thúc tay trắng, thắng năm trận liên tiếp
+  nhận toàn bộ.
 - **Mở được hộp ngẫu nhiên** (Kotak Platinum và các hộp khác, issue #12): màn hình hộp liệt kê phần thưởng
   từ `staticdata.availables`, trước đây bị thiếu, nên mọi hộp đều lỗi khi bấm "Gunakan" (dùng).
 - **Thẻ mới vào Tim Cadangan**: thẻ từ gói, giao dịch, Market, Bag hoặc trang quản trị hiện "-" ở cột Tim
@@ -447,6 +484,15 @@ Chưa làm: chơi online với người khác (xếp hạng PvP, giao hữu, Kin
 - Tùy chọn: ffmpeg (chỉ cho `tools/eatrax_song.py`).
 
 ## Cài đặt
+
+**Dễ nhất: setup.exe.** Đóng game rồi chạy `FO3ID-Server-Setup-<phiên bản>.exe`: nó hỏi thư mục game
+FO3 ID, cài server kèm Python riêng (vào `C:\FO3ID Server`), tạo chứng chỉ, thêm dòng hosts, trích xuất
+cơ sở dữ liệu cầu thủ, vá game (`installer/setup_pc.py`, nhật ký ở `installer/setup.log`) và tạo lối tắt
+**FO3ID** trên màn hình: nhấp đúp để chơi. Bên trong không có file game nên game phải được cài sẵn; mùa
+FO4, sự nghiệp câu lạc bộ và khuôn mặt 3D có được nhờ các công cụ bên dưới. Gỡ cài đặt sẽ trả lại file
+gốc của game. Cách tạo: `python installer/build.py` (cần Inno Setup 6; Python và các gói chỉ tải một lần).
+
+Cài thủ công:
 
 1. Trích xuất cơ sở dữ liệu cầu thủ từ client của bạn:
    `python extract_fifadb.py D:\FO3ID\32795` → `gamedata/fifadb.sqlite`.

@@ -1,4 +1,4 @@
-[![SEASON UPGRADE 25, 26, WC18](docs/season-upgrade-25-26-wc18.svg)](https://www.mediafire.com/file/505f9vtgtkfu69w/FO3ID-Season-25-26-LIVE-WC18-client.rar/file)
+[![SEASON UPGRADE 25, 26, WC18, SERIE A](docs/season-upgrade-25-26-wc18.svg)](https://www.mediafire.com/file/ettm1y9u3s0r3t2/FO3ID-Season-25-26-LIVE-WC18-SerieA-client.zip/file)
 
 # FO3ID Private Server
 
@@ -209,10 +209,12 @@ Added, passing the tests but not yet checked in the client:
   low and selling high pays. Presets: Easy (as before: free Shop, fixed prices), Realistic (a paid
   Shop at the cards' worth, the dynamic Market, 300,000 starting EP) and Hard (prices x2, 100,000
   EP). Match EP stays on the Match rewards tab.
-  While the Shop is paid, nothing makes EP by itself: an Upgrade costs what it adds on average (a
-  restore costs EP), a Tukar or Scout offer is worth at most the cards given, a League Simulation
-  coupon costs what its round pays, and with the dynamic Market a pack costs its cards' worth at
-  their dearest (+13%), as it can be opened on any day.
+  While the Shop is paid, a League Simulation coupon costs what its round pays, and with the dynamic
+  Market a pack costs its cards' worth at their dearest (+13%), as it can be opened on any day. The
+  Strict rules switch (on in Hard) keeps Upgrade, Tukar and Scout from making EP: an Upgrade costs
+  what it adds on average (a restore costs EP), a Tukar or Scout offer is worth at most the cards
+  given. Off (Easy, Realistic) the game's own rules apply: an Upgrade costs 2% of the card's value, a
+  restore takes upgrade points, offers have no cap.
   Items with no EP in them (boosts, upgrade points, EXP capsules, a name or team change) have a set
   price times the player price setting, so Hard doubles it.
   A change reaches a running game: the server tells it to drop the Shop list it keeps for the
@@ -288,6 +290,9 @@ Added, passing the tests but not yet checked in the client:
   match and Random match find a virtual manager; a custom room plays vs COM (the AI picker's club
   and level, Amateur to Legendary) or a friend you invite from the list. Results count as friendlies
   in Info Manager, not in the Rank rating, and the opponent chats as in Rank.
+- **Extra time and penalties in Rank and King of the Hill**: a level score after 90 minutes (Rank 1 vs 1,
+  Rank Manager, King of the Hill) goes to extra time and then a penalty shootout; a shootout win counts
+  as a win for the rating, the record and the match reward.
 - **King of the Hill** (issue #36): the Esports regional league runs a season every month. Pick one
   of 19 Indonesian regions; its leaderboard holds that region's virtual managers, and Mulai plays
   one of them near your King of the Hill rating. The reward screen shows the points won or lost.
@@ -305,7 +310,7 @@ Added, passing the tests but not yet checked in the client:
   faces (each card's season picture and the player's), club crests, league logos and staff pictures
   from fifaaddict.com in the background (one
   kind at a time; stop and resume at any time). It runs `tools/fa_faces.py`, which also takes
-  `--leagues` now. The game setting screen's "Default ball" shows the EA SPORTS ball, small flags
+  `--leagues` and `--uniforms` (the club picker's kit pictures, issue #43) now. The game setting screen's "Default ball" shows the EA SPORTS ball, small flags
   use the big ones, and the cup screens get their trophy and skin.
   Player pictures fifaaddict lacks (or refuses) come from FC Online (FO4) instead (same EA player id;
   the server's new players get their FO4 cards' pictures from fifaaddict), the scan covers every card of the DB, a refusal makes it wait longer
@@ -392,7 +397,7 @@ Added, passing the tests but not yet checked in the client:
   ones from their pictures.
 - **Classic FO3 world** (issue #38): the Database tab's *Dunia game* picks Modern (the AI clubs, the
   club picker and This Season packs use 26 LIVE cards, as before; own seasons also show in the Market
-  search) or Classic FO3: every club plays FO3's own 2017 squad, This Season is '17, and the added seasons
+  search) or Classic FO3: every club plays FO3's own 2017 squad (AC Milan, Genoa, Udinese, Bologna, Cagliari and Sampdoria, which FO3 ID never had, their FO3 cards of every year; issue #43), This Season is '17, and the added seasons
   (25 / 26 LIVE, WC18, own seasons) are in no pack, Market, trade or virtual manager's squad: only the
   admin page gives them. Your club and collection stay as they are, and FO3's own cards are never
   overwritten (new seasons are added next to them). Saved in `gamedata/world.json`; counts after a
@@ -430,6 +435,31 @@ Added, passing the tests but not yet checked in the client:
   live matches' records (goals, assists, passes, tackles, saves... plus the result; not simulations), up to
   1,200 earned; the post-match screen shows them. A "Reset poin taktik" item (Shop) gives a card's points
   back. Virtual managers' cards are grown too, more the stronger the manager.
+- **Loan squad** (Tim > Skuad Pinjaman, FO3's loan squad event; FO3 ID shipped the screen without it): every
+  month rent eleven stars for a formation. The screen opens with a squad for the formation (eleven cards
+  rated 86 at +3, which is the squad value limit; it follows the Ekonomi tab's player prices); a click on a
+  player lists replacements of his line at +1..+5, and the squad may hold any eleven within the limit.
+  "Konfirmasi sewa" puts them in Tim inti as rented cards (loan grade icon; no sale, upgrade, trade or
+  release) until the month ends, when they leave. Live matches pay transfer points while a squad is rented
+  (win 3, draw 1); 100 points make a rented card yours for good ("Transfer"; such a card cannot be sold or
+  traded). While cards are rented the club keeps 18 of its own.
+- **Club emblems**: every club in Klub (the 60 AI clubs and your own) has an emblem of its own in the club
+  lists and on the club page instead of the default crest: a shield, roundel or pennant in the club's
+  colour, drawn by the server from the club's id (20, 50 and 100 px PNGs, like the original game's). Your
+  club's emblem follows the colour picked in Klub > Manajemen.
+- **Arena** (the lobby's event button; the client's "Boxing Day" mode, which FO3 ID shipped without a
+  schedule): pay the entrance fee (100,000 EP, three runs a day), pick one of five drawn clubs of different
+  strength (five stars down to half a star) and play up to seven matches with that club's own squad against
+  clubs that get stronger and harder, under virtual managers' names. Two losses end the run. Each win pays EP
+  (30,000 up to 300,000; more with a weaker club, plus a "Break rank" bonus for beating a higher-rated
+  club). The waiting room lists the matches and what each is worth, and the reward screen pays it all when
+  the run ends; giving up forfeits it. EP amounts follow the Ekonomi tab's player prices.
+- **Survival** (the lobby's second event button; the same mode's "premier" type): a win-streak challenge
+  with your own squad in three classes, Bronze, Silver and Gold (50,000 / 150,000 / 400,000 EP to enter, three
+  runs of each a day). Every match is against a virtual manager whose Rank rating rises with the class and
+  the streak; a level score goes to extra time and penalties. Each win adds EP to what the run has collected
+  (Bronze 30,000 up to 140,000 for the fifth; Silver three times, Gold eight times as much). "Menyerah" ends
+  the run with what is collected, a lost match ends it with nothing, and five wins in a row pay everything.
 - **Random boxes open** (Kotak Platinum and the rest, issue #12): the box screen lists its prizes
   from `staticdata.availables`, which was missing, so every box failed at "Gunakan".
 - **New cards join Tim Cadangan**: a card from a pack, a trade, the Market, the Bag or the admin
@@ -484,6 +514,17 @@ Not done: online play against other people (ranked PvP, friendly, King of the Hi
 - Optional: ffmpeg (only for `tools/eatrax_song.py`).
 
 ## Setup
+
+**Easiest: setup.exe.** Close the game and run `FO3ID-Server-Setup-<version>.exe`: it asks for the
+FO3 ID game folder, installs the server with a Python of its own (to `C:\FO3ID Server`), makes the
+certificate, adds the hosts entry, extracts the player database, patches the game
+(`installer/setup_pc.py`, its log in `installer/setup.log`) and puts an **FO3ID** shortcut on the
+desktop: double-click it to play. No game files are inside, so the game must be installed already;
+FO4 seasons, club careers and 3D faces come with the tools below. Uninstalling puts the game's
+original files back. To build it: `python installer/build.py` (needs Inno Setup 6; it fetches its own
+Python and packages once).
+
+By hand:
 
 1. Extract the player database from your client:
    `python extract_fifadb.py D:\FO3ID\32795` → `gamedata/fifadb.sqlite`.

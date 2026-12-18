@@ -181,6 +181,22 @@ def _current_season():
     return FO4_SEASON if hit else LEGACY_SEASON
 
 
+_OPEN = []
+
+
+def open_clubs():
+    """The clubs FO3 ID never had (tools/fo4_season.py OPEN_CLUBS: AC Milan, Genoa, Udinese, Bologna,
+    Cagliari, Sampdoria). FO3 has a few 2017 cards of theirs, so in the classic world their squads are
+    FO3's cards of every year (issue #43: "Does AC Milan ... work in Classic FO3 Game world setting?")."""
+    if not _OPEN:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fo4_season", os.path.join(HERE, "tools", "fo4_season.py"))
+        fo4 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fo4)
+        _OPEN[:] = sorted(fo4.OPEN_CLUBS)
+    return _OPEN
+
+
 WORLD = world()  # as the server started (the admin page tells a newer choice apart)
 CURRENT_SEASON = _current_season()
 # fifadb leagueid of the national teams ("International"). A national team's squad is its

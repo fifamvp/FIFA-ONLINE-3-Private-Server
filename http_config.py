@@ -20,7 +20,7 @@ https://APSEODESK172 (port 443) for /info/server/locale etc. — no launch arg
 overrides it — so run `http_config.py 443 --tls` and map APSEODESK172 to
 127.0.0.1 in the hosts file.
 """
-import bisect, calendar, collections, copy, functools, gzip, html, http.server, math, os, random, re, socket, sqlite3, ssl, statistics, sys, threading, time, urllib.parse
+import bisect, calendar, collections, copy, functools, glob, gzip, hashlib, html, http.server, math, os, random, re, socket, sqlite3, ssl, statistics, struct, sys, threading, time, urllib.parse, zlib
 from contextlib import closing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -185,8 +185,42 @@ def asset_path(rel):
     return None
 
 
+# The Quest window's reward boxes (AchievementQuestRewardBox) stretch their picture to a 174 x 140 frame
+# in a container scaled 0.977 wide, i.e. 170 x 140 on screen; Shop icons are 170 x 120 and came out
+# 17% too tall (issue #44). gp_shop_list names them QUEST_ICON + icon, served padded to 170:140.
+QUEST_ICON, QUEST_BOX = "quest_", 170 / 140
+
+
+def pad_png(data, aspect):
+    """data (a PNG) with transparent rows above and below up to width / height = aspect. Only 8-bit
+    RGBA or gray+alpha, not interlaced (every Shop icon); anything else comes back as it is. Zero rows
+    are transparent there, and the first row's filter read zeros above it anyway, so the image data
+    stays byte for byte."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return data
+    chunks, p = [], 8
+    while p + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[p:p + 8])
+        chunks.append((kind, data[p + 8:p + 8 + n])); p += 12 + n
+    w, h, depth, ctype, _, _, inter = struct.unpack(">IIBBBBB", chunks[0][1])
+    total = round(w / aspect)
+    if depth != 8 or ctype not in (4, 6) or inter or total <= h:
+        return data
+    row = b"\0" * (1 + w * (4 if ctype == 6 else 2))  # filter byte 0 + transparent pixels
+    top = (total - h) // 2
+    raw = row * top + zlib.decompress(b"".join(c for k, c in chunks if k == b"IDAT")) + row * (total - h - top)
+    chunk = lambda k, c: struct.pack(">I", len(c)) + k + c + struct.pack(">I", zlib.crc32(k + c))
+    return (data[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", w, total, depth, ctype, 0, 0, 0))
+            + b"".join(chunk(k, c) for k, c in chunks[1:] if k not in (b"IDAT", b"IEND"))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 def cdn_file(rel):
     """(content-type, bytes) of an asset, or None (-> 404, client shows its default)."""
+    m = re.fullmatch(r"externalAssets/shop/" + QUEST_ICON + r"(\w+)\.png", rel)
+    if m:
+        hit = cdn_file(f"externalAssets/shop/{m[1]}.png")
+        return hit and (hit[0], pad_png(hit[1], QUEST_BOX))
     f = asset_path(rel)
     if f is None:
         return None
@@ -520,6 +554,7 @@ def ep_account(query, body):
     # featuresAt("/friendlymatch"); none = an empty screen): against AI, see room_kind
     acc["features"]["friendlymatch"] = {"quickmatch": {}, "randommatch": {}, "custommatch": {}}
     acc["features"].setdefault("esports", {})["regionalleague"] = {}  # King of the Hill (issue #36)
+    acc["features"]["boxingday"] = {}  # the lobby's Arena and Survival buttons (MenuScreen.initBoxingday)
     if live_boost():  # Tim > Live Boost (the Team of the Week)
         acc["features"].setdefault("livecenter", {})["boost"] = {}
     # guides = the Beginner's Guide chapters done (BeginnersGuideManager.isChapterCompleted). Until
@@ -1045,11 +1080,35 @@ LANG_ADD = {"STAFFPACK_NAME_11": "Technical Director Pack<BR>(3.0~5.0 star)",
             "STAFFPACK_DESC_11": 'You can get 1 technical director.<br><br><FONT color="#d8a300">Grade: 3.0~5.0 star</font>',
             "STAFFPACK_DESC_12": 'You can get 1 premium staff.<br><br><FONT color="#d8a300">Staff: fitness coach, '
                                  'technical director, head coach<br>Grade: 3.0~5.0 star</font>',
-            "STAFFPACK_DESC_13": 'You can get 1 fitness coach.<br><br><FONT color="#d8a300">Grade: 1.0~3.0 star</font>'}
+            "STAFFPACK_DESC_13": 'You can get 1 fitness coach.<br><br><FONT color="#d8a300">Grade: 1.0~3.0 star</font>',
+            # Kontrak pemain's preview (issue #44; the Indonesian pack has none): {0} pieces short, {1} the contract
+            "CRAFTSYSTEM_NOTICE01": "Butuh {0} player piece lagi dan {1}.",
+            "CRAFTSYSTEM_NOTICE02": "Butuh {0} player piece lagi.",
+            "CRAFTSYSTEM_NOTICE03": "Butuh {0}.",
+            # Skuad Pinjaman (LoanSquadScreen): the Indonesian pack has only some of its labels
+            "RENTAL_SQUAD_FREEROM_TITLE": "Skuad Pinjaman",
+            "RENTAL_SQUAD_FREEROM_SUB_TITLE": "Sewa 11 pemain bintang bulan ini dan pakai mereka bertanding.",
+            "RENTAL_SQUAD_MAIN_TITLE": "Skuad Pinjaman",
+            "RENTAL_SQUAD_MAIN_SUB_TITLE_05": "Poin transfer",  # beside my scout points
+            "RENTAL_SQUAD_MAIN_SUB_TITLE_06": "Batas nilai",  # under "Nilai skuad"
+            "RENTAL_SQUAD_MAIN_SUB_TITLE_07": "Pilih pemain pengganti",  # the candidates' list
+            "RENTAL_SQUAD_MAIN_CONFIRM_BUTTON": "Konfirmasi sewa",
+            "RENTAL_SQUAD_MAIN_LIST_TITLE_05": "Status",
+            "RENTAL_SQUAD_MAIN_LIST_TEXT_01": "Transfer: {0} poin",  # a rented card's row; {0} = RENTAL_COST
+            "RENTAL_SQUAD_POPUP_TITLE": "Transfer pemain",  # LoanTransferPopup
+            "RENTAL_SQUAD_POPUP_TEXT_02": "{0} sekarang menjadi milik klubmu.",
+            "RENTAL_SQUAD_POPUP_TEXT_03": "Transfer berhasil",
+            "RENTAL_SQUAD_POPUP_TEXT_04": "Nilai pemain"}
 LANG_FIXES = {b'"COMMON_TIME_DAY": "Waktu"': b'"COMMON_TIME_DAY": "Siang"',
               b'"COMMON_WEATHER_DUSK": "Malam"': b'"COMMON_WEATHER_DUSK": "Mendung"',
               # Live Boost's one group (LIVEBOOST_GROUP) is the Team of the Week
-              b'"LIVEBOOST_CUSTOM_2900": "Europe Weekly Best"': b'"LIVEBOOST_CUSTOM_2900": "Team of the Week"'}
+              b'"LIVEBOOST_CUSTOM_2900": "Europe Weekly Best"': b'"LIVEBOOST_CUSTOM_2900": "Team of the Week"',
+              # Skuad Pinjaman's tooltip, as the server runs it (rental_expire, RENTAL_POINTS)
+              b'"RENTAL_SQUAD_MAIN_SUB_TITLE_11": "Transfer semua pemain sebelum masa sewa berakhir.<Br>'
+              b'Jika masa sewa selesai, pemain sewaan akan di-reset ke grade 0."':
+              b'"RENTAL_SQUAD_MAIN_SUB_TITLE_11": "Pemain sewaan pulang saat masa sewa berakhir.<Br>'
+              b'Poin transfer didapat dari pertandingan (menang 3, seri 1). Pemain yang ditransfer '
+              b'menjadi milikmu, tetapi tidak bisa dijual atau ditukar."'}
 LANG_FIXED = os.path.join(HERE, "gamedata", f"language_{LANGUAGE}.big")
 LANG_LOCK = threading.Lock()
 
@@ -1513,6 +1572,13 @@ def coach_sp_out(coach):
     return {"total": int(sp.get("total", 0)), "used": int(sp.get("used", 0)), "exp": int(sp.get("exp", 0))}
 
 
+def match_outcome(stats):
+    """1 won, 0 drawn, -1 lost for my side of matchStats; a penalty shootout decides a level score."""
+    k = lambda s: tuple(int((stats.get(s) or {}).get(f) or 0) for f in ("score", "shootout"))
+    me, opp = k(stats.get("myTeam", "home")), k(stats.get("opponentTeam", "away"))
+    return (me > opp) - (me < opp)
+
+
 def growth_after_match(st, stats, played=True):
     """match.reward.sp (PostMatchReward setCoachSP: descriptions {record: {count, exp}}, prev and
     current {total, exp}; without it the screen broke with the feature on) and the exp it gives:
@@ -1526,8 +1592,7 @@ def growth_after_match(st, stats, played=True):
     count = lambda v: int(v[0] if isinstance(v, list) and v else v or 0)  # [succeeded, tried] or a count
     desc = {k: {"count": count(side.get(k)), "exp": count(side.get(k)) * e} for k, (_, e) in GROWTH_RECORDS.items()
             if count(side.get(k)) > 0} if played else {}
-    g = lambda s: int((stats.get(s) or {}).get("score") or 0)
-    result = "win" if g(me) > g(opp) else "draw" if g(me) == g(opp) else "lose"
+    result = ("lose", "draw", "win")[match_outcome(stats) + 1]
     if played:
         desc[result] = {"count": 1, "exp": GROWTH_RESULTS[result][1]}
     gain = min(GROWTH_MATCH_LIMIT, sum(d["exp"] for k, d in desc.items() if k in GROWTH_RECORDS)) + \
@@ -1927,8 +1992,10 @@ TC_NAMED_SPECIALS = (  # (TEAM<id>, description, SQL condition on players p, boo
     (20031, "Shevchenko dan Kaka", _PIDS(13128, 138449), _TC_OVR, None),
     (20032, "Terry, Lampard, Drogba, Cech", _PIDS(13732, 5471, 31432, 48940), _TC_OVR, None),
     (20033, "Figo, Ronaldo, Beckham, Raul, Roberto Carlos, Casillas", _PIDS(5589, 37576, 250, 45661, 1040, 5479), _TC_OVR, None),
-    (20028, "Pemain season '17", _S(88), _TC_OVR, None),
-    (20029, "Pemain season apa saja", "1", ("", "ovr", 1), None),
+    # "Red Day Boost (Current / All Seasons)", the Thai pack's "Red Devil": Manchester United (issue #44:
+    # as "'17 cards" and "any card" every club had them)
+    (20028, "Pemain Manchester United season '17", f"{_S(88)} AND p.teamid = 11", _TC_OVR, None),
+    (20029, "Pemain Manchester United (sekarang atau dulu)", _CLUB(11), _TC_OVR, None),
     (20043, "Pemain season legenda", _S(*TC_LEGENDS), ("", "ovr", 4), None),
     (40001, "50 kartu terbaik", "1", _TC_OVR, 50),
     (40002, "100 kartu terbaik", "1", _TC_OVR, 100),
@@ -2488,6 +2555,22 @@ def preset_squads(team):
     return out
 
 
+# Form (issue #44: "Player form showing arrow in front of player name"): a card's condition, the arrow
+# the squad lists put before the name (PlayerListItemTeamColorRenderer.getConditionName: <= -5 worst,
+# <= -2 bad, 0 normal, <= 2 good, more best; no condition, no arrow). Each card's form is drawn anew
+# every day at 00:00 WIB, mostly normal. Not verified: what native does with it in a match.
+FORMS = ((-5, 1), (-2, 3), (0, 8), (2, 3), (5, 1))  # (condition, weight)
+
+
+def player_form(card_id, day=None):
+    roll = int.from_bytes(hashlib.sha1(f"{day or today_wib()}:{card_id}".encode()).digest()[:4], "big")
+    roll %= sum(w for _, w in FORMS)
+    for form, w in FORMS:
+        if roll < w:
+            return form
+        roll -= w
+
+
 def owned_team(raw):
     """A stored team ({players:[{spid,...}], squad:{positions,captain,kickers,...}}) in the
     shape the client expects for a club it can show and play with (coach.team, match side.team)."""
@@ -2621,12 +2704,15 @@ START_EP = _gs.START_EP  # 起步资金, from config/game_settings.json
 #   dynamic   the Market moves (market_value): a card's price drifts day by day, managers list
 #             bargains and you may ask up to MARKET_ASK_MAX of the price, so buying low and selling
 #             high pays; off = a fixed Market where nothing is gained by trading back and forth
-# With a Shop that costs EP (SHOP_FREE off: EP is scarce) nothing turns EP into more EP: the Shop
-# sells at worth, rounded up (product_price; packs at their cards' dearest swing: pack_worth), an
-# Upgrade costs at least what it adds (enhance_cost; a restore costs EP), a Tukar v2 or Scout
-# offer is worth at most the cards given (trade_cap).
+# A Shop that costs EP (SHOP_FREE off) sells at worth, rounded up (product_price; packs at their
+# cards' dearest swing: pack_worth).
+#   strict    with a paid Shop, nothing turns EP into more EP (strict_economy, Sulit): an Upgrade costs
+#             at least what it adds (enhance_cost; a restore costs EP), a Tukar v2 or Scout offer is
+#             worth at most the cards given (trade_cap). Off (Santai, Realistis): the game's own
+#             rules, a 2% Upgrade fee, a restore for upgrade points, offers without a cap (user:
+#             "harga upgrade pemain terlalu mahal", "ikuti aturan game aslinya saja untuk Realistis")
 ECONOMY_FILE = os.path.join(HERE, "gamedata", "economy.json")
-ECONOMY_DEFAULT = {"players": 1.0, "packs": 1.0, "start_ep": START_EP, "dynamic": False}
+ECONOMY_DEFAULT = {"players": 1.0, "packs": 1.0, "start_ep": START_EP, "dynamic": False, "strict": False}
 
 
 def economy_clean(cfg):
@@ -2639,9 +2725,15 @@ def economy_clean(cfg):
     v = cfg.get("start_ep")
     if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10 ** 12:
         out["start_ep"] = v
-    if isinstance(cfg.get("dynamic"), bool):
-        out["dynamic"] = cfg["dynamic"]
+    for k in ("dynamic", "strict"):
+        if isinstance(cfg.get(k), bool):
+            out[k] = cfg[k]
     return out
+
+
+def strict_economy():
+    """The strict rules (ECONOMY_DEFAULT): on and a Shop that costs EP."""
+    return ECONOMY["strict"] and not SHOP_FREE
 
 
 def load_economy():
@@ -2739,7 +2831,7 @@ def coach_statistics(st, coach, slot):
             "friendly": {"custom": frows("custom"), "quick": {**frows("quick"), "winningstreak": {"max": [fr.get("best", 0)]}},
                          "vscom": frows("vscom")},
             "simulation": {k: {"wins": 0, "draws": 0, "losses": 0} for k in ("custom", "quick", "vscom")},
-            "winstreak": [], "club": {}, "esports2": koth_statistics(st, coach),
+            "winstreak": [], "club": {}, "esports2": koth_statistics(st, coach), "boxingday": arena_statistics(coach),
             "cup": {**{k: cup.get(k, 0) for k in ("wins", "draws", "losses", "abandonments")},
                     "cupwins": cup.get("cupwins", [0] * CUP_LEVELS), **({"highrecords": cup["best"]} if cup.get("best") else {})}}
 
@@ -2912,6 +3004,7 @@ def ep_default_coach(slot, query, body):
     # resources are also fed to cached resources, so /coach/me (CoachProxy) goes first.
     st = _state(); switch_default_coach(st, coach_id(slot))
     daily_login(st)  # first login of the day: today's reward goes to the Bag
+    rental_expire(st)  # Skuad Pinjaman: last month's rented cards leave
     if str(slot) in st["teams"]:
         balance_first_team(st["teams"][str(slot)])
         fix_formation(st["teams"][str(slot)], next(c["teamid"] for c in st["coaches"] if c["slot"] == slot))
@@ -3810,6 +3903,8 @@ def match_reward(st, stats, own=True, live=True):
     reward = lambda n, kind: {"total": n + round(n * boost.get(kind, 0)), "detail": {"base": n, "extra": round(n * boost.get(kind, 0))}}
     coach = reward(cexp, "MATCH_PLUS_COACHEXP")
     prev, cur = coach_gain_exp(st, coach["total"])
+    if own and live:
+        rental_match(st, match_outcome(stats))  # Skuad Pinjaman's scout points
     players = []
     for p, s, starter in match_squad_cards(st, stats) if own else ():
         s = s or {}
@@ -3929,11 +4024,11 @@ def ep_match_end(mid, query, body):
         staff_after_match(st)
         ladder_result(st, mid, req)
         score = lambda side: int((req.get(side) or {}).get("score") or 0)  # missions count it
-        gf, ga = score(req.get("myTeam", "home")), score(req.get("opponentTeam", "away"))
-        rank = str(match.get("type", "")).startswith("Ladder")
-        mission_event(st, match=1, win=int(gf > ga), goal=gf, rank=int(rank), rankwin=int(rank and gf > ga))
+        gf = score(req.get("myTeam", "home"))
+        rank, won = str(match.get("type", "")).startswith("Ladder"), match_outcome(req)
+        mission_event(st, match=1, win=int(won > 0), goal=gf, rank=int(rank), rankwin=int(rank and won > 0))
         mtype = str(match.get("type", ""))
-        club_after_match(st, gf, ga, "RANKED" if rank or mtype == "Regional_League" else "FRIENDLY" if mtype.startswith("Friendly")
+        club_after_match(st, won, "RANKED" if rank or mtype == "Regional_League" else "FRIENDLY" if mtype.startswith("Friendly")
                          else "CUP" if (st.get("cup_pending") or {}).get("id") == mid else "LEAGUE")
     cp = st.get("cup_pending") or {}
     if cp.get("id") == mid and cp.get("cupid") in (st.get("cups") or {}):
@@ -4677,7 +4772,7 @@ def ep_transfer_offer(query, body):
     pid = str(req.get("playerobjectid"))
     p = next((p for p in team["players"] if iid(p) == pid), None)
     price = int(req.get("price") or 0)
-    if p is None or is_starter(team, p):
+    if p is None or is_starter(team, p) or card_bound(p) or not rental_keeps(team):  # Skuad Pinjaman
         return _json({"result": False, "reason": "TRANSFERMARKET_SELECT_SELLABLE_PLAYER"})
     if not 0 < price <= sell_band(p["spid"], grade_of(p))[1]:
         return _json({"result": False, "reason": "TRANSFERMARKET_LOWERLIMIT"})
@@ -4778,6 +4873,8 @@ def enhance_pair(team, a, b):
     pb = next((p for p in team["players"] if iid(p) == str(b)), None)
     if pa is None or pb is None or pa is pb or pa["spid"] != pb["spid"]:
         return None, None
+    if pa.get("contracttype") == "rental" or card_bound(pb) or not rental_keeps(team):  # Skuad Pinjaman
+        return None, None
     if grade_of(pa) >= 10 and grade_of(pb) > 0:  # a +10 may take only a +0 (onListItemClick)
         return None, None
     return pa, pb
@@ -4802,13 +4899,13 @@ def enhance_rate(target, material):
 
 
 def enhance_cost(target, material, rate):
-    """EP for one try: 2% of the target's value (at least 1,000). When EP is scarce (a Shop that
-    costs EP: the Realistis and Sulit economies) at least what the try adds to the card's Market
-    value on average at its odds (rate, boosts included): else the +1..+3 stock, which never runs
-    out, made EP (a +3 tried with a cheap +1 at 74% doubled its money; free boosts did more)."""
+    """EP for one try: 2% of the target's value (at least 1,000). With the strict rules (Sulit) at
+    least what the try adds to the card's Market value on average at its odds (rate, boosts
+    included): else the +1..+3 stock, which never runs out, makes EP (a +3 tried with a cheap +1 at
+    74% doubled its money; free boosts did more), as in the game itself."""
     g = grade_of(target)
     base = max(1000, sig3(card_price(target["spid"], g) // 50))
-    if SHOP_FREE:
+    if not strict_economy():
         return base
     v = lambda x: market_value(target["spid"], x)  # the material is the same player
     fail = g - 1 if g >= ENHANCE_DROP_FROM else g
@@ -4986,7 +5083,7 @@ def ep_enhance25(a, b, use_point, itemid, event, query, body):
     st.pop("enhance_restore", None)
     usepoint = {"currency": "ES", "price": ES_RESTORE * need}
     if grade_of(pa) < before:
-        if not SHOP_FREE:
+        if strict_economy():  # the game's own: upgrade points
             usepoint = {"currency": "EP", "price": nice_ceil(market_value(pa["spid"], before) - market_value(pa["spid"], grade_of(pa)))}
         st["enhance_restore"] = {"id": iid(pa), "grade": before, **usepoint}
     _save(st)
@@ -5080,6 +5177,8 @@ def trade_proposal(body, make_props):
     give = [p for p in team["players"] if iid(p) in ids]
     if not 2 <= len(give) <= 10 or len(give) != len(set(ids)) or any(in_squad(team, p) for p in give):
         return _json({"result": False, "reason": "invalid playerid"})  # the tab lists reserves only
+    if any(card_bound(p) for p in give) or not rental_keeps(team, len(give)):  # Skuad Pinjaman
+        return _json({"result": False, "reason": "invalid playerid"})
     props = make_props(give, random.Random())
     st["trade"] = {"players": ids, "props": props}
     _save(st)
@@ -5192,10 +5291,10 @@ def trade3_pool():
 
 
 def trade_cap(give):
-    """When EP is scarce (a Shop that costs EP), the most a Tukar v2 or Scout offer may be worth,
-    (value, Market value): the given cards' own. Their bonuses and ranges gave back up to about
-    twice, and the best of the offers could be asked again without end. None = no cap."""
-    if SHOP_FREE:
+    """With the strict rules (Sulit), the most a Tukar v2 or Scout offer may be worth, (value,
+    Market value): the given cards' own. Their bonuses and ranges gave back up to about twice, and
+    the best of the offers could be asked again without end. None = no cap (the game's own)."""
+    if not strict_economy():
         return None
     return (sum(card_price(p["spid"], grade_of(p)) for p in give), sum(market_value(p["spid"], grade_of(p)) for p in give))
 
@@ -5247,7 +5346,8 @@ def ep_trade3_proposal(query, body):
     sent = {str(p.get("id")): p for p in req.get("playerids") or []}
     give = [p for p in team["players"] if iid(p) in sent]
     if (scout is None or not 2 <= len(give) <= 10 or len(give) != len(sent)
-            or any(in_squad(team, p) or not p.get("team2") for p in give)):  # Tim Cadangan only
+            or any(in_squad(team, p) or not p.get("team2") for p in give)  # Tim Cadangan only
+            or any(card_bound(p) for p in give) or not rental_keeps(team, len(give))):  # Skuad Pinjaman
         return _json({"result": False, "reason": "invalid playerid"})
     if any(int(sent[iid(p)].get("price") or 0) != card_price(p["spid"], grade_of(p)) for p in give):
         return _json({"result": False, "reason": "TRADE3_NOTICE_PLAYERPRICE03"})  # client shows a recheck notice
@@ -5360,30 +5460,150 @@ def ep_player_move(pid, where, query, body):
     _save(st)
     return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
-# 删除球员
-def ep_player_delete(pid, query, body):
-    """POST /player/<_id> {_method: DELETE}: Hapus (release) a card from my club.
-
-    Upstream had no handler for this route, so the client's DELETE fell through to
-    ep_telemetry/ep_empty and the card silently stayed in the club. Like the market
-    sell path, only a card outside the 18-man squad can be released (the client
-    moves it to Tim Cadangan first); remove_player also drops it from the squad,
-    captain and kickers. The reply carries refreshed coach resources so the UI
-    stops showing the card."""
-    req = json.loads(body or b"{}")
-    if req.get("_method") != "DELETE":
-        return _json({"result": False, "reason": "ITEM_USE_ERROR"})
-    st = _state()
-    slot = _default_slot(st)
-    team = st["teams"][str(slot)]
+def ep_player_release(pid, query, body):
+    """DELETE /player/<_id> (Skuad > Lepas, PlayerPoolItemListRenderer.onOkDeletePlayer; issue #44: the
+    player stayed): the card is gone for good, no EP back. The client says "{0} telah dilepas" on any
+    result true; the list drops the card through the reply's resources. Adopted upstream's handler:
+    a card in the 18-man squad, a club down to 18 players, or a rental card stays
+    (COMMON_PLAYER_INFO_REMOVE_NOTALLOWED). Our in_squad check covers starters AND subs; the client
+    moves a card to Tim Cadangan before releasing, so a squad player can never be deleted here.
+    method accepts a real DELETE or POST+_method (upstream), so both client forms work."""
+    try:
+        method = (json.loads(body or b"{}").get("_method") or REQUEST["method"]).upper()
+    except (ValueError, AttributeError):
+        method = REQUEST["method"]
+    if method != "DELETE":  # what the path got before
+        return (ep_empty if method == "GET" else ep_telemetry)(query, body)
+    st = _state(); slot = _default_slot(st); team = st["teams"][str(slot)]
     p = next((x for x in team["players"] if iid(x) == pid), None)
     if p is None:
         return _json({"result": False, "reason": "NO_SUCH_PLAYER"})
-    if in_squad(team, p):
-        return _json({"result": False, "reason": "TRANSFERMARKET_SELL_ERROR_FIRSTTEAM"})
+    if (in_squad(team, p) or len(team["players"]) <= 18
+            or p.get("contracttype") == "rental" or not rental_keeps(team)):  # Skuad Pinjaman
+        return _json({"result": False, "reason": "COMMON_PLAYER_INFO_REMOVE_NOTALLOWED"})
     remove_player(team, p)
     _save(st)
     return _json({"result": True, "resources": coach_me_resources(st, slot)})
+
+
+# --------------------------------------------------------------------------- #
+# Kontrak pemain (Tim > Manajemen pemain > Kontrak pemain, FO3's craft; issue #44: the tab was empty).
+# TeamManagementPlayerCraftTabPage lists GET /mixin/recipes {recipeid: recipe}, category "player"
+# only: {recipeid, category, materials [MATERIAL_PLAYER 0: {itemid, count} (the player's pieces),
+# MATERIAL_CONTRACT 1: {itemid, count}], result.normal {id: spid, grade, price}, money.ep (the fee)};
+# what I have comes from my items (CoachProxy.items, by itemid). "Kontrak" posts /mixin/<recipeid>
+# {materials: [{type "item", id: stack _id, count}]} and on {result: true, results: [{spid, grade}]}
+# shows the signed card (TeamManagementPlayerCraftPopupScreen). The super material (features
+# ...craft.material, materials[0].replace) is off. A piece is an item of type ITEM_PLAYER_CRAFT with
+# staticdata spid / enhance: Item saya leaves those out (CoachProxy.getShowItemInInventory).
+# Recipes (gamedata/craft.json, the admin page's Shop tab; issue #44: "Can we change the player list in
+# craft system?"): its players [spid] (one card a player, the first), or none = the `count` best Legend
+# players (TC_LEGENDS seasons, one card each, on the Market); each at +`grade` for `pieces` of his pieces,
+# one contract and `fee` of the card's price. Pieces come from the "Kotak player piece" item (CRAFT_BOX:
+# 1-3 pieces of a random recipe; Shop, match reward cards, daily rewards, the Bag...), the contract from
+# the Shop. A player taken off the list keeps his pieces (they count again if he comes back).
+# --------------------------------------------------------------------------- #
+CRAFT_CONTRACT, CRAFT_BOX = 970_000_000, 970_000_001  # icons: a signed sheet, a crate of balls
+CRAFT_PIECE = 971_000_000  # + player id: that player's pieces
+CRAFT_FILE = os.path.join(HERE, "gamedata", "craft.json")
+CRAFT_DEFAULT = {"players": [], "count": 30, "pieces": 10, "fee": 0.05, "grade": 1}
+CRAFT_BOX_EP = 5_000_000  # a paid Shop's box price at player prices x1
+
+
+def is_piece(itemid):
+    return CRAFT_PIECE < int(itemid) < CRAFT_PIECE + 1_000_000
+
+
+def craft_cfg():
+    """CRAFT_DEFAULT with gamedata/craft.json's settings (read at every use: a change counts from the
+    next request, the client's list from the next login)."""
+    try:
+        with open(CRAFT_FILE, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    return {**CRAFT_DEFAULT, **{k: v for k, v in (cfg if isinstance(cfg, dict) else {}).items() if k in CRAFT_DEFAULT}}
+
+
+def craft_cards():
+    """[(spid, player id, short name)] of the recipes, in the list's order (the default list: best first)."""
+    cfg = craft_cfg()
+    return _craft_cards(tuple(int(s) for s in cfg["players"]), int(cfg["count"]))
+
+
+@functools.lru_cache(maxsize=8)
+def _craft_cards(players, count):
+    with closing(_db()) as c:
+        if players:
+            q = "SELECT p.spid, p.playerid, n.short FROM players p JOIN namesind n ON n.playerid = p.playerid WHERE p.spid = ?"
+            rows = [r for r in (c.execute(q, (s,)).fetchone() for s in players) if r]
+        else:
+            rows = c.execute(f"""SELECT p.spid, p.playerid, n.short FROM players p JOIN namesind n ON n.playerid = p.playerid
+                                 WHERE p.spid / 1000000 IN ({_in(TC_LEGENDS)}) ORDER BY {POSOVR} DESC, p.spid""").fetchall()
+    market, seen, out = market_spids(), set(), []
+    for spid, pid, name in rows:
+        if (players or spid in market) and pid not in seen:
+            seen.add(pid)
+            out.append((spid, pid, name))
+    return out if players else out[:count]
+
+
+def craft_recipes():
+    """GET /mixin/recipes: {recipeid (the player id): recipe}."""
+    cfg, out = craft_cfg(), {}
+    for spid, pid, _ in craft_cards():
+        price = card_price(spid, cfg["grade"])
+        out[str(pid)] = {"recipeid": pid, "category": "player",
+                         "materials": [{"itemid": CRAFT_PIECE + pid, "count": cfg["pieces"]}, {"itemid": CRAFT_CONTRACT, "count": 1}],
+                         "result": {"normal": {"id": spid, "grade": cfg["grade"], "price": price}},
+                         "money": {"ep": sig3(price * cfg["fee"])}}
+    return out
+
+
+def piece_def(itemid):
+    """A piece's staticdata: the card of its recipe (else the player's best card), which a reward card
+    draws with a puzzle (RewardCardFront.setPuzzleData: spid, enhance)."""
+    pid = int(itemid) - CRAFT_PIECE
+    spid, name = next(((s, n) for s, p, n in craft_cards() if p == pid), (None, None))
+    if spid is None:
+        with closing(_db()) as c:
+            r = c.execute(f"SELECT p.spid FROM players p WHERE p.playerid = ? AND p.spid >= 1000000 ORDER BY {POSOVR} DESC",
+                          (pid,)).fetchone()
+        spid = r[0] if r else pid
+        name = card_name(spid)
+    cfg = craft_cfg()
+    return {"itemid": int(itemid), "productid": int(itemid), "name": f"Player piece {name}", "category": "USE",
+            "type": "ITEM_PLAYER_CRAFT", "unit": "COUNT", "itemicon": ITEMS[CRAFT_BOX][1], "stackable": True,
+            "spid": spid, "enhance": cfg["grade"],
+            "description": f"Kumpulkan {cfg['pieces']} untuk mengontrak {name} (Tim > Manajemen pemain > Kontrak pemain)."}
+
+
+def ep_mixin(rid, query, body):
+    """POST /mixin/<recipeid>: sign the recipe's card for my pieces of him, a contract and the fee (the
+    stacks counted are mine, whichever ids the request names) -> {result, results [{spid, grade}]} and
+    /coach/me (items, EP, players) for the list's counts."""
+    st = _state(); slot = _default_slot(st); coach = my_coach(st); team = st["teams"][str(slot)]
+    r = craft_recipes().get(str(rid))
+    if r is None:
+        return _json({"result": False, "reason": "CRAFTSYSTEM_ERROR_03"})
+    need = {m["itemid"]: m["count"] for m in r["materials"]}
+    have = {i["itemid"]: i for i in coach.get("items", []) if i["itemid"] in need}
+    if len(team["players"]) >= MAX_PLAYERS:
+        return _json({"result": False, "reason": "CRAFTSYSTEM_ERROR_01"})
+    if any(have.get(i, {}).get("remains", 0) < n for i, n in need.items()):
+        return _json({"result": False, "reason": "CRAFTSYSTEM_ERROR_02"})
+    if coach.get("ep", START_EP) < r["money"]["ep"]:
+        return _json({"result": False, "reason": "CRAFTSYSTEM_ERROR_05"})
+    for i, n in need.items():
+        have[i]["remains"] -= n
+        if not have[i]["remains"]:
+            coach["items"].remove(have[i])
+    add_ep(st, -r["money"]["ep"])
+    card = r["result"]["normal"]
+    add_player(team, card["id"], card["grade"])
+    _save(st)
+    return _json({"result": True, "results": [{"spid": card["id"], "grade": card["grade"]}],
+                  "resources": coach_me_resources(st, slot)})
 
 
 def ep_trade3_info(query, body):
@@ -5777,6 +5997,8 @@ def item_def(itemid):
         return use_item_def(itemid)
     if itemid in PACKAGES or itemid in MONTHLY:
         return package_def(itemid)
+    if is_piece(itemid):
+        return piece_def(itemid)
     name, f = PACKS[itemid]
     d = {"itemid": itemid, "productid": itemid, "name": name, "category": "PLAYERPACK",
          "type": "LEAGUE" if "league" in f else "POSITION" if "pos" in f else "CUSTOM",
@@ -5848,6 +6070,12 @@ ITEMS = {  # itemid: (name, icon, type, effect, description)
     # Player Growth's Reset button (any item of this type; icon drawn for this server)
     3003: ("Reset poin taktik", 9900200, "PLAYER_GROWTH_RESET", {},
            "Perkembangan pemain: kembalikan semua poin taktik yang dipakai satu pemain."),
+    # Kontrak pemain (issue #44): the contract it takes, and a box of pieces (its "Gunakan" opens it
+    # as any random box; pieces: how many of one recipe's player)
+    CRAFT_CONTRACT: ("Kontrak pemain", 119110705, "ITEM_USE_CRAFT", {},
+                     "Dipakai di Tim > Manajemen pemain > Kontrak pemain, bersama player piece dan EP."),
+    CRAFT_BOX: ("Kotak player piece", 120013101, "ITEM_LOTTERY", {"pieces": (1, 3)},
+                "Isi 1-3 player piece dari satu pemain legenda (untuk Kontrak pemain)."),
     # Upgrade 2.5 boost items (EnhanceControlPanel lists type ENHANCEMENT_BOOST; names from the
     # client's ENHANCEMENT_BOOST<id>; the cache has no icons of their own, 1000002 = green arrows)
     1000052: ("Enhancement Boost Gold", 1000002, "ENHANCEMENT_BOOST", {"boost": 0.15}, "Upgrade: peluang sukses +15%."),
@@ -5961,6 +6189,8 @@ def use_item_def(itemid, prizes=True):
             # none crashed every box at "Gunakan" (issue #12). A box among the prizes shows no prizes
             # of its own (no loop).
             **({"availables": [prize_item(p) for _, p in eff["prizes"]]} if prizes and "prizes" in eff else {}),
+            **({"availables": [{"itemid": CRAFT_PIECE + pid, "count": 1, "staticdata": piece_def(CRAFT_PIECE + pid)}
+                               for _, pid, _ in craft_cards()]} if prizes and "pieces" in eff else {}),
             "bunches": [{"bunch": n, "price": product_price(itemid, n)} for n in PACK_BUNCHES]}
 
 
@@ -6088,6 +6318,7 @@ def pack_to(entry):
 def item_from(v):
     t = v["type"]
     eff = ({"ep": tuple(int(x) for x in v["ep"])} if t == "EP_LOTTERY"
+           else {"pieces": tuple(int(x) for x in v["pieces"])} if t == "ITEM_LOTTERY" and v.get("pieces")  # CRAFT_BOX
            else {"prizes": [(int(w), ("ep", int(p["ep"])) if isinstance(p, dict) else int(p)) for w, p in v["prizes"]]}
            if t == "ITEM_LOTTERY" else {"boost": float(v["boost"])} if t == "ENHANCEMENT_BOOST"
            else {k: int(v[k]) for k in ("exp", "lv", "season") if v.get(k)} if t == "PLAYER_EXP_CAPSULE"
@@ -6174,7 +6405,7 @@ def product_price(itemid, n):
 # "Gunakan poin" takes at +9 for the same chance (Silver +10% = 100 points).
 ES_EP = 1000  # an upgrade point
 EXP_EP = 10  # a point of a player's EXP (LV.1 -> LV.23 takes 25,300)
-CHANGE_EP = {"COACHNAME_CHANGE": 100_000, "TEAM_CHANGE": 300_000, "PLAYER_GROWTH_RESET": 200_000}
+CHANGE_EP = {"COACHNAME_CHANGE": 100_000, "TEAM_CHANGE": 300_000, "PLAYER_GROWTH_RESET": 200_000, "ITEM_USE_CRAFT": 1_000_000}
 
 
 def shop_worth(itemid, depth=0):
@@ -6201,6 +6432,8 @@ def shop_worth(itemid, depth=0):
             return eff["exp"] * EXP_EP * ECONOMY["players"]
         if typ in CHANGE_EP:
             return CHANGE_EP[typ] * ECONOMY["players"]
+        if "pieces" in eff:
+            return CRAFT_BOX_EP * ECONOMY["players"]
         if typ == "LEAGUE_SIMULATION":  # a won match, its reward card, its share of the season's prizes
             cfg = match_reward_cfg()
             cards = [(w, p["ep"] if isinstance(p, dict) else worth(p)) for w, p in cfg["cards"]
@@ -6281,7 +6514,8 @@ def coach_items(st, slot, where="items"):
     coach = next(c for c in st["coaches"] if c["slot"] == slot)
     return [{"_id": i["_id"], "id": i["_id"], "itemid": i["itemid"], "remains": i["remains"], "count": i["remains"],
              "expireable": True, "expired": False, "staticdata": item_def(i["itemid"])}
-            for i in coach.get(where, []) if i["itemid"] in PACKS or i["itemid"] in ITEMS] + [LR_TICKET_ITEM] * (where == "items")
+            for i in coach.get(where, []) if i["itemid"] in PACKS or i["itemid"] in ITEMS or is_piece(i["itemid"])] \
+        + [LR_TICKET_ITEM] * (where == "items")
 
 
 def ep_shop_purchase(query, body):
@@ -6328,13 +6562,19 @@ def ep_shop_purchase(query, body):
 def use_item(st, slot, coach, it, req):
     """/item/<_id>/use for a USE item (see ITEMS): its effect, one used up."""
     _, _, typ, eff, _ = ITEMS[it["itemid"]]
-    if typ in ("ENHANCEMENT_BOOST", "LEAGUE_SIMULATION"):  # spent by the Upgrade tab / Liga's Simulasi, not by "Gunakan"
+    if typ in ("ENHANCEMENT_BOOST", "LEAGUE_SIMULATION", "ITEM_USE_CRAFT"):  # spent by Upgrade / Simulasi / Kontrak pemain
         return {"result": False, "reason": "ITEM_USE_ERROR"}
     out = {"result": True}
     if typ == "EP_LOTTERY":  # lower amounts more likely
         lo, hi = eff["ep"]
         out["ep"] = lo if lo == hi else max(lo, round(random.triangular(lo, hi, lo), -4))
         add_ep(st, out["ep"])
+    elif typ == "ITEM_LOTTERY" and "pieces" in eff:  # Kotak player piece: pieces of one recipe's player
+        if not craft_cards():
+            return {"result": False, "reason": "ITEM_USE_ERROR"}
+        piece, n = CRAFT_PIECE + random.choice(craft_cards())[1], random.randint(*eff["pieces"])
+        inventory_add(coach, piece, n)
+        out["item"] = {"itemid": piece, "count": n, "staticdata": piece_def(piece)}
     elif typ == "ITEM_LOTTERY":
         prize = random.choices([p for _, p in eff["prizes"]], [w for w, _ in eff["prizes"]])[0]
         if isinstance(prize, tuple):
@@ -6462,7 +6702,8 @@ def ep_static_item(query, body):
             ids.append(int(i))
         except (TypeError, ValueError):
             pass
-    return _json({str(i): item_def(i) for i in ids if i in (EP_ITEM, ES_ITEM) or i in PACKS or i in ITEMS or i in PACKAGES})
+    return _json({str(i): item_def(i) for i in ids if i in (EP_ITEM, ES_ITEM) or i in PACKS or i in ITEMS or i in PACKAGES
+                  or is_piece(i)})
 
 
 # --------------------------------------------------------------------------- #
@@ -7589,7 +7830,7 @@ def ep_itemnames(query, body):
     """GET /static/db/ITEMNAMES {itemid: {<language>: name}}: the reward panels' (and Upgrade's) item
     names. The client reads name[Localization.LOCALE] (= ep_locale's language), so every language
     code gets one (issue #36: the Vietnamese pack's "vie" showed "undefined" and a UI error)."""
-    ids = [EP_ITEM, ES_ITEM, *PACKS, *ITEMS, *PACKAGES, *MONTHLY]
+    ids = [EP_ITEM, ES_ITEM, *PACKS, *ITEMS, *PACKAGES, *MONTHLY, *(CRAFT_PIECE + pid for _, pid, _ in craft_cards())]
     return _json({str(i): dict.fromkeys(("kor", "eng", "chi", "vie", "tha", "ind", "jpn"), item_def(i)["name"]) for i in ids})
 
 
@@ -7616,6 +7857,8 @@ def gp_shop_list():
     for itemid, gp in gp_shop_prices().items():
         e = shop_entry(itemid, "GPSHOP", GP_SHOPID + itemid)
         e["product"]["staticdata"]["bunches"] = [{"bunch": 1, "price": gp}]
+        # the reward box's picture; bundleicon is read only there and by the Shop's tiles (TileList)
+        e["product"]["staticdata"]["bundleicon"] = f"{QUEST_ICON}{e['product']['staticdata']['bundleicon']}"
         out.append(e)
     return out
 
@@ -7867,9 +8110,9 @@ def vm_play(vm, sid, d, first, joined=None, hour=None):
 def vm_thirds():
     """Clubs by strength for a manager's club: a beginner gets one from the bottom third of a
     league, intermediate the middle, advanced the top (club_index lists each league's clubs
-    strongest first)."""
+    strongest first). all_clubs, so that a club without a kit only moves its own managers (vm_make)."""
     thirds = ([], [], [])
-    for _, leagues in club_index():
+    for _, leagues in all_clubs():
         for lid, teams in leagues:
             if lid != gen_teams.NATIONAL_LEAGUE:
                 for k, t in enumerate(teams):
@@ -7881,14 +8124,16 @@ def vm_make(rnd, n, name, tier, played=True):
     """Manager n (id vm<n>) of tier `tier` (VM_TIERS), drawn from rnd. played: this season's
     record so far (the first crowd's), else none (a newcomer)."""
     _, grades, levels, ratings = VM_TIERS[tier]
-    thirds = vm_thirds()
+    pool = vm_thirds()[tier] or vm_thirds()[0]
+    # a club without a kit: the next one of its third that has one (no extra draw: the rest stays)
+    kit = lambda t: next((c for c in pool[pool.index(t):] + pool if has_kit(c)), t)
     base = rnd.randint(*ratings)
     elo = [max(1000, base + rnd.randint(-40, 40)) for _ in range(LADDER_COUNT)]
     games = [rnd.randint(10, 60) * (tier + 1) if played else 0 for _ in range(LADDER_COUNT)]
     wins = [round(g * min(0.8, 0.35 + (e - 1000) / 2000)) for g, e in zip(games, elo)]
     forfeits = [rnd.randint(0, g // 25) for g in games]
     return {"_id": f"vm{n:04d}", "name": name, "level": rnd.randint(*levels),
-            "teamid": rnd.choice(thirds[tier] or thirds[0]), "grade": rnd.randint(*grades),
+            "teamid": kit(rnd.choice(pool)), "grade": rnd.randint(*grades),
             "elo": elo, "wins": wins, "forfeits": forfeits,
             "losses": [g - w - f for g, w, f in zip(games, wins, forfeits)]}
 
@@ -8549,7 +8794,7 @@ def ladder_index(room_type):
 def room_kind(room_type):
     t = str(room_type)
     return ("ladder" if "ladder" in t else "koth" if t == "esports2" else "exhibition" if t == "pvp_exhibition"
-            else "vscom" if t.startswith("pve") else "friendly")
+            else "boxing" if t.endswith("_boxingday") else "vscom" if t.startswith("pve") else "friendly")
 
 
 def room_ai_team(room):
@@ -8944,7 +9189,7 @@ def ep_room_back(query, body):
     if room:
         room.update(stage="room", matchmaking=None, search=None)
         room["side"]["left"]["ready"] = False
-        if room_kind(room["type"]) in ("ladder", "koth") or room["type"] == "pvp_random":
+        if room_kind(room["type"]) in ("ladder", "koth", "boxing") or room["type"] == "pvp_random":
             room["side"]["right"]["players"] = []
         _save(st)
         res.append({"uri": f"/room/{room['roomid']}", "body": room})
@@ -8986,6 +9231,10 @@ def ladder_match(st, room):
     rating; a friendly against the one invited or a near one; vs COM against the room's AI club
     (room_kind)."""
     i, kind = ladder_index(room["type"]), room_kind(room["type"])
+    run = boxing_room_run(st, room) if kind == "boxing" else None
+    arena = bool(run) and BOXING[run["bid"]]["type"] == "arena"
+    if kind == "boxing" and not (run and run["state"] == "playing" and (run["teamid"] or not arena)):
+        kind = "friendly"  # no run to play: an ordinary match
     me = coach_me(st, _default_slot(st)); teamid = me["teamid"]
     user = {"id": me["id"], "name": me["name"], "levelinfo": me["levelinfo"]}
     mine = match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1])
@@ -9003,6 +9252,25 @@ def ladder_match(st, room):
         theirs["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
         mine["team"]["teamcolors"] = []
         match = new_match("League_2_league", mine, theirs)
+    elif kind == "boxing" and not arena:  # Survival: my own squad against a manager, stronger as the streak grows
+        vm = premier_opponent(run, len(run["matches"]) + 1)
+        match = new_match("League_2_league", mine, vm_side(vm))
+        away, grade = vm["teamid"], arena_clubs().get(vm["teamid"], 0)
+        mine["players"][0]["winstreak"], match["side"]["right"]["players"][0]["winstreak"] = len(run["matches"]), 0
+    elif kind == "boxing":  # Arena: the run's club against its next opponent, each at its own squad
+        lt = run["teamid"]
+        away, grade, vm = arena_opponent(run, len(run["matches"]) + 1)
+        mine = match_side(roster_team(lt), lt, user, [default_tactic(0)])
+        theirs = match_side(roster_team(away), away, tactics=[style_tactic(vm_style(vm))])
+        theirs["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
+        mine["team"]["teamcolors"] = []
+        match = new_match("League_2_league", mine, theirs)
+        # the squad and setting screens of this mode (setBoxingdayInfo) show each side's first user's
+        # winstreak and, with gradebonus.<my side> > 0, the "Break rank" line: the bonus at stake
+        streak = next((k for k, m in enumerate(reversed(run["matches"])) if m["res"] <= 0), len(run["matches"]))
+        mine["players"][0]["winstreak"], theirs["players"][0]["winstreak"] = streak, 0
+        stake = arena_ep(ARENA_WIN_EP[len(run["matches"])] * arena_factor(run["grade"]))
+        match["gradebonus"] = {"left": nice_price(stake * ARENA_BREAK * max(0, grade - run["grade"])), "right": 0}
     else:
         guest = room["side"]["right"]["players"] if kind == "friendly" else []
         vm = (vm_by_id(guest[0]["id"]) if guest else None) or (koth_opponent(st) if kind == "koth" else ladder_opponent(st, i))
@@ -9010,8 +9278,14 @@ def ladder_match(st, room):
         match = new_match("League_2_league_MGR" if i == 3 else "League_2_league", mine, vm_side(vm))
         away = vm["teamid"]
     apply_prematch(st, match)  # the game setting screen's stadium / time / weather / length steppers
+    if kind in ("ladder", "koth") or kind == "boxing" and not arena:
+        # a level score goes to extra time, then penalties (Enums.DRAWMODE_EXTRATIME; native end rule
+        # 9: the half-end check plays two extra halves and a shootout if still level). The shootout
+        # comes back as matchStats home/away.shootout (ladder_record / koth_record count it)
+        match["gamesettings"]["drawMode"] = 1
     # Liga levels 10..24 by his rating; vs COM the picker's 0..4 (Amateur..Legendary, the game's own)
     match["gamesettings"]["difficulty"] = (max(0, min(4, int(room["AI"]["index"].get("difficulty") or 0))) if kind == "vscom"
+                                           else boxing_level(run) if kind == "boxing"
                                            else 10 + min(14, (vm["elo"][i] - LADDER_START) // 55))
     match["leagueparam"] = {"matchtype": "ladder" if kind == "ladder" else "friendly", "round": 0, "home": teamid,
                             "away": away, "leagueid": 0}
@@ -9023,7 +9297,8 @@ def ladder_match(st, room):
     # "name" as strings (jsoncpp asCString crashes on a missing one), "privateip" as a list and,
     # for ladder types, summary.ladderelo as the 5 ratings (the manager one is ladderelo[len - 2]).
     match["type"] = {"ladder": "Ladder_MGR_PvP_1v1" if i == 3 else "Ladder_PvP_1v1", "friendly": "Friendly_PvP_1v1",
-                     "vscom": "Friendly_PvE_1v1", "koth": "Regional_League", "exhibition": "Exhibition_PvP"}[kind]
+                     "vscom": "Friendly_PvE_1v1", "koth": "Regional_League", "exhibition": "Exhibition_PvP",
+                     "boxing": "Boxing_PvP"}[kind]
     match["id"] = str(int(time.time()) % 1000000000)  # relaySessionInfo.matchid = parseInt(resourceId)
     match["relayServer"] = {"address": "127.0.0.1:28010", "forceRelay": True}  # read, never contacted
     for p in match["side"]["left"]["players"]:
@@ -9047,7 +9322,8 @@ def ladder_match(st, room):
     st["match"] = match
     st["ladder_pending"] = {"id": match["id"], "index": i, "opponent": vm["_id"] if vm else None, "kind": kind,
                             "teamid": away, "record": {"vscom": "vscom", "koth": "koth", "exhibition": "exhibition"}.get(
-                                kind, "quick" if room["type"] == "pvp_random" else "custom")}
+                                kind, "quick" if room["type"] == "pvp_random" else "custom"),
+                            **({"grade": grade, "boxingid": run["bid"], "club": arena} if kind == "boxing" else {})}
     VM_CHAT_AFTER.clear()  # a result whose Rank screen never came back is not said on a later one
     room["side"]["right"]["players"] = [room_vm(vm)] if vm else []
     room.update(stage="matched", search=None, matchmaking={"resources": [{"uri": f"/match/{match['id']}", "body": match}]})
@@ -9064,6 +9340,8 @@ def ladder_result(st, mid, req):
     if p.get("kind") == "exhibition":  # he played the club he picked
         vm = {**vm, "teamid": p["teamid"]}
         exhibition_played(st, 1)
+    if p.get("kind") == "boxing":  # an Arena's club under his name
+        vm = {**vm, "teamid": p["teamid"]}
     h, a = req.get("home") or {}, req.get("away") or {}
     mine, theirs = int(h.get("score") or 0), int(a.get("score") or 0)
     sh, sa = int(h.get("shootout") or 0), int(a.get("shootout") or 0)
@@ -9075,12 +9353,14 @@ def ladder_result(st, mid, req):
         old, new, streak = koth_record(st, vm, mine, theirs, sh, sa)
         if (st.get("match") or {}).get("id") == mid and "reward" in st["match"]:  # the reward screen's "Poin Divisi"
             st["match"]["reward"].update(preveloinfo={"elo": old}, eloinfo={"elo": new, "streak": streak, "goaldiff": mine - theirs})
+    elif p["kind"] == "boxing":
+        boxing_record(st, p, mine, theirs, sh, sa)
     else:
         friendly_record(st, p, vm, mine, theirs, sh, sa)
     st.pop("ladder_pending")
     VM_CHAT.pop(mid, None)
     if "_id" in vm:  # his word on it once I am back on the Rank screen (vm_say_result)
-        VM_CHAT_AFTER["last"] = {"vm": vm["_id"], "outcome": "win" if theirs > mine else "loss" if mine > theirs else "draw"}
+        VM_CHAT_AFTER["last"] = {"vm": vm["_id"], "outcome": "win" if (theirs, sa) > (mine, sh) else "loss" if (mine, sh) > (theirs, sa) else "draw"}
     if st.get("room"):
         st["room"].update(stage="room", matchmaking=None)
         if "ladder" in st["room"]:
@@ -9315,7 +9595,7 @@ def vm_say_result():
 # and cheer my results. The week's club points give their boosts to my match rewards, and my own
 # points of a day (CLUB_DAY_GOAL) pay CLUB_DAY_REWARD EP to the Bag.
 # Left out: the club facility and club ranking (their features are off in account_base.json),
-# club matches (PvP rooms) and emblems (the default crest shows).
+# club matches (PvP rooms). Emblems: see club_emblems.
 # --------------------------------------------------------------------------- #
 CLUB_FEE, CLUB_EXPAND_FEE = 10000, 5000  # EP: founding a club; one expansion
 CLUB_LIMIT, CLUB_EXPAND, CLUB_LIMIT_MAX = 30, 10, 60  # members: a new club, one expansion, at most
@@ -9642,12 +9922,12 @@ def ep_club_message(query, body):
     return _json({"result": True})
 
 
-def club_after_match(st, gf, ga, act):
+def club_after_match(st, won, act):
     """A match of mine just ended: its activity points, and my club cheers the result."""
     if not st.get("club"):
         return
     club_earn(st, act, {"LEAGUE": "Match_League_league", "CUP": "Match_Cup_PvE"}.get(act, "Match_general"))
-    club_chat_reply(st, "win" if gf > ga else "loss" if gf < ga else "draw", 8, odds=(0.7, 0.2))
+    club_chat_reply(st, ("loss", "draw", "win")[won + 1], 8, odds=(0.7, 0.2))
 
 
 # Global chat (user: "global chat belum ada"): the Chatting window's Channel tab. ChattingController
@@ -10108,6 +10388,7 @@ def ep_club_settings(what, value, query, body):
         c["skipjudgement"] = value == "true"
     elif what == "color" and isinstance(req.get("color"), int):
         c["color"] = req["color"]
+        messenger_push("/club/me/settings/emblem/latest", {"clubid": c["_id"]})  # its emblem follows (club_emblems)
     return club_reply(st)
 
 
@@ -10203,6 +10484,150 @@ def ep_club_record(what, query, body):
             {"clubid": c["_id"], "clubname": c["name"], "level": club_level(club_points(st, c, None)[0])[0], "rank": i + 1,
              "wins": 0, "forfeitwins": 0, "totalwins": 0, "totalforfeitwins": 0, "total": 0, "wp": 0} for i, c in enumerate(clubs)]})
     return _json({"month": month, "opponentrecords": [], "recentmatches": []})
+
+
+# Club emblems (user: "lanjutkan fitur selanjutnya", after the loan squad: the clubs' own crests).
+# ExternalAssetLoaderUtil.loadClubEmblem asks GET /club/<id>/emblem/small|medium|large.png (on
+# Module.server, not the CDN) for every club a screen shows; the original game's files in the
+# client's _cache/club/<id>/emblem are 20, 50 and 100 px RGBA PNGs. The request got {} (the client
+# kept that as the picture, so the default crest showed). Now every club has an emblem of its own,
+# drawn here without an image library: a shield, roundel or pennant in the club's colour with one
+# of ten fields and a charge, all drawn from the club's id (emblem_design), so a club keeps its
+# emblem and my own club's follows the colour picked in Klub > Manajemen: that save pushes
+# /club/me/settings/emblem/latest {clubid}, on which the client drops its cached files
+# (CoachProxy "ClubEmblemInvalidator") and loads them again.
+EMBLEM_PX = {"small": 20, "medium": 50, "large": 100}
+EMBLEM_MASTER = 200  # drawn at this size, then averaged down to each file's
+EMBLEM_INNER = 0.86  # the field inside the border, as a share of the whole
+EMBLEM_SHAPES, EMBLEM_FIELDS, EMBLEM_CHARGES = 3, 10, 5
+EMBLEM_STAR = [(0.5 + r * math.sin(i * math.pi / 5), 0.47 - r * math.cos(i * math.pi / 5))
+               for i in range(10) for r in [0.2 if i % 2 == 0 else 0.085]]
+
+
+def png_rgba(px, w, h):
+    """An 8-bit RGBA PNG of the pixel bytes px (rows from the top)."""
+    chunk = lambda k, c: struct.pack(">I", len(c)) + k + c + struct.pack(">I", zlib.crc32(k + c))
+    raw = b"".join(b"\0" + px[y * w * 4:(y + 1) * w * 4] for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def emblem_design(cid, color):
+    """(shape, field, charge, (colour, second, border, charge colour)) of a club's emblem."""
+    r = random.Random(vmseed(f"emblem/{cid}"))
+    a = (color >> 16 & 255, color >> 8 & 255, color & 255)
+    light = (a[0] * 299 + a[1] * 587 + a[2] * 114) // 1000 >= 150
+    second = (24, 32, 44) if light else (240, 240, 240)
+    gold = (242, 194, 48)
+    return (r.randrange(EMBLEM_SHAPES), r.randrange(EMBLEM_FIELDS), r.randrange(EMBLEM_CHARGES),
+            (a, second, tuple(v * 45 // 100 for v in a), gold if sum(abs(x - y) for x, y in zip(a, gold)) > 150 else second))
+
+
+def emblem_in(shape, x, y):
+    """Is (x, y) of the unit square inside the outline: 0 shield, 1 roundel, 2 pennant."""
+    if shape == 1:
+        return (x - 0.5) ** 2 + (y - 0.5) ** 2 <= 0.2116
+    if not 0.04 <= y <= 0.96:
+        return False
+    if shape == 0:
+        half = 0.43 if y <= 0.5 else 0.43 * max(0.0, 1 - ((y - 0.5) / 0.46) ** 2) ** 0.5
+    else:
+        half = 0.43 if y <= 0.34 else 0.43 * (1 - ((y - 0.34) / 0.62) ** 1.8)
+    return abs(x - 0.5) <= half
+
+
+def emblem_charge(charge, u, v, grow=1.0):
+    """Is (u, v) on the charge (1 disc, 2 star, 3 lozenge, 4 ring), scaled by grow about its centre."""
+    u, v = 0.5 + (u - 0.5) / grow, 0.47 + (v - 0.47) / grow
+    d = (u - 0.5) ** 2 + (v - 0.47) ** 2
+    if charge == 1:
+        return d <= 0.0225
+    if charge == 3:
+        return abs(u - 0.5) / 0.13 + abs(v - 0.47) / 0.19 <= 1
+    if charge == 4:
+        return 0.0121 <= d <= 0.03
+    if charge == 2 and d <= 0.04:
+        hit, pts = False, EMBLEM_STAR
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+            if (y1 > v) != (y2 > v) and u < x1 + (v - y1) * (x2 - x1) / (y2 - y1):
+                hit = not hit
+        return hit
+    return False
+
+
+def emblem_field(field, u, v):
+    """Is (u, v) of the field in its second colour."""
+    if field == 1:
+        return int(u * 5) % 2 == 1  # pales
+    if field == 2:
+        return 0.37 <= v <= 0.6  # a band across
+    if field == 3:
+        return abs(u - v) <= 0.13  # a bend
+    if field == 4:
+        return u >= 0.5  # halves
+    if field == 5:
+        return (u < 0.5) != (v < 0.47)  # quarters
+    if field == 6:
+        return abs(v - 0.3 - abs(u - 0.5) * 0.9) <= 0.09  # a chevron
+    if field == 7:
+        return abs(u - 0.5) <= 0.085 or abs(v - 0.42) <= 0.085  # a cross
+    if field == 8:
+        return int(v * 6) % 2 == 1  # hoops
+    if field == 9:
+        return v <= 0.32  # a chief
+    return False
+
+
+@functools.lru_cache(maxsize=256)
+def club_emblems(cid, color):
+    """{size: PNG bytes} of a club's emblem in its colour (kept: a drawing takes about 0.1 s)."""
+    shape, field, charge, (a, second, border, cc) = emblem_design(cid, color)
+    n, k = EMBLEM_MASTER, 1 / EMBLEM_INNER
+    master = []  # premultiplied (r, g, b, alpha 0|1) per sample
+    for j in range(n):
+        y = (j + 0.5) / n
+        v = 0.5 + (y - 0.5) * k
+        for i in range(n):
+            x = (i + 0.5) / n
+            if not emblem_in(shape, x, y):
+                master.append(None)
+                continue
+            u = 0.5 + (x - 0.5) * k
+            if not emblem_in(shape, u, v):
+                master.append(border)
+            elif charge and emblem_charge(charge, u, v):
+                master.append(cc)
+            elif charge and emblem_charge(charge, u, v, 1.22):
+                master.append(border)
+            else:
+                master.append(second if emblem_field(field, u, v) else a)
+    out = {}
+    for size, px in EMBLEM_PX.items():
+        f, buf = n // px, bytearray()
+        for j in range(px):
+            for i in range(px):
+                cells = [master[(j * f + dj) * n + i * f + di] for dj in range(f) for di in range(f)]
+                hit = [c for c in cells if c is not None]
+                if hit:
+                    buf += bytes(sum(c[ch] for c in hit) // len(hit) for ch in range(3)) + bytes([255 * len(hit) // len(cells)])
+                else:
+                    buf += b"\0\0\0\0"
+        out[size] = png_rgba(bytes(buf), px, px)
+    return out
+
+
+def club_colour(st, cid):
+    """The colour of club cid (mine or an AI club), None for no such club."""
+    mine = st.get("club") or {}
+    if not mine.get("ai") and cid == mine.get("_id"):
+        return mine.get("color", CLUB_COLORS[0])
+    return (ai_clubs_now().get(cid) or {}).get("color")
+
+
+def ep_club_emblem(cid, size, query, body):
+    """GET /club/<id>/emblem/small|medium|large.png."""
+    color = club_colour(_state(), cid)
+    return ep_empty(query, body) if color is None else ("image/png", club_emblems(cid, color)[size])
 
 
 def club_id(st):
@@ -10627,8 +11052,9 @@ ROUTES = [
     (re.compile(r"/lockerroom/(\w+)/jersey"), ep_lockerroom_jersey),
     (re.compile(r"/static/info/authentic/team/(licensed|all)/(\d+)"), ep_authentic_team),
     (re.compile(r"/static/info/team/summary/(\d+)"), ep_team_summary),
-    (re.compile(r"/player/(\w+)"), ep_player_delete),
     (re.compile(r"/player/(\w+)/move/(firstteam|secondteam)"), ep_player_move),
+    (re.compile(r"/player/(\w+)"), ep_player_release),
+    (re.compile(r"/mixin/(\w+)"), ep_mixin),  # (/mixin/recipes: ENDPOINTS, matched first)
     (re.compile(r"/player/(\w+)/extra/growth"), ep_player_growth),
     (re.compile(r"/player/(\w+)/enhance/(\w+)/preview"), ep_enhance_preview),
     (re.compile(r"/player/(\w+)/enhance2\.5/(\w+)/preview/(\d)/(-?\d+)/(-?\d+)"), ep_enhance25_preview),
@@ -10704,6 +11130,7 @@ ROUTES = [
     (re.compile(r"/club/me/join/(\w+)"), ep_club_request), (re.compile(r"/club/me/expand/(\d+)"), ep_club_expand),
     (re.compile(r"/club/me/settings/(description|news|allowjoin|skipjudgement|color)(?:/(\w+))?"), ep_club_settings),
     (re.compile(r"/club/me/post/(\w*)"), ep_club_post), (re.compile(r"/club/record/(\w+)"), ep_club_record),
+    (re.compile(r"/club/(\w+)/emblem/(small|medium|large)\.png"), ep_club_emblem),
     (re.compile(r"/club/(\w+)/join"), ep_club_join), (re.compile(r"/club/(\w+)"), ep_club_get),
 ]
 
@@ -10728,6 +11155,7 @@ ENDPOINTS = {
 }
 ENDPOINTS["/contact/list"] = ep_contact_list
 ENDPOINTS["/stadium/list"] = ep_stadium_list  # before the /stadium/<id> route
+ENDPOINTS["/mixin/recipes"] = lambda q, b: _json(craft_recipes())  # Kontrak pemain's list (before /mixin/<id>)
 ENDPOINTS.update({"/ladder/reward": ep_ladder_reward, "/ladder/reward/info": lambda q, b: _json(ladder_rewards())})
 ENDPOINTS.update({"/ladder/leaderboard": ep_ladder_leaderboard, "/ladder/friends/info": ep_ladder_friends,
                   "/ladder/my/info": ep_ladder_my_info, "/ladder/season/info": ep_ladder_season_info,
@@ -11043,6 +11471,693 @@ ENDPOINTS.update({
     "/items/itemtodepot": ep_item_to_depot, "/item/depot": ep_item_depot,
     "/players/trade/proposal/resend": lambda q, b: _json({"result": False, "reason": "NOT_SUPPORTED_REQUEST"}),
 })
+
+
+# --------------------------------------------------------------------------- #
+# Skuad Pinjaman (user: "Pinjam Pemain"): the loan squad event of Tim's menu (LoanSquadScreen;
+# LoanSquadController / LoanSquadProxy in data/ui/libs/Module.big, its rows OnLoan*ItemRenderer in
+# components/ScrollingList.big). FO3 ID shipped the screen without the event: MenuScreen shows the
+# button only while GET /rentalplayer/squad has `target`, and both of its requests got {}.
+#   GET /static/db/RENTALPLAYER {formations {<id>: {formationname, position<i>, offset<i>x|y}},
+#     config {scout {point: what a transfer costs}, search {grade: the candidates' top grade}}}
+#   GET /rentalplayer/squad {target, startdate, enddate (yyyymmdd: periodStr cuts them with
+#     substr), scoutpoint, squadvalue (the limit), completed, formationid, players [the 11 of a
+#     confirmed squad in slot order, playerid = the card]}
+#   GET /rentalplayer/squad/proposal/<formationid> {players [11, slot order]}: the squad a
+#     formation opens with (and "Reset")
+#   GET /rentalplayer/search/<FW|MF|DF|GK>/<grade> {players}: who may take the clicked slot
+#   POST /rentalplayer/squad {formationid, players [{spid, grade}]} -> {result, formationId,
+#     resources [{uri, body: the card}]}: the screen takes every resource for one of the 11 cards,
+#     so /coach/me cannot ride along; the cards reach CoachProxy by a push (coach_cards_push)
+#   PUT /rentalplayer/<card id> -> {result, scoutpoint, price}: "Transfer", the card stays
+# Rows are the Market's ({spid, expandme, grade, price}). A rented card has contracttype "rental":
+# the client draws its grade with the loan icon and keeps it out of the sale, upgrade and trade
+# lists (TransferSaleTabPage, TeamManagementPlayerEnhancementTabPage); "normal" once transferred.
+# The original's numbers are lost; these are the server's own. A season is the WIB month. The
+# squad may be worth eleven cards rated RENTAL_BUDGET[0] at +RENTAL_BUDGET[1] (so it follows the
+# Ekonomi tab's player prices), one card at most RENTAL_SHARE of that. A confirmed squad joins Tim
+# inti until the month ends, then the cards leave (rental_expire; the game's own tooltip said
+# "reset ke grade 0": LANG_FIXES words it as it is here). A live match of mine pays scout points
+# (RENTAL_POINTS) and RENTAL_COST of them make a rented card mine for good, marked "loan": no
+# sale, trade or use as upgrade material (card_bound), or a month's squad would be EP (its cards
+# are worth far more than a club earns). While cards are rented the club keeps 18 of its own
+# (rental_keeps), so the month's end never leaves it short of players.
+# --------------------------------------------------------------------------- #
+RENTAL_GRADE_MAX = 5  # config.search.grade: candidates come at +1..+5
+RENTAL_COST = 100  # config.scout.point: scout points of one transfer
+RENTAL_POINTS = (0, 1, 3)  # scout points of a live match of mine: loss, draw, win
+RENTAL_BUDGET = (86, 3)  # the squad value limit: eleven cards of this rating at this grade
+RENTAL_SHARE = 0.35  # of the limit: the dearest candidate
+RENTAL_MIN_OVR = 70  # candidates' lowest rating
+RENTAL_ROWS = 8  # candidates per rating (of a line, in a season)
+RENTAL_LINE = {i: line for line, r in LINES.items() for i in r}  # Enums.PLAYERPOSITION -> GK|DF|MF|FW
+
+
+def rental_season(t=None):
+    """(sid, first day, last day) of the loan season, the WIB month; the days as yyyymmdd."""
+    y, mo = time.gmtime((time.time() if t is None else t) + WIB)[:2]
+    return y * 100 + mo, y * 10000 + mo * 100 + 1, y * 10000 + mo * 100 + calendar.monthrange(y, mo)[1]
+
+
+def rental_price(ovr, grade):
+    """card_price of any card with that rating."""
+    return sig3(stat_price(ovr) * GRADE_PRICE[grade] * ECONOMY["players"])
+
+
+def rental_limit():
+    return nice_ceil(11 * rental_price(*RENTAL_BUDGET))  # never under the eleven cards it stands for
+
+
+@functools.lru_cache(maxsize=None)
+def rental_pool():
+    """{line: {rating: [(spid, position)]}}: the Market's cards rated RENTAL_MIN_OVR or more, by
+    the line and the rating of their first position."""
+    with closing(_db()) as c:
+        pos = dict(c.execute("SELECT spid, preferredposition1 FROM players WHERE spid >= 1000000"))
+    spids = sorted(s for s in market_spids() if pos.get(s) in RENTAL_LINE)
+    pool = {line: {} for line in LINES}
+    for s, ovr in card_ovrs(spids).items():
+        if ovr >= RENTAL_MIN_OVR:
+            pool[RENTAL_LINE[pos[s]]].setdefault(ovr, []).append((s, pos[s]))
+    return pool
+
+
+def rental_formations():
+    """{formationid: entry} of the client's common formations (formation_table)."""
+    return {e["formationid"]: e for e in formation_table()["common"]}
+
+
+def rental_row(spid, grade):
+    return {"spid": int(spid), "expandme": "player", "grade": int(grade), "price": card_price(spid, grade)}
+
+
+def rental_candidates(line, grade, sid=None):
+    """A line's candidates at one grade: RENTAL_ROWS cards of every rating a slot can pay, drawn
+    for the season (the same cards at every grade)."""
+    sid = sid or rental_season()[0]
+    cap, out = rental_limit() * RENTAL_SHARE, []
+    for ovr, cards in sorted(rental_pool().get(line, {}).items(), reverse=True):
+        if rental_price(ovr, grade) <= cap:
+            picks = random.Random(f"{sid}/{line}/{ovr}").sample(cards, min(RENTAL_ROWS, len(cards)))
+            out += [rental_row(s, grade) for s, _ in picks]
+    return out
+
+
+def rental_proposal(fid, sid=None):
+    """Eleven cards for a formation at the budget's grade, drawn for the season: every slot gets
+    a card of its position (else of its line) at the best rating a share of 1/11 of the limit
+    pays, no player twice. [] for an unknown formation (or no player database)."""
+    form = rental_formations().get(int(fid))
+    if form is None:
+        return []
+    rng = random.Random(f"{sid or rental_season()[0]}/{fid}")
+    grade, share, pool, taken, out = RENTAL_BUDGET[1], rental_limit() / 11, rental_pool(), set(), []
+    for pos in form["positions"]:
+        cards = pool[RENTAL_LINE.get(pos, "MF")]
+        ovrs = [o for o in sorted(cards, reverse=True) if rental_price(o, grade) <= share] or sorted(cards)[:1]
+        pick = None
+        for exact, tiers in ((True, ovrs[:3]), (False, ovrs)):
+            for o in tiers:
+                free = [s for s, p in cards[o] if s % 1000000 not in taken and (p == pos or not exact)]
+                if free:
+                    pick = rng.choice(free)
+                    break
+            if pick:
+                break
+        if pick is None:
+            return []
+        taken.add(pick % 1000000)
+        out.append(rental_row(pick, grade))
+    return out
+
+
+def rental_cards(team):
+    return [p for p in team["players"] if p.get("contracttype") == "rental"]
+
+
+def card_bound(p):
+    """A rented card, or one transferred from a loan squad: it cannot be sold, traded or used up."""
+    return p.get("contracttype") == "rental" or bool(p.get("loan"))
+
+
+def rental_keeps(team, leaving=1):
+    """May `leaving` cards of my own go? While cards are rented, 18 of the club's own stay."""
+    rented = len(rental_cards(team))
+    return not rented or len(team["players"]) - rented - leaving >= 18
+
+
+def rental_expire(st, sid=None):
+    """A new season: every manager's rented cards not transferred leave his club, his squad and
+    his scout points start over. True when anything changed."""
+    sid = sid or rental_season()[0]
+    changed = False
+    for c in st["coaches"]:
+        if c.get("rental") and c["rental"].get("sid") != sid:
+            del c["rental"]
+            changed = True
+        team = st["teams"].get(str(c["slot"])) or {"players": []}
+        for p in [p for p in rental_cards(team) if p.get("rental") != sid]:
+            remove_player(team, p)
+            changed = True
+    return changed
+
+
+def rental_match(st, outcome):
+    """Scout points of a finished live match of mine (outcome -1 | 0 | 1) while a squad is rented."""
+    r = my_coach(st).get("rental")
+    if r and r.get("sid") == rental_season()[0] and r.get("players"):
+        r["points"] = r.get("points", 0) + RENTAL_POINTS[outcome + 1]
+
+
+def rental_info(st):
+    """GET /rentalplayer/squad's body for the playing manager."""
+    sid, first, last = rental_season()
+    coach = my_coach(st)
+    r = coach.get("rental") or {}
+    # target: the menu button (LoanSquadProxy.isEventValid); none without the client's formations
+    info = {"target": bool(rental_formations()), "startdate": first, "enddate": last, "scoutpoint": r.get("points", 0),
+            "squadvalue": rental_limit(), "completed": bool(r.get("players"))}
+    if info["completed"]:
+        cards = {iid(p): p for p in st["teams"][str(coach["slot"])]["players"]}
+        # a transferred card released since stays in the list as it was (the 11 are slots)
+        info.update(formationid=r["formationid"], players=[
+            {**rental_row(p["spid"], grade_of(p)), "id": e["id"], "playerid": e["id"], "contracttype": p.get("contracttype", "normal")}
+            for e in r["players"] for p in [cards.get(e["id"]) or {**e, "contracttype": "normal"}]])
+    return info
+
+
+def coach_cards_push(st, slot, ids=(), gone=()):
+    """Tell the running game which cards joined (ids) or left (gone) my club when a reply cannot
+    carry /coach/me. Whole, a big club is over a push's 64 KB, and a push without a body
+    ("[[invalidating]]") only makes the game GET it: that reply goes to the caller and never
+    reaches CoachProxy (user: the rented cards were not in Skuad). CoachProxy's CachedResource
+    takes a part instead: a push to "/coach/me?path=team.players.$" with {<_id>: card | None}
+    replaces, appends or drops by _id (CachedResource.setPartialData), and every reader of a path
+    under team.players sees it changed (NetEvent.getDataEx cuts the event's path at the "$")."""
+    cards = {p["id"]: p for p in coach_me(st, slot)["team"]["players"] if p["id"] in set(ids)}
+    return "/coach/me?path=team.players.$", {**cards, **{i: None for i in gone}}
+
+
+def ep_rental_static(query, body):
+    forms = {str(i): {"formationname": e["formationname"],
+                      **{f"position{k}": p for k, p in enumerate(e["positions"])},
+                      **{f"offset{k}{a}": o[a] for k, o in enumerate(e["offsets"]) for a in "xy"}}
+             for i, e in rental_formations().items()}
+    return _json({"formations": forms, "config": {"scout": {"point": RENTAL_COST}, "search": {"grade": RENTAL_GRADE_MAX}}})
+
+
+def ep_rental_squad(query, body):
+    """GET /rentalplayer/squad (the menu at login, the screen when it opens) and POST: confirm."""
+    try:
+        req = json.loads(body or b"{}")
+    except ValueError:
+        req = {}
+    st = _state()
+    if not st["coaches"] or str(_default_slot(st)) not in st["teams"]:
+        return _json({})  # no manager yet: no button
+    slot = _default_slot(st)
+    rented = {iid(p) for p in rental_cards(st["teams"][str(slot)])}
+    expired = rental_expire(st)
+    if isinstance(req, dict) and "formationid" in req:
+        return rental_confirm(st, req)
+    if expired:  # the month turned while the game ran: its cards leave the game's lists too
+        _save(st)
+        gone = rented - {iid(p) for p in rental_cards(st["teams"][str(slot)])}
+        if gone:
+            messenger_push(*coach_cards_push(st, slot, gone=gone))
+            messenger_push("/coach/me?path=team.squad", coach_me(st, slot)["team"]["squad"])
+    return _json(rental_info(st))
+
+
+def rental_confirm(st, req):
+    """Rent the squad the screen shows: eleven Market cards of different players at +1..
+    +RENTAL_GRADE_MAX within the limit, once a season. They join Tim inti as rented cards."""
+    sid = rental_season()[0]
+    coach = my_coach(st); team = st["teams"][str(coach["slot"])]
+    rows = req.get("players") if isinstance(req.get("players"), list) else []
+    try:
+        fid = int(req.get("formationid"))
+        picks = [(int(p["spid"]), int(p["grade"])) for p in rows]
+    except (TypeError, ValueError, KeyError):
+        return _json({"result": False, "reason": "INVALID_PARAM"})
+    if (coach.get("rental") or {}).get("players"):
+        return _json({"result": False, "reason": "RENTAL_SQUAD_POPUP_TEXT_05"})  # one squad a season
+    if (fid not in rental_formations() or len(picks) != 11 or len({s % 1000000 for s, _ in picks}) != 11
+            or any(not on_market(s) or not 1 <= g <= RENTAL_GRADE_MAX for s, g in picks)
+            or sum(card_price(s, g) for s, g in picks) > rental_limit()):
+        return _json({"result": False, "reason": "RENTAL_SQUAD_POPUP_TITLE_02"})
+    if len(team["players"]) + 11 > MAX_PLAYERS:
+        return _json({"result": False, "reason": "Exceed plyer limit"})
+    cards = []
+    for s, g in picks:
+        p = add_player(team, s, g)
+        p.pop("team2", None)  # Tim inti: Formasi lists them at once
+        p.update(contracttype="rental", rental=sid)
+        cards.append(p)
+    coach["rental"] = {"sid": sid, "points": (coach.get("rental") or {}).get("points", 0), "formationid": fid,
+                       "players": [{"id": iid(p), "spid": p["spid"], "grade": p["grade"]} for p in cards]}
+    _save(st)
+    uri, mine = coach_cards_push(st, coach["slot"], [iid(p) for p in cards])
+    threading.Timer(0.5, messenger_push, (uri, mine)).start()  # after this reply is read
+    return _json({"result": True, "formationId": fid,
+                  "resources": [{"uri": f"/rentalplayer/{iid(p)}", "body": mine[iid(p)]} for p in cards]})
+
+
+def ep_rental_proposal(fid, query, body):
+    return _json({"players": rental_proposal(fid)})
+
+
+def ep_rental_search(line, grade, query, body):
+    g = int(grade)
+    return _json({"players": rental_candidates(line.upper(), g) if 1 <= g <= RENTAL_GRADE_MAX else []})
+
+
+def ep_rental_transfer(pid, query, body):
+    """PUT /rentalplayer/<card id>: RENTAL_COST scout points make a rented card mine."""
+    try:
+        method = (json.loads(body or b"{}").get("_method") or REQUEST["method"]).upper()
+    except (ValueError, AttributeError):
+        method = REQUEST["method"]
+    if method != "PUT":  # what the path got before
+        return (ep_empty if method == "GET" else ep_telemetry)(query, body)
+    st = _state(); slot = _default_slot(st); team = st["teams"][str(slot)]
+    r = my_coach(st).get("rental") or {}
+    p = next((x for x in rental_cards(team) if iid(x) == pid), None)
+    if p is None or r.get("sid") != rental_season()[0] or p.get("rental") != r["sid"] or r.get("points", 0) < RENTAL_COST:
+        return _json({"result": False, "reason": "INVALID_PARAM"})
+    r["points"] -= RENTAL_COST
+    p.pop("rental")
+    p.update(contracttype="normal", loan=True)
+    _save(st)
+    return _json({"result": True, "scoutpoint": r["points"], "price": card_price(p["spid"], grade_of(p)),
+                  "resources": coach_me_resources(st, slot)})
+
+
+ENDPOINTS.update({"/static/db/RENTALPLAYER": ep_rental_static, "/rentalplayer/squad": ep_rental_squad})
+ROUTES += [(re.compile(r"/rentalplayer/squad/proposal/(\d+)"), ep_rental_proposal),
+           (re.compile(r"/rentalplayer/search/(\w+)/(\d+)"), ep_rental_search),
+           (re.compile(r"/rentalplayer/(\w+)"), ep_rental_transfer)]
+
+
+# --------------------------------------------------------------------------- #
+# Arena and Survival (user: "lanjutkan fitur berikutnya", then "Ya, commit & Premier"): the client's
+# Boxing Day mode (BoxingdayController / BoxingdayProxy in data/ui/libs/Module.big and the
+# Boxingday*Screen files). FO3 ID shipped the screens; GET /boxingday/info got {} and
+# features.boxingday was not sent, so the lobby never showed the buttons. Of its three types the
+# server runs two, which need no other player: "arena" (a run with a drawn club) and "premier"
+# (Survival: a win streak with my own squad, in the classes Bronze, Silver and Gold). The third,
+# "boxingday", is a ranked tournament.
+#   features.boxingday {} (GET /account): MenuScreen.initBoxingday's switch.
+#   GET /boxingday/info {rewardedep, rewardlimit, schedules {<boxingid, 1 or more>: {type, state,
+#     classlevel, fee, feeitem, pvp, pve, teamselect, schedule {startdate, enddate "YYYYMMDDhhmm",
+#     starttime, endtime "hhmm" (both "0000": on at any hour), week [7, Sunday first]}}}}:
+#     BoxingdayProxy's cached resource. Its listeners take ON_CHANGE only, which a GET's reply never
+#     fires (as with /coach/me, see coach_cards_push), so every GET is answered and then pushed
+#     (boxing_feed). The lobby shows one button a type. A class is a schedule of its own (the
+#     class screen lists a type's schedules by classlevel). state "playing" = my run is on (the
+#     button resumes it), "closed" | "out" = it ended and the reward waits (status Reward: the
+#     client sends PUT /boxingday/reward).
+#   GET /boxingday/summary {summaries {<id>: {dailyreenter, joincount, maxrewards {money}, type}}}:
+#     the class screen (it opens for a schedule with a fee); entrances left = dailyreenter -
+#     joincount.
+#   POST /boxingday/room {boxingid, type "pvp_boxingday", feetype} -> {result, resources [/room/<id>],
+#     boxingid, starting, suggestiveteams [{teamid, grade}], teamid}: the fee is taken here (no other
+#     request carries it). For an arena, teamid 0 opens BoxingdayArenaTeamSelectionScreen on
+#     suggestiveteams (a carousel of five; grade = stars); anything else the waiting room.
+#   PUT /boxingday/room/<roomid>/team {teamid, boxingid} -> {result}: my club for an Arena run (the
+#     client sends it only with teamselect "club" or "national").
+#   GET /boxingday/<id>/info/pvp {record {win, lose, draw, matches [row]}, accumulate, teamgrade,
+#     rewards {win, streak, breakbonus, gradebonus: {money}}, maxrewards {money}, rewardlimit,
+#     rewardedep}: the waiting room (BoxingdayMainScreenPremium; the totals are Survival's). row =
+#     {rewards {wincount, matchcount, win {money, items}, gradebonus {money, items}}} and, once
+#     played, {_id, oppteamid, oppteamgrade, goals, goalsconceded, shootout, shootoutconceded,
+#     breakgrade}; a row without oppteamid is to play.
+#   GET /boxingday/<id>/alarm {type "pvp", name, win}: its ticker, asked every 10 s.
+#   POST /room/<id>/matchmaking ("Game mulai" / "Win streak challenge"): the Rank path
+#     (ladder_match, kind "boxing"), match type "Boxing_PvP".
+#   PUT /boxingday/<id>/close ("Menyerah", after PUT /room/<id>/leave).
+#   PUT /boxingday/reward {boxingid} -> {result, oldstate ("closed": "the matches are over", else
+#     "eliminated"), teamid, pvp {rewards {win, streak, breakbonus, gradebonus: lists}}, matches [rows,
+#     first match first], accumulate, rewards {...: {money}}}: BoxingdayRewardPremiumScreen; the EP
+#     is paid here.
+# The original's numbers are lost; these are the server's own. Every schedule is on at any hour,
+# BOXING_DAILY runs of each a WIB day; EP amounts follow the Ekonomi tab's player prices. The runs
+# are kept with the manager (coach["arena"]).
+# Arena: a run costs ARENA_FEE EP and draws five clubs, one of each band of stars (by the best
+# eleven, gen_teams.team_grade). The club picked plays up to ARENA_MATCHES matches at its own squad,
+# as in Exhibition, against clubs that get stronger (arena_opponent) and harder (ARENA_LEVELS), and
+# is out after ARENA_OUT losses. A won match is worth ARENA_WIN_EP times the club's factor (a weaker
+# club pays more, as the screen's own line says), plus ARENA_BREAK of it per star the beaten club
+# stood above mine ("Break rank"). Giving up forfeits it all, as the client's dialog says.
+# Survival: a class costs PREMIER_FEE EP. My own squad meets managers whose Rank rating rises with
+# the class and the streak (premier_opponent); a level score goes to extra time and penalties.
+# Win n adds PREMIER_WIN_EP (Bronze; the other classes by their fee) to what the run has collected.
+# A lost match ends the run with nothing; "Menyerah" ends it with what is collected (the dialog's
+# words); PREMIER_WINS wins in a row end it with everything.
+# --------------------------------------------------------------------------- #
+ARENA_ID = 1  # the Arena schedule's boxingid
+ARENA_FEE = 100_000  # EP an Arena run costs
+BOXING_DAILY = 3  # runs of one schedule a WIB day
+ARENA_BANDS = ((4.0, 5.0), (3.0, 3.5), (2.0, 2.5), (1.0, 1.5), (0.5, 0.5))  # stars of the clubs drawn, one of each
+ARENA_OUT = 2  # the losses that end an Arena run
+ARENA_WIN_EP = (30_000, 50_000, 70_000, 100_000, 150_000, 200_000, 300_000)  # winning match n; its length = a run's matches
+ARENA_LEVELS = (12, 14, 16, 18, 20, 22, 24)  # gamesettings.difficulty of match n (Liga's 10..24)
+ARENA_MATCHES = len(ARENA_WIN_EP)
+ARENA_BREAK = 0.25  # of a win's EP per star the beaten club stood above mine
+PREMIER_IDS = (2, 3, 4)  # Survival's schedules: Bronze, Silver, Gold (classlevel 1..3)
+PREMIER_FEE = (50_000, 150_000, 400_000)  # EP a run of each class costs
+PREMIER_WIN_EP = (30_000, 40_000, 60_000, 90_000, 140_000)  # Bronze's win n; its length = the streak that ends a run
+PREMIER_WINS = len(PREMIER_WIN_EP)
+BOXING = {ARENA_ID: {"type": "arena", "classlevel": 1, "fee": ARENA_FEE, "teamselect": "club"},
+          **{bid: {"type": "premier", "classlevel": lv, "fee": fee, "teamselect": "user"}
+             for lv, (bid, fee) in enumerate(zip(PREMIER_IDS, PREMIER_FEE), 1)}}
+
+
+def arena_ep(n):
+    return nice_price(n * ECONOMY["players"])
+
+
+def arena_factor(grade):
+    """A club's share of ARENA_WIN_EP: five stars 0.6 .. half a star 1.5."""
+    return round(1.6 - 0.2 * grade, 2)
+
+
+def premier_ep(bid, n):
+    """EP of win n in a Survival class: Bronze's, times the class's fee over Bronze's."""
+    return arena_ep(PREMIER_WIN_EP[n - 1] * BOXING[bid]["fee"] / PREMIER_FEE[0])
+
+
+@functools.lru_cache(maxsize=1)
+def arena_clubs():
+    """{teamid: stars} of the clubs a run may draw or meet: the clubs with a kit, no national team."""
+    out = {}
+    for _, leagues in club_index():
+        for lid, teams in leagues:
+            if lid not in (gen_teams.NATIONAL_LEAGUE, 2111):
+                out.update({t: gen_teams.team_grade(_CLUB_POWER[t]) for t in teams if t in _CLUB_POWER})
+    return out
+
+
+def arena_draw(rng):
+    """An Arena run's clubs [{teamid, grade}]: one of each ARENA_BANDS (a band no club is in: the
+    nearest stars)."""
+    clubs, out = arena_clubs(), []
+    for lo, hi in ARENA_BANDS:
+        free = sorted(t for t in clubs if t not in {x["teamid"] for x in out})
+        pool = [t for t in free if lo <= clubs[t] <= hi] or sorted(free, key=lambda t: (abs(clubs[t] - lo), t))[:5]
+        if pool:
+            t = rng.choice(pool)
+            out.append({"teamid": t, "grade": clubs[t]})
+    return out
+
+
+def arena_data(st):
+    """My record of the mode {day, joins {<boxingid>: n}, runs {<boxingid>: run}, wins, draws,
+    losses, best}; the day's entrances start over at 00:00 WIB. (A record from before Survival
+    held the one Arena run and its count.)"""
+    a = my_coach(st).setdefault("arena", {})
+    if "run" in a:
+        run = a.pop("run")
+        if run:
+            a.setdefault("runs", {})[str(ARENA_ID)] = {"bid": ARENA_ID, **run}
+    if not isinstance(a.get("joins"), dict):
+        a["joins"] = {str(ARENA_ID): a["joins"]} if a.get("joins") else {}
+    if a.get("day") != today_wib():
+        a.update(day=today_wib(), joins={})
+    a.setdefault("runs", {})
+    return a
+
+
+def boxing_run(st, bid):
+    """My run of schedule bid, or None."""
+    return arena_data(st)["runs"].get(str(bid))
+
+
+def boxing_room_run(st, room):
+    """The run a Boxing Day room belongs to (a room from before the classes: the Arena's)."""
+    return boxing_run(st, room.get("boxingid", ARENA_ID))
+
+
+def arena_opponent(run, n):
+    """(teamid, stars, virtual manager) of an Arena run's match n: a club one star under mine at
+    first and half a star stronger each match, never mine or one already met; his name is a
+    manager's."""
+    clubs, rng = arena_clubs(), random.Random(f"{run['id']}/{n}")
+    want = max(0.5, min(5.0, run["grade"] + (n - 3) * 0.5))
+    met = {run["teamid"], *(m["opp"] for m in run["matches"])}
+    pool = sorted((t for t in clubs if t not in met), key=lambda t: (abs(clubs[t] - want), t))
+    t = rng.choice([x for x in pool if abs(clubs[x] - want) == abs(clubs[pool[0]] - want)])
+    return t, clubs[t], rng.choice(virtual_managers())
+
+
+def premier_opponent(run, n):
+    """The virtual manager of a Survival run's match n: the higher the class and the longer the
+    streak, the higher his Rank rating (from the crowd's lower fifth up to its top)."""
+    vms = sorted(virtual_managers(), key=lambda m: (m["elo"][0], m["_id"]))
+    q = min(0.97, 0.2 + 0.15 * (BOXING[run["bid"]]["classlevel"] - 1) + 0.1 * (n - 1))
+    return vms[max(0, min(len(vms) - 1, int(q * len(vms)) + random.Random(f"{run['id']}/{n}").randrange(-3, 4)))]
+
+
+def boxing_level(run):
+    """gamesettings.difficulty of the run's next match (Liga's 10..24)."""
+    n = len(run["matches"])
+    if BOXING[run["bid"]]["type"] == "arena":
+        return ARENA_LEVELS[n]
+    return min(24, 12 + 2 * (BOXING[run["bid"]]["classlevel"] + n))
+
+
+def boxing_won(run):
+    """(EP of the run's wins, EP of its bonuses) it pays: nothing after an Arena run given up or a
+    Survival run lost."""
+    if run.get("forfeit") or BOXING[run["bid"]]["type"] == "premier" and run["state"] == "out":
+        return 0, 0
+    return sum(m["ep"] for m in run["matches"]), sum(m["bonus"] for m in run["matches"])
+
+
+def boxing_rows(run):
+    """The run as the waiting room's list: a row per match, the played ones filled in. A match not
+    won shows no EP, nor does a run that pays nothing."""
+    arena, rows = BOXING[run["bid"]]["type"] == "arena", []
+    void = boxing_won(run) == (0, 0) and run["state"] != "playing"
+    for n in range(1, (ARENA_MATCHES if arena else PREMIER_WINS) + 1):
+        m = run["matches"][n - 1] if n <= len(run["matches"]) else None
+        ep = m["ep"] if m else arena_ep(ARENA_WIN_EP[n - 1] * arena_factor(run["grade"])) if arena else premier_ep(run["bid"], n)
+        row = {"rewards": {"wincount": n, "matchcount": n, "win": {"money": 0 if void else ep, "items": []}}}
+        if m:
+            row.update(_id=f"{run['id']}{n}", oppteamid=m["opp"], oppteamgrade=m["grade"], goals=m["gf"], goalsconceded=m["ga"],
+                       shootout=m["sf"], shootoutconceded=m["sa"], breakgrade=int(m["bonus"] > 0 and not void))
+            if row["breakgrade"]:
+                row["rewards"]["gradebonus"] = {"money": m["bonus"], "items": []}
+        rows.append(row)
+    return rows
+
+
+def boxing_record(st, p, mine, theirs, sh, sa):
+    """A finished match of a run (ladder_result): its next row. An Arena run is over with its last
+    match (state closed) or its ARENA_OUT-th loss (out); a Survival run with its PREMIER_WINS-th
+    win (closed) or a match not won (out). The reward waits for PUT /boxingday/reward."""
+    a = arena_data(st)
+    run = a["runs"].get(str(p.get("boxingid", ARENA_ID)))
+    if not run or run["state"] != "playing":
+        return
+    arena, n = BOXING[run["bid"]]["type"] == "arena", len(run["matches"]) + 1
+    if n > (ARENA_MATCHES if arena else PREMIER_WINS):
+        return
+    res = 1 if (mine, sh) > (theirs, sa) else -1 if (mine, sh) < (theirs, sa) else 0
+    ep = 0 if res <= 0 else arena_ep(ARENA_WIN_EP[n - 1] * arena_factor(run["grade"])) if arena else premier_ep(run["bid"], n)
+    bonus = nice_price(ep * ARENA_BREAK * max(0, p.get("grade", 0) - run["grade"])) if arena else 0
+    run["matches"].append({"opp": p["teamid"], "grade": p.get("grade", 0), "gf": mine, "ga": theirs, "sf": sh, "sa": sa, "res": res,
+                           "ep": ep, "bonus": bonus})
+    key = ("losses", "draws", "wins")[res + 1]
+    a[key] = a.get(key, 0) + 1
+    if arena:
+        if sum(m["res"] < 0 for m in run["matches"]) >= ARENA_OUT:
+            run["state"] = "out"
+        elif n >= ARENA_MATCHES:
+            run["state"] = "closed"
+    elif res <= 0:
+        run["state"] = "out"
+    elif n >= PREMIER_WINS:
+        run["state"] = "closed"
+
+
+def arena_statistics(coach):
+    """/coach/me statistics.boxingday (Info Manager reads pvp and pve without a guard)."""
+    a = coach.get("arena") or {}
+    row = lambda on: {"wins": a.get("wins", 0) * on, "draws": a.get("draws", 0) * on, "losses": a.get("losses", 0) * on,
+                      "maxstreak": a.get("best", 0) * on, "bestrank": 0}
+    return {"pvp": row(1), "pve": row(0)}
+
+
+def boxing_info(st):
+    """GET /boxingday/info's body: every schedule with my run's state (none without a manager or the
+    clubs' ratings)."""
+    if not st["coaches"] or not arena_clubs():
+        return {"rewardedep": 0, "rewardlimit": 0, "schedules": {}}
+    runs = arena_data(st)["runs"]
+    return {"rewardedep": 0, "rewardlimit": 0, "schedules": {str(bid): {
+        "type": cfg["type"], "state": (runs.get(str(bid)) or {}).get("state", "none"), "classlevel": cfg["classlevel"],
+        "fee": arena_ep(cfg["fee"]), "feeitem": 0, "pvp": True, "pve": False, "teamselect": cfg["teamselect"],
+        "schedule": {"startdate": "202001010000", "enddate": "209912312359", "starttime": "0000", "endtime": "0000",
+                     "week": [True] * 7}} for bid, cfg in BOXING.items()}}
+
+
+def boxing_feed(st, delay=0.5):
+    """Push /boxingday/info a moment later (after the reply at hand is read): the feed that the
+    lobby buttons and the status machine wait for."""
+    threading.Timer(delay, messenger_push, ("/boxingday/info", boxing_info(st))).start()
+
+
+def ep_boxingday_info(query, body):
+    st = _state()
+    boxing_feed(st)
+    return _json(boxing_info(st))
+
+
+def boxing_best(bid):
+    """The most EP a run of schedule bid can win (the class screen's "Best reward")."""
+    if BOXING[bid]["type"] == "arena":
+        return sum(arena_ep(x * arena_factor(ARENA_BANDS[-1][0])) for x in ARENA_WIN_EP)
+    return sum(premier_ep(bid, n) for n in range(1, PREMIER_WINS + 1))
+
+
+def ep_boxingday_summary(query, body):
+    st = _state()
+    if not st["coaches"]:
+        return _json({"summaries": {}})
+    joins = arena_data(st)["joins"]
+    return _json({"summaries": {str(bid): {"dailyreenter": BOXING_DAILY, "joincount": joins.get(str(bid), 0),
+                                           "maxrewards": {"money": boxing_best(bid)}, "type": cfg["type"]}
+                                for bid, cfg in BOXING.items()}})
+
+
+def arena_room_team(room, run):
+    """An Arena run's club on my side of its room (the waiting room's crest reads option.authTeamId)."""
+    if run.get("teamid"):
+        room["side"]["left"]["authTeamId"] = run["teamid"]
+        room["option"] = {**(room.get("option") or {}), "authTeamId": run["teamid"]}
+
+
+def ep_boxingday_room(query, body):
+    """POST /boxingday/room: into my run's room. A new run takes the fee (and an Arena draws its
+    clubs); one still on is entered again as it stands."""
+    req = json.loads(body or b"{}")
+    bid = int(req["boxingid"]) if str(req.get("boxingid")).isdigit() else 0
+    st = _state()
+    if not st["coaches"] or bid not in BOXING or not arena_clubs():
+        return _json({"result": False, "reason": "invalid boxingid"})
+    a, cfg = arena_data(st), BOXING[bid]
+    fee, run = arena_ep(cfg["fee"]), a["runs"].get(str(bid))
+    if run and run["state"] != "playing":
+        return _json({"result": False, "reason": "invalid stage"})  # its reward first
+    if not run and any(r["state"] == "playing" and BOXING[r["bid"]]["type"] == cfg["type"] for r in a["runs"].values()):
+        return _json({"result": False, "reason": "invalid stage"})  # another class's run is on (the client resumes that one)
+    if not run and a["joins"].get(str(bid), 0) >= BOXING_DAILY:
+        return _json({"result": False, "reason": "exceeds joincount"})  # the client has its own text for this one
+    if not run and my_coach(st).get("ep", START_EP) < fee:
+        return _json({"result": False, "reason": "NOT_ENOUGH_EP"})
+    ep_room(query, json.dumps({"slotsize": 1, "type": "pvp_boxingday"}).encode())
+    st = _state()
+    a, room = arena_data(st), st["room"]
+    room["boxingid"] = bid
+    starting = str(bid) not in a["runs"]
+    if starting:
+        add_ep(st, -fee)
+        a["joins"][str(bid)] = a["joins"].get(str(bid), 0) + 1
+        rid = os.urandom(4).hex()
+        a["runs"][str(bid)] = {"id": rid, "bid": bid, "state": "playing", "fee": fee, "matches": [], "teamid": 0, "grade": 0,
+                               **({"teams": arena_draw(random.Random(rid))} if cfg["type"] == "arena" else {})}
+    run = a["runs"][str(bid)]
+    arena_room_team(room, run)
+    _save(st)
+    boxing_feed(st)
+    return _json({"result": True, "boxingid": bid, "starting": starting,
+                  **({"suggestiveteams": run["teams"], "teamid": run["teamid"]} if cfg["type"] == "arena" else {}),
+                  "resources": [{"uri": f"/room/{room['roomid']}", "body": room}] + coach_me_resources(st, _default_slot(st))})
+
+
+def _boxing_team(st, room, req):
+    """PUT /boxingday/room/<id>/team {teamid, boxingid}: one of an Arena run's drawn clubs, for the
+    whole run."""
+    run = boxing_room_run(st, room) or {}
+    teamid = int(req.get("teamid") or 0)
+    pick = next((t for t in run.get("teams", []) if t["teamid"] == teamid), None)
+    if run.get("state") != "playing" or pick is None or run["teamid"] not in (0, teamid):
+        return _json({"result": False, "reason": "invalid team"})
+    run.update(teamid=teamid, grade=pick["grade"])
+    arena_room_team(room, run)
+
+
+def ep_boxingday_room_info(bid, mode, query, body):
+    """GET /boxingday/<id>/info/pvp: the waiting room. A run that is over is fed again, so the
+    client's status turns Reward now that the screen is there to ask for it."""
+    st = _state()
+    run = boxing_run(st, bid) if st["coaches"] and int(bid) in BOXING else None
+    if not run:
+        return _json({"record": {"win": 0, "lose": 0, "draw": 0, "matches": []}, "accumulate": True})
+    if run["state"] != "playing":
+        boxing_feed(st)
+    res = [m["res"] for m in run["matches"]]
+    out = {"record": {"win": res.count(1), "lose": res.count(-1), "draw": res.count(0), "matches": boxing_rows(run)}, "accumulate": True}
+    if BOXING[run["bid"]]["type"] == "arena":
+        return _json({**out, "teamgrade": run["grade"]})
+    money = lambda n: {"money": n}  # Survival: what the run has collected, and what the whole streak is worth
+    return _json({**out, "rewards": {"win": money(boxing_won(run)[0]), "streak": money(0), "breakbonus": money(0), "gradebonus": money(0)},
+                  "maxrewards": money(boxing_best(run["bid"])), "rewardlimit": 0, "rewardedep": 0})
+
+
+def ep_boxingday_alarm(bid, query, body):
+    """GET /boxingday/<id>/alarm: the waiting room's ticker, now and then a manager's wins."""
+    r = random.Random(int(time.time()) // 30)
+    if r.random() < 0.5:
+        return _json({})
+    return _json({"type": "pvp", "name": r.choice(virtual_managers())["name"], "win": r.randint(2, ARENA_MATCHES)})
+
+
+def ep_boxingday_close(bid, query, body):
+    """PUT /boxingday/<id>/close: giving up. An Arena run ends without reward; a Survival run ends
+    with what it has collected."""
+    st = _state()
+    run = boxing_run(st, bid) if st["coaches"] and int(bid) in BOXING else None
+    if not run or run["state"] != "playing":
+        return _json({"result": False, "reason": "invalid boxingid"})
+    if BOXING[run["bid"]]["type"] == "arena":
+        run.update(state="out", forfeit=True)
+    else:
+        run["state"] = "closed"
+    _save(st)
+    boxing_feed(st)
+    return _json({"result": True})
+
+
+def ep_boxingday_reward(query, body):
+    """PUT /boxingday/reward {boxingid}: an ended run pays its EP and is gone; the next can start."""
+    req = json.loads(body or b"{}")
+    st = _state()
+    a = arena_data(st) if st["coaches"] else {"runs": {}}
+    run = a["runs"].get(str(req.get("boxingid")))
+    if not run or run["state"] == "playing":
+        return _json({"result": False, "reason": "invalid boxingid"})
+    win, bonus = boxing_won(run)
+    add_ep(st, win + bonus)
+    a["best"] = max(a.get("best", 0), sum(m["res"] > 0 for m in run["matches"]))
+    rows = boxing_rows(run)
+    del a["runs"][str(run["bid"])]
+    _save(st)
+    boxing_feed(st)
+    ep, money = lambda n: [{"itemid": EP_ITEM, "count": n}] if n else [], lambda n: {"money": n}
+    return _json({"result": True, "oldstate": run["state"], "teamid": run.get("teamid", 0), "matches": rows, "accumulate": True,
+                  "pvp": {"rewards": {"win": ep(win), "streak": [], "breakbonus": [], "gradebonus": ep(bonus)}},
+                  "rewards": {"win": money(win), "streak": money(0), "breakbonus": money(0), "gradebonus": money(bonus)},
+                  "rewardlimit": 0, "rewardedep": 0, "resources": coach_me_resources(st, _default_slot(st))})
+
+
+ENDPOINTS.update({"/boxingday/info": ep_boxingday_info, "/boxingday/summary": ep_boxingday_summary,
+                  "/boxingday/room": ep_boxingday_room, "/boxingday/reward": ep_boxingday_reward})
+ROUTES += [(re.compile(r"/boxingday/room/\d+/team"), room_change(_boxing_team)),
+           (re.compile(r"/boxingday/(\d+)/info/(pvp|pve)"), ep_boxingday_room_info),
+           (re.compile(r"/boxingday/(\d+)/alarm"), ep_boxingday_alarm),
+           (re.compile(r"/boxingday/(\d+)/close"), ep_boxingday_close)]
 
 
 RESPONSES = os.path.join(HERE, "responses")

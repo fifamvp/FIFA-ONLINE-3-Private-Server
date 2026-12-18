@@ -4,7 +4,7 @@
 
 Runs a whole season through the handlers against a temporary copy of gamedata/state.json.
 """
-import calendar, copy, json, os, random, re, shutil, sys, tempfile, time
+import calendar, copy, json, os, random, re, shutil, struct, sys, tempfile, time, zlib
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +39,8 @@ def main():
         hc.ECONOMY_FILE = os.path.join(tmp, "economy.json"); hc.ECONOMY = dict(hc.ECONOMY_DEFAULT)  # not the live one
         hc.MATCH_REWARD_FILE = os.path.join(tmp, "match_rewards.json")  # default match rewards; admin test writes here
         hc.MISSIONS_FILE = os.path.join(tmp, "missions.json")  # default missions; admin test writes here
+        hc.CRAFT_FILE = os.path.join(tmp, "craft.json")  # the default Kontrak pemain list; admin test writes here
+        hc.VM_GEN_FILE = os.path.join(tmp, "vm_gen.json"); hc.vm_set_generation(0)  # the first crowd, not a regenerated one
         # a fresh account through the client's club creation (the live state may hold no manager)
         hc._save({"coaches": [], "defaultcoachid": "", "teams": {}})
         # issue #42: the boot asks King of the Hill's registrations before any manager exists (the
@@ -207,6 +209,20 @@ def main():
         msn = named[20002]
         assert [(g["count_min"], g["count_max"]) for g in msn["boostgroups"]] == [(3, 11)]
         assert all(c["teamcolorid"] < 70000 and c["teamcolorid"] not in (20055, 20056, 20057, 20058) for c in tc["teamColors"])
+        # issue #44: 20028 / 20029 ("Red Day Boost", the Thai pack's "Red Devil") are Manchester United's
+        # cards, not every '17 card and every card: a Barcelona XI has neither
+        assert not {20028, 20029} & {c["teamcolorid"] for c in active}, active
+        with hc.closing(hc._db()) as c:
+            mu = {r[0] for r in c.execute(f"SELECT spid FROM players p WHERE {hc._CLUB(11)}")}
+            every = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+        reds = hc.tc_special_sets()[20029][0]
+        assert reds and reds <= mu and len(reds) < every / 10 and hc.tc_special_sets()[20028][0] <= reds
+        # form arrows (issue #44): every card has a condition the squad list draws, the same all day
+        cond = [p["condition"] for p in hc.coach_me(st, 0)["team"]["players"]]
+        assert set(cond) <= {f for f, _ in hc.FORMS} and len(set(cond)) > 1
+        assert cond == [p["condition"] for p in hc.coach_me(st, 0)["team"]["players"]]
+        assert {hc.player_form(f"c{i}", "2026-11-11") for i in range(200)} == {f for f, _ in hc.FORMS}
+        assert [hc.player_form(f"c{i}", "2026-11-11") for i in range(50)] != [hc.player_form(f"c{i}", "2026-11-12") for i in range(50)]
         assert hc.match_side(st["teams"]["0"], 241, user={"id": "me"})["team"]["teamcolors"] == active
         assert hc.match_side(st["teams"]["0"], 241)["team"]["teamcolors"] == []
         # an AI side takes the same colors when a caller asks for them (a Liga opponent, colors=True)
@@ -465,6 +481,12 @@ def main():
         # initializeBestRecord reads a division's items[0] and [1] and walks wins until from > totalwins
         assert all(len(d["items"]) >= 2 for d in rewards["divs"])
         assert [w["from"] for w in rewards["wins"]] == sorted(w["from"] for w in rewards["wins"])
+        # a club without a kit in the client crashed the game before the match loaded (Ansan
+        # Greeners): no picker, Liga or virtual manager offers one
+        if hc.kit_teams():
+            assert not hc.has_kit(113595) and hc.has_kit(1476)
+            assert all(hc.has_kit(t) for _, ls in hc.club_index() for _, ts in ls for t in ts)
+            assert all(hc.has_kit(m["teamid"]) for m in hc.virtual_managers())
         # a Rank match: the PvP type, my user as the native session reads it, the opponent left
         # out of that session (nameless, unready) until the squad stage gives him back
         pushed = []  # ladder_found / ladder_squad push to the game over messenger.py: never to a running one
@@ -474,6 +496,7 @@ def main():
         assert m["type"] == "Ladder_MGR_PvP_1v1" and m["id"].isdigit() and user["ip"] and len(user["summary"]["ladderelo"]) == 5
         assert "name" not in him and not m["side"]["right"]["ready"] and m["side"]["left"]["club"] == {"clubname": ""}
         assert all(p["rankedcards"] is None for p in m["side"]["left"]["team"]["players"])  # "Pilihan terbaik"
+        assert m["gamesettings"]["drawMode"] == 1  # a level score: extra time, then penalties
         hc.ladder_squad(m["id"])
         m = hc._state()["match"]
         assert m["stage"] == "squad" and m["side"]["right"]["players"][0]["name"] and m["side"]["right"]["ready"]
@@ -1893,6 +1916,20 @@ def main():
             ai = next(c for c in found["clubs"] if c["_id"] != club["_id"] and c["allowjoin"])
             assert all(c["membercount"] < c["limits"]["members"] for c in found["clubs"])  # an AI club always has a seat
             assert q(f"/club/{ai['_id']}")["name"] == ai["name"] and q("/club/nope") == {"result": False, "reason": "deleted club"}
+            # club emblems: every club's own 20 / 50 / 100 px RGBA PNG, drawn from its id in its colour; mine
+            # follows the colour saved in Manajemen (a push has the game load its files again)
+            emb = lambda cid, size: hc.route(f"/club/{cid}/emblem/{size}.png")("", b"")
+            for size, px in hc.EMBLEM_PX.items():
+                ctype, png = emb(ai["_id"], size)
+                assert ctype == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">IIBB", png[16:26]) == (px, px, 8, 6)
+                assert emb(ai["_id"], size)[1] == png and emb(club["_id"], size)[0] == "image/png"
+            assert body(emb("nope", "large")) == {} and hc.route("/club/nope/emblem/huge.png") is None
+            assert len({hc.emblem_design(c, 0)[:3] for c in hc.ai_clubs_now()}) > 20  # many designs
+            assert hc.club_colour({"club": {"ai": ai["_id"], "_id": "x"}}, ai["_id"]) == hc.ai_clubs_now()[ai["_id"]]["color"]
+            mine_png, n_push = emb(club["_id"], "large")[1], len(pushed)
+            assert q("/club/me/settings/color", "PUT", color=hc.CLUB_COLORS[3])["result"]
+            assert ("/club/me/settings/emblem/latest", {"clubid": club["_id"]}) in pushed[n_push:]
+            assert emb(club["_id"], "large")[1] != mine_png
             # managers ask to join (Manajemen > permohonan): one taken in, one turned down
             st = hc._state(); st["club"]["next"] = time.time() - 4 * hc.CLUB_ASK; hc._save(st)
             asks = q("/club/me/join/requests")
@@ -2090,6 +2127,7 @@ def main():
             assert m["type"] == "Regional_League" and hc.vm_region(st["ladder_pending"]["opponent"]) == leaf["id"]
             assert m["side"]["left"]["players"][0]["matchstats"] == [{"type": "Regional_League", "elorating": koth()["elo"]}]
             assert all(c["es2stamina"] == 1 for s_ in m["side"].values() for c in s_["team"]["players"])
+            assert m["gamesettings"]["drawMode"] == 1  # extra time and penalties, as in Rank
             elo0, lad0 = koth()["elo"], copy.deepcopy(hc.my_ladder(st))
             end(3, 0)
             st = hc._state(); rw = st["match"]["reward"]
@@ -2153,6 +2191,171 @@ def main():
             assert body(hc.ENDPOINTS["/exhibition/info/points"]("", b""))["point"] == 1
             st = hc._state(); hc.my_coach(st)["exhibition"]["played"] = hc.EXHIBITION_PLAYS; hc._save(st)
             assert body(hc.ENDPOINTS["/exhibition/room"]("", b"{}")) == {"result": False, "reason": "the point is not enough"}
+            # --- Arena (the client's Boxing Day mode, type arena): a run of matches with a drawn club
+            def arena_checks():  # its own names: the checks after it keep theirs
+                assert body(hc.ep_account("", b""))["features"]["boxingday"] == {}
+                B = lambda path, req=None: body((hc.ENDPOINTS.get(path) or hc.route(path))("", json.dumps(req).encode() if req is not None else b""))
+                aid, enter = str(hc.ARENA_ID), {"boxingid": hc.ARENA_ID, "type": "pvp_boxingday", "feetype": "ep", "version": 1}
+                fee, my_ep = hc.arena_ep(hc.ARENA_FEE), lambda: hc.my_coach(hc._state())["ep"]
+                st = hc._state(); hc.my_coach(st).pop("arena", None); hc.my_coach(st)["ep"] = ep0 = 10 * fee; hc._save(st)
+                timers.clear(); n_push = len(pushed)
+                info = B("/boxingday/info"); sch = info["schedules"][aid]
+                assert sch["type"] == "arena" and sch["state"] == "none" and sch["fee"] == fee and sch["pvp"] and sch["teamselect"] == "club"
+                assert sch["schedule"]["starttime"] == sch["schedule"]["endtime"] == "0000" and sch["schedule"]["week"] == [True] * 7
+                fire(); assert pushed[n_push:] == [("/boxingday/info", info)]  # every GET is fed: its listeners take no GET reply
+                summ = B("/boxingday/summary")["summaries"][aid]
+                assert (summ["dailyreenter"], summ["joincount"], summ["type"]) == (hc.BOXING_DAILY, 0, "arena") and summ["maxrewards"]["money"] > fee
+                assert not B("/boxingday/room", {**enter, "boxingid": 99})["result"] and my_ep() == ep0
+                r = B("/boxingday/room", enter)
+                room, teams = r["resources"][0]["body"], r["suggestiveteams"]; rid = room["roomid"]
+                assert r["result"] and r["boxingid"] == hc.ARENA_ID and r["starting"] and r["teamid"] == 0 and room["type"] == "pvp_boxingday"
+                assert r["resources"][1]["uri"] == "/coach/me" and my_ep() == ep0 - fee and hc.arena_data(hc._state())["joins"] == {aid: 1}
+                assert len(teams) == len(hc.ARENA_BANDS) == len({t["teamid"] for t in teams})  # five clubs, strongest band first
+                assert [t["grade"] for t in teams] == sorted((t["grade"] for t in teams), reverse=True) and all(hc.has_kit(t["teamid"]) for t in teams)
+                assert B("/boxingday/summary")["summaries"][aid]["joincount"] == 1
+                fire(); assert pushed[-1][0] == "/boxingday/info" and pushed[-1][1]["schedules"][aid]["state"] == "playing"
+                # the club: one of the five, for the whole run; entering again is the same run, no second fee
+                team = lambda t: body(hc.route(f"/boxingday/room/{rid}/team")("", json.dumps({"teamid": t, "boxingid": aid}).encode()))
+                pick = teams[2]
+                assert not team(1234567)["result"]
+                t = team(pick["teamid"])["resources"][0]["body"]
+                assert t["option"]["authTeamId"] == pick["teamid"] == t["side"]["left"]["authTeamId"] and not team(teams[0]["teamid"])["result"]
+                again = B("/boxingday/room", enter); rid = again["resources"][0]["body"]["roomid"]
+                assert again["result"] and not again["starting"] and again["teamid"] == pick["teamid"] and again["suggestiveteams"] == teams
+                assert again["resources"][0]["body"]["option"]["authTeamId"] == pick["teamid"] and my_ep() == ep0 - fee
+                win_ep = lambda n, g: hc.arena_ep(hc.ARENA_WIN_EP[n - 1] * hc.arena_factor(g))
+                wait = B(f"/boxingday/{aid}/info/pvp")
+                assert wait["record"]["win"] == wait["record"]["lose"] == wait["record"]["draw"] == 0 and wait["accumulate"] is True
+                assert wait["teamgrade"] == pick["grade"] and len(wait["record"]["matches"]) == hc.ARENA_MATCHES == len(hc.ARENA_LEVELS)
+                assert all("oppteamid" not in row and row["rewards"] == {"wincount": n, "matchcount": n, "win": {"money": win_ep(n, pick["grade"]), "items": []}}
+                           for n, row in enumerate(wait["record"]["matches"], 1))
+                alarm = B(f"/boxingday/{aid}/alarm")
+                assert alarm == {} or (alarm["type"] == "pvp" and alarm["name"] and 2 <= alarm["win"] <= hc.ARENA_MATCHES)
+                # "Game mulai": my side the club at its own squad, the opponent another club under a manager's name
+                def play(gf, ga):
+                    rq(rid, "matchmaking"); fire()
+                    st = hc._state(); m = st["match"]; opp = m["side"]["right"]["team"]["teamid"]
+                    n = len(hc.boxing_run(st, hc.ARENA_ID)["matches"])
+                    assert m["type"] == "Boxing_PvP" and m["side"]["left"]["team"]["teamid"] == hc.boxing_run(st, hc.ARENA_ID)["teamid"] != opp
+                    assert m["side"]["left"]["team"]["teamcolors"] == [] and m["gamesettings"]["difficulty"] == hc.ARENA_LEVELS[n]
+                    assert st["ladder_pending"]["kind"] == "boxing" and st["ladder_pending"]["teamid"] == opp and st["ladder_pending"]["club"]
+                    assert "drawMode" not in m["gamesettings"] or m["gamesettings"]["drawMode"] != 1  # an Arena match may end level
+                    end(gf, ga)
+                    st = hc._state()
+                    assert st["match"]["reward"]["players"] == [] and "ladder_pending" not in st and st["room"]["stage"] == "room"
+                    return opp
+                opp = play(3, 1)
+                run = hc.boxing_run(hc._state(), hc.ARENA_ID); m0 = run["matches"][0]
+                assert run["state"] == "playing" and (m0["opp"], m0["res"], m0["ep"]) == (opp, 1, win_ep(1, pick["grade"]))
+                assert m0["bonus"] == hc.nice_price(m0["ep"] * hc.ARENA_BREAK * max(0, m0["grade"] - pick["grade"]))
+                row = B(f"/boxingday/{aid}/info/pvp")["record"]["matches"][0]
+                assert row["_id"] and (row["oppteamid"], row["goals"], row["goalsconceded"], row["oppteamgrade"]) == (opp, 3, 1, m0["grade"])
+                met = [opp, play(1, 1), play(0, 2)]
+                assert hc.boxing_run(hc._state(), hc.ARENA_ID)["state"] == "playing"
+                met.append(play(0, 1))  # the second loss: out
+                run = hc.boxing_run(hc._state(), hc.ARENA_ID)
+                assert run["state"] == "out" and len(set(met)) == 4 == len(run["matches"]) and pick["teamid"] not in met
+                wait = B(f"/boxingday/{aid}/info/pvp")
+                assert (wait["record"]["win"], wait["record"]["draw"], wait["record"]["lose"]) == (1, 1, 2)
+                assert [row["rewards"]["win"]["money"] for row in wait["record"]["matches"][1:4]] == [0, 0, 0]  # not won: no EP
+                fire(); assert pushed[-1][1]["schedules"][aid]["state"] == "out"  # fed: the client's status turns Reward
+                assert B("/boxingday/room", enter) == {"result": False, "reason": "invalid stage"}  # the reward first
+                before = my_ep()
+                rew = B("/boxingday/reward", {"boxingid": hc.ARENA_ID})
+                assert rew["result"] and rew["oldstate"] == "out" and rew["teamid"] == pick["teamid"] and rew["accumulate"] is True
+                assert len(rew["matches"]) == hc.ARENA_MATCHES and [r_["rewards"]["matchcount"] for r_ in rew["matches"]] == list(range(1, hc.ARENA_MATCHES + 1))
+                assert rew["pvp"]["rewards"]["win"] == [{"itemid": hc.EP_ITEM, "count": m0["ep"]}] and rew["pvp"]["rewards"]["streak"] == []
+                assert my_ep() == before + m0["ep"] + m0["bonus"] and rew["resources"][0]["uri"] == "/coach/me"
+                assert hc.boxing_run(hc._state(), hc.ARENA_ID) is None and not B("/boxingday/reward", {"boxingid": hc.ARENA_ID})["result"]
+                assert B("/boxingday/info")["schedules"][aid]["state"] == "none"
+                # a run given up pays nothing
+                r = B("/boxingday/room", enter); rid = r["resources"][0]["body"]["roomid"]; weak = r["suggestiveteams"][-1]
+                assert r["starting"] and r["teamid"] == 0 and team(weak["teamid"])["result"]
+                play(2, 0)
+                assert not body(hc.route("/boxingday/99/close")("", b"{}"))["result"] and body(hc.route(f"/boxingday/{aid}/close")("", b"{}"))["result"]
+                before = my_ep()
+                rew = B("/boxingday/reward", {"boxingid": hc.ARENA_ID})
+                assert rew["oldstate"] == "out" and rew["pvp"]["rewards"] == {"win": [], "streak": [], "breakbonus": [], "gradebonus": []}
+                assert my_ep() == before and all(r_["rewards"]["win"]["money"] == 0 and "gradebonus" not in r_["rewards"] for r_ in rew["matches"])
+                # every match won: the run closes, each win and each break of a higher club is paid
+                r = B("/boxingday/room", enter); rid = r["resources"][0]["body"]["roomid"]; weak = r["suggestiveteams"][-1]
+                assert team(weak["teamid"])["result"]
+                for _ in range(hc.ARENA_MATCHES):
+                    play(1, 0)
+                run = hc.boxing_run(hc._state(), hc.ARENA_ID)
+                assert run["state"] == "closed" and [m_["ep"] for m_ in run["matches"]] == [win_ep(n, weak["grade"]) for n in range(1, hc.ARENA_MATCHES + 1)]
+                assert [m_["grade"] for m_ in run["matches"]] == sorted(m_["grade"] for m_ in run["matches"]) and run["matches"][-1]["bonus"] > 0
+                before, bonus = my_ep(), sum(m_["bonus"] for m_ in run["matches"])
+                rew = B("/boxingday/reward", {"boxingid": hc.ARENA_ID})
+                assert rew["oldstate"] == "closed" and rew["pvp"]["rewards"]["gradebonus"] == [{"itemid": hc.EP_ITEM, "count": bonus}]
+                assert my_ep() == before + sum(m_["ep"] for m_ in run["matches"]) + bonus
+                assert any(r_["breakgrade"] and r_["rewards"]["gradebonus"]["money"] > 0 for r_ in rew["matches"])
+                # the day's entrances are used up; Info Manager counts the matches
+                assert hc.BOXING_DAILY == 3 and B("/boxingday/room", enter) == {"result": False, "reason": "exceeds joincount"}
+                st = hc._state(); bx = hc.coach_me(st, hc._default_slot(st))["statistics"]["boxingday"]
+                assert bx["pvp"] == {"wins": 2 + hc.ARENA_MATCHES, "draws": 1, "losses": 2, "maxstreak": hc.ARENA_MATCHES, "bestrank": 0} and set(bx["pve"].values()) == {0}
+                st = hc._state(); hc.arena_data(st)["day"] = "2000-01-01"; hc._save(st)  # a new day
+                assert B("/boxingday/summary")["summaries"][aid]["joincount"] == 0
+                # a record from before Survival (one Arena run and its count) is read as it was
+                st = hc._state(); hc.my_coach(st)["arena"] = {"day": hc.today_wib(), "joins": 2, "run": {"id": "old", "state": "playing", "teamid": 0, "grade": 0, "teams": [], "matches": []}}
+                assert hc.arena_data(st)["joins"] == {aid: 2} and hc.boxing_run(st, hc.ARENA_ID)["bid"] == hc.ARENA_ID and "run" not in hc.my_coach(st)["arena"]
+                # --- Survival (the mode's type premier): a win streak with my own squad, in three classes
+                sch = B("/boxingday/info")["schedules"]
+                assert [(sch[str(b)]["type"], sch[str(b)]["classlevel"], sch[str(b)]["teamselect"], sch[str(b)]["fee"]) for b in hc.PREMIER_IDS] == [
+                    ("premier", lv, "user", hc.arena_ep(f)) for lv, f in enumerate(hc.PREMIER_FEE, 1)] and len(sch) == 1 + len(hc.PREMIER_IDS)
+                summ = B("/boxingday/summary")["summaries"]
+                assert all(summ[str(b)]["type"] == "premier" and summ[str(b)]["maxrewards"]["money"] == hc.boxing_best(b) > sch[str(b)]["fee"] for b in hc.PREMIER_IDS)
+                bronze, silver, gold = hc.PREMIER_IDS
+                st = hc._state(); hc.my_coach(st)["ep"] = ep0; hc._save(st)
+                go = lambda bid: B("/boxingday/room", {**enter, "boxingid": bid})
+                r = go(bronze); rid = r["resources"][0]["body"]["roomid"]
+                assert r["result"] and r["starting"] and r["boxingid"] == bronze and "teamid" not in r and "suggestiveteams" not in r
+                assert my_ep() == ep0 - hc.arena_ep(hc.PREMIER_FEE[0]) and r["resources"][0]["body"]["boxingid"] == bronze
+                assert go(gold) == {"result": False, "reason": "invalid stage"}  # one class at a time: the client resumes the one on
+                assert not team(1)["result"]  # no club to pick: my own squad plays
+                zero = {k: {"money": 0} for k in ("win", "streak", "breakbonus", "gradebonus")}
+                wait = B(f"/boxingday/{bronze}/info/pvp")
+                assert wait["record"]["win"] == 0 and len(wait["record"]["matches"]) == hc.PREMIER_WINS and wait["rewards"] == zero
+                assert wait["maxrewards"] == {"money": hc.boxing_best(bronze)} and "teamgrade" not in wait
+
+                def streak(gf, ga, bid):  # "Win streak challenge": my club against a manager; a level score is played out
+                    rq(rid, "matchmaking"); fire()
+                    st = hc._state(); m = st["match"]; lp = st["ladder_pending"]; run = hc.boxing_run(st, bid)
+                    assert m["type"] == "Boxing_PvP" and m["side"]["left"]["team"]["teamid"] == hc.my_teamid(st) and m["gamesettings"]["drawMode"] == 1
+                    assert m["gamesettings"]["difficulty"] == hc.boxing_level(run) and (lp["kind"], lp["boxingid"], lp["club"]) == ("boxing", bid, False)
+                    assert m["side"]["right"]["team"]["teamid"] == hc.vm_by_id(lp["opponent"])["teamid"] == lp["teamid"]
+                    end(gf, ga)
+                streak(2, 0, bronze); streak(1, 0, bronze)
+                run = hc.boxing_run(hc._state(), bronze); got = hc.premier_ep(bronze, 1) + hc.premier_ep(bronze, 2)
+                assert run["state"] == "playing" and sum(m_["ep"] for m_ in run["matches"]) == got and hc.premier_ep(bronze, 1) == hc.arena_ep(hc.PREMIER_WIN_EP[0])
+                wait = B(f"/boxingday/{bronze}/info/pvp")
+                assert wait["record"]["win"] == 2 and wait["rewards"] == {**zero, "win": {"money": got}}
+                assert [row["rewards"]["win"]["money"] for row in wait["record"]["matches"]] == [hc.premier_ep(bronze, n) for n in range(1, hc.PREMIER_WINS + 1)]
+                # "Menyerah": the run ends with what it collected
+                assert body(hc.route(f"/boxingday/{bronze}/close")("", b"{}"))["result"] and hc.boxing_run(hc._state(), bronze)["state"] == "closed"
+                before = my_ep()
+                rew = B("/boxingday/reward", {"boxingid": bronze})
+                assert rew["oldstate"] == "closed" and rew["rewards"] == {**zero, "win": {"money": got}} and len(rew["matches"]) == hc.PREMIER_WINS
+                assert rew["pvp"]["rewards"]["win"] == [{"itemid": hc.EP_ITEM, "count": got}] and my_ep() == before + got
+                # a match lost ends a run with nothing
+                r = go(gold); rid = r["resources"][0]["body"]["roomid"]
+                assert r["starting"] and hc.premier_ep(gold, 1) == hc.arena_ep(hc.PREMIER_WIN_EP[0] * hc.PREMIER_FEE[2] / hc.PREMIER_FEE[0])
+                streak(1, 0, gold); streak(0, 1, gold)
+                assert hc.boxing_run(hc._state(), gold)["state"] == "out"
+                before = my_ep()
+                rew = B("/boxingday/reward", {"boxingid": gold})
+                assert rew["oldstate"] == "out" and rew["rewards"] == zero and rew["pvp"]["rewards"]["win"] == [] and my_ep() == before
+                assert all(row["rewards"]["win"]["money"] == 0 for row in rew["matches"]) and rew["matches"][1]["goalsconceded"] == 1
+                # the whole streak: everything is paid
+                r = go(silver); rid = r["resources"][0]["body"]["roomid"]
+                for _ in range(hc.PREMIER_WINS):
+                    streak(3, 2, silver)
+                assert hc.boxing_run(hc._state(), silver)["state"] == "closed"
+                before = my_ep()
+                rew = B("/boxingday/reward", {"boxingid": silver})
+                assert rew["oldstate"] == "closed" and my_ep() == before + hc.boxing_best(silver) and hc.arena_data(hc._state())["runs"] == {}
+                assert hc.arena_data(hc._state())["joins"] == {str(bronze): 1, str(gold): 1, str(silver): 1}
+            arena_checks()
         finally:
             hc.threading.Timer = real_timer
             timers.clear()
@@ -2319,6 +2522,13 @@ def main():
             with hc.closing(hc._db()) as c:
                 madrid = gen_teams.team(c, 243)
             assert {int(p["spid"]) // 1000000 for p in madrid["team"]["players"]} == {gen_teams.LEGACY_SEASON}
+            # issue #43: a club FO3 ID never had (AC Milan) plays FO3's cards of every year in classic, none
+            # added, and is listed when they make a squad
+            with hc.closing(hc._db()) as c:
+                milan = gen_teams.team(c, 47)
+            hc._CLUBS.clear(); hc._CLUBS_KIT.clear()
+            assert bool(milan) == (47 in {t for _, ls in hc.all_clubs() for _, ts in ls for t in ts})
+            assert not milan or not {int(p["spid"]) // 1000000 for p in milan["team"]["players"]} & hc.ADDED_SEASONS
             A("world_set", world="modern")
             gen_teams.WORLD = gen_teams.world()
             modern = {c.spid // 1000000 for cs in hc.vm_card_pool.__wrapped__().values() for c in cs}
@@ -2328,6 +2538,7 @@ def main():
             assert got[:len(base)] == base and {v for e in got[len(base):] for v in e["value"]} <= set(hc.card_seasons())  # no own season here
         finally:
             gen_teams.WORLD_FILE, gen_teams.CURRENT_SEASON, gen_teams.WORLD = kept_world, kept_season, kept_running
+            hc._CLUBS.clear(); hc._CLUBS_KIT.clear()  # the club lists of the running world again
         # King of the Hill's region set (issue #36): Indonesia, Singapore / Malaysia, Thailand, Vietnam
         kept_koth = (hc.KOTH_FILE, hc.KOTH_CUSTOM_FILE)
         hc.KOTH_FILE, hc.KOTH_CUSTOM_FILE = os.path.join(tmp, "koth_admin.json"), os.path.join(tmp, "koth_custom.json")
@@ -2421,6 +2632,28 @@ def main():
         assert hc.coach_me(hc._state(), 0)["gpdata"]["point"] == sum(b["reward"]["count"] for q, b in zip(quests, bank["current"]) if "completedat" in q)
         shop = body(hc.ENDPOINTS["/shop/list/GPSHOP"]("", b""))  # its reward boxes, priced in GP
         assert [(e["product"]["itemid"], e["product"]["staticdata"]["bunches"][0]["price"]) for e in shop] == list(hc.GP_SHOP)
+        # issue #44: a reward box stretches its picture to 170 x 140 on screen, so its icon is the Shop's
+        # 170 x 120 one with transparent rows above and below; the image rows stay byte for byte
+        assert all(str(e["product"]["staticdata"]["bundleicon"]).startswith(hc.QUEST_ICON) for e in shop)
+
+        def rgba_png(w, h, raw, ctype=6):
+            chunk = lambda k, c: struct.pack(">I", len(c)) + k + c + struct.pack(">I", zlib.crc32(k + c))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+        rows = bytes([2]) + bytes(range(1, 17)) + bytes([0]) + bytes(range(17, 33))  # 4 x 2 RGBA, row 1 "Up" filtered
+        out = hc.pad_png(rgba_png(4, 2, rows), 1.0)
+        k = out.index(b"IDAT"); n = struct.unpack(">I", out[k - 4:k])[0]
+        assert struct.unpack(">II", out[16:24]) == (4, 4) and zlib.decompress(out[k + 4:k + 4 + n]) == bytes(17) + rows + bytes(17)
+        assert hc.pad_png(rgba_png(4, 2, rows[:13] + rows[17:30], ctype=2), 1.0) == rgba_png(4, 2, rows[:13] + rows[17:30], ctype=2)  # RGB: as it is
+        icon, real = os.path.join(tmp, "icon.png"), hc.asset_path
+        with open(icon, "wb") as f:
+            f.write(rgba_png(170, 120, bytes(681) * 120))
+        hc.asset_path = lambda rel: icon if rel == "externalAssets/shop/501.png" else real(rel)
+        try:
+            served = hc.cdn_file(f"externalAssets/shop/{hc.QUEST_ICON}501.png")
+        finally:
+            hc.asset_path = real
+        assert served[0] == "image/png" and struct.unpack(">II", served[1][16:24]) == (170, 140)
         st = hc._state(); hc.missions_state(st)["gp"] = 25; hc._save(st)
         buy_gp = lambda e: body(hc.ENDPOINTS["/shop/purchase"]("", json.dumps({"shopid": e["shopid"], "productid": e["product"]["itemid"], "bunch": 0}).encode()))
         assert buy_gp(shop[1])["resources"][0]["body"]["gpdata"]["point"] == 5 and buy_gp(shop[1])["reason"] == "NOT_ENOUGH_GP"
@@ -2534,7 +2767,7 @@ def main():
         assert refused("economy_set", players=0, packs=1, start_ep=0) and refused("economy_set", players=1, packs="x", start_ep=0)
         n_push = len(pushed)
         r = A("economy_set", players=2, packs=3, start_ep=5000, dynamic=False, shopfree=False)
-        assert r == dict(players=2.0, packs=3.0, start_ep=5000, dynamic=False, shopfree=False) and not hc.SHOP_FREE
+        assert r == dict(players=2.0, packs=3.0, start_ep=5000, dynamic=False, strict=False, shopfree=False) and not hc.SHOP_FREE
         # a running game keeps its Shop list for the whole session: the push makes it ask again, and
         # the game reads /shop/list/clear back and acts only on a new value (issue #30: a preset
         # chosen while the game ran left every price at 0)
@@ -2651,7 +2884,14 @@ def main():
         # turns EP into more EP. An Upgrade's fee takes what the try adds at its odds (boosts too), so
         # buying both cards and selling the result at the band's top never pays (a +3 tried with a +1
         # doubled its money); Easy keeps the 2% fee
+        # (with the strict rules, Sulit; Realistis keeps the game's own: a 2% fee, no offer cap. User:
+        # "harga upgrade pemain terlalu mahal", "ikuti aturan game aslinya saja untuk Realistis")
+        pa, pb = {"spid": 88158023, "grade": 1}, {"spid": 88158023, "grade": 1}
         A("economy_set", players=1, packs=1, start_ep=1000000, dynamic=True, shopfree=False)
+        base = max(1000, hc.sig3(hc.card_price(88158023, 1) // 50))
+        assert hc.enhance_cost(pa, pb, 1.0) == base and hc.trade_cap([pa]) is None and not hc.ECONOMY["strict"]
+        assert A("economy_set", players=1, packs=1, start_ep=1000000, dynamic=True, shopfree=False, strict=True)["strict"]
+        assert hc.enhance_cost(pa, pb, 1.0) > base and hc.trade_cap([pa])
         for s in sorted(hc.market_spids())[::2000][:25]:
             for tg in range(1, 10):
                 for mg in range(tg + 1):
@@ -2780,8 +3020,12 @@ def main():
             fixed, orig = (json.loads(hc.client_big(f, hc.LANG_ENTRY).decode("utf-8-sig")) for f in (out, src))
             assert out == hc.LANG_FIXED and (fixed["COMMON_TIME_DAY"], fixed["COMMON_WEATHER_DUSK"]) == ("Siang", "Mendung")
             assert fixed["LIVEBOOST_CUSTOM_2900"] == "Team of the Week"  # Live Boost's one group
-            keep = ("COMMON_TIME_DAY", "COMMON_WEATHER_DUSK", "LIVEBOOST_CUSTOM_2900")
-            assert {k: v for k, v in fixed.items() if k not in keep} == {k: v for k, v in orig.items() if k not in keep}
+            # Skuad Pinjaman: its tooltip as the server runs the event, and the labels the pack lacks
+            assert fixed["RENTAL_SQUAD_MAIN_SUB_TITLE_11"].startswith("Pemain sewaan pulang") and fixed["RENTAL_SQUAD_FREEROM_TITLE"] == "Skuad Pinjaman"
+            keep = ("COMMON_TIME_DAY", "COMMON_WEATHER_DUSK", "LIVEBOOST_CUSTOM_2900", "RENTAL_SQUAD_MAIN_SUB_TITLE_11")
+            added = {k: v for k, v in hc.LANG_ADD.items() if k not in orig}  # LANG_ADD's keys the pack lacks (Kontrak pemain's notices)
+            assert {"CRAFTSYSTEM_NOTICE01", "CRAFTSYSTEM_NOTICE02"} <= set(added) and all(fixed[k] == v for k, v in added.items())
+            assert {k: v for k, v in fixed.items() if k not in keep and k not in added} == {k: v for k, v in orig.items() if k not in keep}
             assert hc.language_pack(src) == out and hc.cdn_file(hc.LANG_PACK)[1] == open(out, "rb").read()
             built = os.stat(out).st_mtime_ns
             assert hc.language_pack(src) == out and os.stat(out).st_mtime_ns == built  # built once
@@ -2792,8 +3036,9 @@ def main():
             # LANG_ADD's and then the Indonesian pack's fill the gaps
             tha = json.loads(hc.lang_missing('﻿{"STAFFPACK_NAME_11": "x"}'.encode()).decode("utf-8-sig"))
             assert tha["STAFFPACK_NAME_11"] == "x" and tha["STAFFPACK_NAME_12"] == hc.LANG_ADD["STAFFPACK_NAME_12"]
-            assert tha["COMMON_TIME_DAY"] == orig["COMMON_TIME_DAY"] and len(tha) == len(orig)
-            assert hc.lang_missing(hc.client_big(src, hc.LANG_ENTRY)) == hc.client_big(src, hc.LANG_ENTRY)  # nothing missing
+            assert tha["COMMON_TIME_DAY"] == orig["COMMON_TIME_DAY"] and len(tha) == len(orig) + len(added)
+            ind = json.loads(hc.lang_missing(hc.client_big(src, hc.LANG_ENTRY)).decode("utf-8-sig"))
+            assert ind == {**orig, **added}  # the Indonesian pack itself gains only LANG_ADD's missing keys
             junk = os.path.join(tmp, "junk.big")
             with open(junk, "wb") as f:
                 f.write(b"<html>404</html>")  # a damaged pack: served as it is, never no reply
@@ -2848,6 +3093,23 @@ def main():
         assert {c["itemid"] for c in rw["extra"]["availables"]} <= {hc.EP_ITEM, pid}
         mine = rw["extra"]["availables"][0]  # the opened card is credited
         assert (ep(), items()[0]["remains"]) == ((ep1 + 777, n1) if mine["itemid"] == hc.EP_ITEM else (ep1, n1 + 1))
+        # issue #44: a sub who came on (matchStats substitutes, role 28) gets exp too; the unused bench
+        # (reserved) does not
+        st = hc._state(); pos = st["teams"][str(hc._default_slot(st))]["squad"]["positions"]
+        xi, subs = [s for s in pos if s["pos"] < hc.POS_SUB][:1], [s for s in pos if s["pos"] == hc.POS_SUB][:2]
+        card = lambda s: str(s.get("id") or s["spid"])
+        stats = {"myTeam": "home", "opponentTeam": "away", "away": {"score": 0},
+                 "home": {"score": 0, "players": [{"spid": int(xi[0]["spid"]) % 1000000}],
+                          "substitutes": [{"spid": int(subs[0]["spid"]) % 1000000, "role": 28}],
+                          "reserved": [{"id": card(subs[1]), "rating": 0}]}}
+        got = [p["id"] for p in hc.match_reward(copy.deepcopy(st), stats)["players"]]
+        assert got == [card(xi[0]), card(subs[0])], got
+        # a shootout decides a level score: won on penalties = the win reward
+        pen = lambda a, b: {"myTeam": "away", "opponentTeam": "home", "home": {"score": 1, "shootout": b}, "away": {"score": 1, "shootout": a}}
+        assert [hc.match_outcome(pen(4, 3)), hc.match_outcome(pen(2, 4)), hc.match_outcome(pen(0, 0))] == [1, -1, 0]
+        cfg2 = A("match_rewards_set", result={**res, "win": {"ep": 9000, "coach": 50, "player": 40}}, cards=cfg["cards"])
+        assert hc.match_reward(copy.deepcopy(hc._state()), pen(5, 4))["money"]["reward"]["total"] == 9000
+        assert A("match_rewards_set", result=res, cards=cfg2["cards"]) == cfg
         assert refused("match_rewards_set", result=res, cards=[[1, 2]]) and refused("match_rewards_set", result=res, cards=[])
         assert refused("match_rewards_set", result={}, cards=[[1, {"ep": 1}]])
         os.remove(hc.MATCH_REWARD_FILE)
@@ -2910,7 +3172,7 @@ def main():
         assert len(A("log", n=5)["lines"]) <= 5
         # issue #36: the login notice's picture (admin Pengumuman tab -> gamedata/notice.png, served as
         # externalAssets/notice/notice.png); the user's own one is put back afterwards
-        import base64, struct, zlib
+        import base64
         def png(w, h):
             chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
             return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
@@ -2985,6 +3247,15 @@ def main():
         # (issue #36, 2026-11-09: "automatically retry failed downloads") it goes on, waiting 10 s more,
         # doubling, up to 5 min; only TRIES refusals in a row end it
         assert waits == [0, 10, 0, 0, 10, 20, 40, 80, 160, 300] and open(os.path.join(fa.EXT, "crests", "large", "s4.png"), "rb").read() == b"\x89PNG crest"
+        # issue #43 ("where to get crest and uniform?"): the club picker's kit pictures, home/away/third of a club
+        real_index, real_asked = fa.hc.club_index, fa._asked
+        fa.hc.club_index, fa._asked = (lambda: [("Italy", [(31, [47, 48])])]), (lambda pattern: [243, 47])
+        try:
+            u = fa.wanted_uniforms()
+        finally:
+            fa.hc.club_index, fa._asked = real_index, real_asked
+        assert [r for r, _ in u[:4]] == ["uniforms/j0_243.png", "uniforms/j1_243.png", "uniforms/j2_243.png", "uniforms/j0_47.png"]
+        assert len(u) == 9 and u[3][1] == fa.FA + "uniforms/j0_47.png" and "uniforms" in admin.ASSET_KINDS
         tries, fa.TRIES, waits[:] = fa.TRIES, 2, []
         fa.urllib.request.urlopen = answer
         try:
@@ -3403,6 +3674,169 @@ def main():
         hc._save(hc._state() | {"teams": {**hc._state()["teams"], str(hc._default_slot(st)): t}})
         res = next(p for p in t["players"] if p.get("team2"))
         assert body(hc.route(f"/player/{hc.iid(res)}/move/firstteam")("", b"{}"))["result"]
+        # issue #44: Lepas (DELETE /player/<_id>) takes a card away for good, the reply's /coach/me without
+        # it (the player stayed in the list); a starter stays, and a GET is no release
+        t = hc._state()["teams"][str(hc._default_slot(st))]
+        gone = next(p for p in t["players"] if not hc.in_squad(t, p))
+        starter = next(p for p in t["players"] if hc.is_starter(t, p))
+        release = lambda p, m="DELETE": body(hc.route(f"/player/{hc.iid(p)}")("", json.dumps({"_method": m}).encode()))
+        assert release(gone, "GET") == {} and release(starter)["reason"] == "COMMON_PLAYER_INFO_REMOVE_NOTALLOWED"
+        r = release(gone)
+        assert r["result"] and hc.iid(gone) not in {p["_id"] for p in r["resources"][0]["body"]["team"]["players"]}
+        assert len(hc._state()["teams"][str(hc._default_slot(st))]["players"]) == len(t["players"]) - 1
+        assert release(gone) == {"result": False, "reason": "not exists player"}
+        # issue #44: Kontrak pemain (craft) lists the best Legend players; a "Kotak player piece" gives 1-3
+        # pieces of one of them; 10 pieces + a contract + the fee sign his card
+        recipes = body(hc.ENDPOINTS["/mixin/recipes"]("", b""))
+        assert len(recipes) == hc.CRAFT_DEFAULT["count"] and all(r["category"] == "player" for r in recipes.values())
+        rid, r = next(iter(recipes.items()))
+        spid, piece = r["result"]["normal"]["id"], r["materials"][0]["itemid"]
+        assert spid // 1000000 in hc.TC_LEGENDS and hc.on_market(spid) and piece == hc.CRAFT_PIECE + int(rid)
+        assert r["materials"][1] == {"itemid": hc.CRAFT_CONTRACT, "count": 1} and 0 < r["money"]["ep"] < r["result"]["normal"]["price"]
+        st = hc._state(); coach = hc.my_coach(st)
+        coach["items"] = [i for i in coach.get("items", []) if not hc.is_piece(i["itemid"]) and i["itemid"] != hc.CRAFT_CONTRACT]
+        box = hc.inventory_add(coach, hc.CRAFT_BOX, 1); hc._save(st)
+        got = body(hc.route(f"/item/{box['_id']}/use")("", json.dumps({"id": hc.CRAFT_BOX}).encode()))
+        assert got["result"] and hc.is_piece(got["item"]["itemid"]) and 1 <= got["item"]["count"] <= 3
+        assert got["item"]["staticdata"]["type"] == "ITEM_PLAYER_CRAFT" and got["item"]["staticdata"]["spid"] // 1000000 in hc.TC_LEGENDS
+        mine = {i["itemid"]: i for i in hc.coach_me(hc._state(), hc._default_slot(st))["items"]}
+        assert mine[got["item"]["itemid"]]["remains"] == got["item"]["count"] and hc.CRAFT_BOX not in mine
+        cache = body(hc.ENDPOINTS["/static/cache/item"]("", json.dumps({"itemids": [piece]}).encode()))
+        assert cache[str(piece)]["spid"] == spid and cache[str(piece)]["enhance"] == hc.CRAFT_DEFAULT["grade"]
+        mix = lambda rid: body(hc.route(f"/mixin/{rid}")("", json.dumps({"materials": []}).encode()))
+        assert mix(rid)["reason"] == "CRAFTSYSTEM_ERROR_02" and mix("1")["reason"] == "CRAFTSYSTEM_ERROR_03"
+        st = hc._state(); coach = hc.my_coach(st)
+        hc.inventory_add(coach, piece, hc.CRAFT_DEFAULT["pieces"] + 2); contract = hc.inventory_add(coach, hc.CRAFT_CONTRACT, 1)
+        coach["ep"] = r["money"]["ep"] - 1; hc._save(st)
+        assert mix(rid)["reason"] == "CRAFTSYSTEM_ERROR_05"
+        assert body(hc.route(f"/item/{contract['_id']}/use")("", b"{}"))["reason"] == "ITEM_USE_ERROR"  # only Kontrak pemain spends it
+        st = hc._state(); hc.my_coach(st)["ep"] = r["money"]["ep"] + 5; hc._save(st)
+        players = len(hc._state()["teams"][str(hc._default_slot(st))]["players"])
+        done = mix(rid)
+        assert done["result"] and done["results"] == [{"spid": spid, "grade": hc.CRAFT_DEFAULT["grade"]}], done
+        st = hc._state(); coach = hc.my_coach(st); t = st["teams"][str(hc._default_slot(st))]
+        left = {i["itemid"]: i["remains"] for i in coach["items"]}
+        assert coach["ep"] == 5 and hc.CRAFT_CONTRACT not in left and left[piece] >= 2
+        assert len(t["players"]) == players + 1 and t["players"][-1]["spid"] == spid and t["players"][-1]["grade"] == hc.CRAFT_DEFAULT["grade"]
+        assert any(p["spid"] == spid for p in done["resources"][0]["body"]["team"]["players"])
+        # issue #44 ("Can we change the player list in craft system?"): the admin page's Shop tab sets the
+        # list (one card a player, in its order), the pieces, the fee and the grade; reset = the default
+        cr = A("craft")
+        assert not cr["custom"] and len(cr["players"]) == hc.CRAFT_DEFAULT["count"] and cr["fee"] == 5 and cr["pieces"] == 10
+        messi = next(r["spid"] for r in A("search", q="Messi")["rows"] if r["market"])
+        assert refused("craft_set", players=[158023], pieces=4, fee=2, grade=3, count=30)  # season 0: an engine card
+        with hc.closing(hc._db()) as c:  # spid twice, then another card of his: one recipe a player
+            other = c.execute("SELECT spid FROM players WHERE playerid = ? AND spid != ? AND spid >= 1000000",
+                              (spid % 1000000, spid)).fetchone()
+        own = [messi, spid, spid] + ([other[0]] if other else [])
+        cr = A("craft_set", players=own, pieces=4, fee=2.5, grade=3, count=30)
+        assert cr["custom"] and [r["spid"] for r in cr["players"]] == [messi, spid] and cr["fee"] == 2.5
+        rec = body(hc.ENDPOINTS["/mixin/recipes"]("", b""))
+        assert list(rec) == [str(messi % 1000000), str(spid % 1000000)]
+        assert rec[str(messi % 1000000)]["materials"][0]["count"] == 4 and rec[str(messi % 1000000)]["result"]["normal"]["grade"] == 3
+        assert rec[str(messi % 1000000)]["money"]["ep"] == hc.sig3(hc.card_price(messi, 3) * 0.025)
+        assert hc.piece_def(hc.CRAFT_PIECE + messi % 1000000)["enhance"] == 3
+        assert refused("craft_set", players=[1234567], pieces=4, fee=2, grade=3, count=30)  # no such card
+        assert refused("craft_set", players=[], pieces=0, fee=2, grade=3, count=30) and refused("craft_set", players=[], pieces=4, fee=101, grade=3, count=30)
+        assert len(A("craft_set", players=[], pieces=10, fee=5, grade=1, count=12)["players"]) == 12  # the default list, 12 long
+        assert A("craft_set", reset=True)["players"] == A("craft")["players"] and not os.path.isfile(hc.CRAFT_FILE)
+        # --- Skuad Pinjaman (LoanSquadScreen): the month's loan squad
+        R = lambda path, req=None: body((hc.ENDPOINTS.get(path) or hc.route(path))("", json.dumps(req).encode() if req is not None else b""))
+        sent, real_timer, real_push = [], hc.threading.Timer, hc.messenger_push
+        hc.messenger_push = lambda uri, b: sent.append((uri, b))
+        hc.threading.Timer = lambda s, fn, args=(): type("T", (), {"start": lambda self: fn(*args)})()
+        try:
+            sid, first, last = hc.rental_season()
+            assert hc.rental_season(calendar.timegm((2026, 12, 31, 17, 0, 0))) == (202701, 20270101, 20270131)  # 00:00 WIB
+            limit = hc.rental_limit()
+            assert limit >= 11 * hc.rental_price(*hc.RENTAL_BUDGET)
+            static = R("/static/db/RENTALPLAYER")
+            assert static["config"] == {"scout": {"point": hc.RENTAL_COST}, "search": {"grade": hc.RENTAL_GRADE_MAX}}
+            assert len(static["formations"]) == len(hc.formation_table()["common"]) > 0
+            f0 = next(iter(static["formations"].values()))
+            assert f0["formationname"] and f0["position0"] == 0 and all(f"offset{i}{a}" in f0 and f"position{i}" in f0 for i in range(11) for a in "xy")
+            info = R("/rentalplayer/squad")
+            assert info == {"target": True, "startdate": first, "enddate": last, "scoutpoint": 0, "squadvalue": limit, "completed": False}
+            fid = int(next(iter(static["formations"])))
+            prop = R(f"/rentalplayer/squad/proposal/{fid}")["players"]
+            assert len(prop) == 11 == len({r["spid"] % 1000000 for r in prop}) and prop == R(f"/rentalplayer/squad/proposal/{fid}")["players"]
+            assert sum(r["price"] for r in prop) <= limit and all(r["expandme"] == "player" and "contracttype" not in r for r in prop)
+            shape = hc.rental_formations()[fid]["positions"]
+            pos_of = dict(c for by in hc.rental_pool().values() for cards in by.values() for c in cards)
+            assert all(hc.RENTAL_LINE[pos_of[r["spid"]]] == hc.RENTAL_LINE[x] for r, x in zip(prop, shape))  # a card of the slot's line
+            assert R("/rentalplayer/squad/proposal/99999") == {"players": []}
+            for line in hc.LINES:
+                for g in (1, hc.RENTAL_GRADE_MAX):
+                    rows = R(f"/rentalplayer/search/{line}/{g}")["players"]
+                    assert rows and all(r["grade"] == g and r["price"] <= limit * hc.RENTAL_SHARE for r in rows)
+                    assert all(hc.RENTAL_LINE[pos_of[r["spid"]]] == line and hc.on_market(r["spid"]) for r in rows)
+            assert R(f"/rentalplayer/search/FW/{hc.RENTAL_GRADE_MAX + 1}") == R("/rentalplayer/search/FW/0") == {"players": []}
+            # confirm: 11 different players, Market cards, +1..+max, within the limit, once a season
+            pick = [{"spid": r["spid"], "grade": r["grade"]} for r in prop]
+            before = len(hc._state()["teams"][str(hc._default_slot(hc._state()))]["players"])
+            tops = {}  # the five dearest candidates at the top grade (one card a player): over the limit by themselves
+            for r in sorted((r for line in hc.LINES for r in R(f"/rentalplayer/search/{line}/{hc.RENTAL_GRADE_MAX}")["players"]), key=lambda r: -r["price"]):
+                tops.setdefault(r["spid"] % 1000000, {"spid": r["spid"], "grade": r["grade"]})
+            dear = list(tops.values())[:5] + [x for x in pick if x["spid"] % 1000000 not in list(tops)[:5]][:6]
+            bad = lambda **kw: R("/rentalplayer/squad", {"formationid": fid, "players": pick, **kw})
+            assert not bad(players=pick[:10])["result"] and not bad(players=pick[:10] + pick[:1])["result"]
+            assert not bad(formationid=99999)["result"] and not bad(players=[{**pick[0], "grade": hc.RENTAL_GRADE_MAX + 1}] + pick[1:])["result"]
+            assert not bad(players=[{"spid": 1234567, "grade": 1}] + pick[1:])["result"] and not bad(players="x")["result"]
+            assert len(dear) == 11 and sum(hc.card_price(x["spid"], x["grade"]) for x in dear) > limit
+            assert bad(players=dear) == {"result": False, "reason": "RENTAL_SQUAD_POPUP_TITLE_02"}
+            assert len(hc._state()["teams"][str(hc._default_slot(hc._state()))]["players"]) == before and not sent
+            done = R("/rentalplayer/squad", {"formationid": fid, "players": pick})
+            assert done["result"] and done["formationId"] == fid
+            got = [r["body"] for r in done["resources"]]
+            # the game's club gets the cards by a push to the players' partial path, {_id: card}
+            assert sent == [("/coach/me?path=team.players.$", {c["_id"]: c for c in got})] and len(sent[0][1]) == 11
+            assert [(c["spid"], c["grade"]) for c in got] == [(x["spid"], x["grade"]) for x in pick]  # slot order
+            assert all(c["contracttype"] == "rental" and c["state"] == "first" and c["id"] == c["_id"] and c["price"] > 0 for c in got)
+            st = hc._state(); slot = hc._default_slot(st); team = st["teams"][str(slot)]
+            assert len(team["players"]) == before + 11 == len(hc.coach_me(st, slot)["team"]["players"])
+            assert bad() == {"result": False, "reason": "RENTAL_SQUAD_POPUP_TEXT_05"}
+            info = R("/rentalplayer/squad")
+            assert info["completed"] and info["formationid"] == fid and [c["playerid"] for c in info["players"]] == [c["id"] for c in got]
+            assert all(c["contracttype"] == "rental" and c["price"] == hc.card_price(c["spid"], c["grade"]) for c in info["players"])
+            # a rented card is not for sale, release, upgrade or trade
+            rid = got[0]["id"]; card = next(x for x in team["players"] if hc.iid(x) == rid)
+            assert not body(hc.ENDPOINTS["/transfer/offer"]("", json.dumps({"playerobjectid": rid, "price": 1}).encode()))["result"]
+            assert not body(hc.route(f"/player/{rid}")("", b'{"_method": "DELETE"}'))["result"]
+            twin = hc.add_player(team, card["spid"], 1)
+            assert hc.enhance_pair(team, rid, hc.iid(twin)) == (None, None) == hc.enhance_pair(team, hc.iid(twin), rid)
+            hc.remove_player(team, twin)
+            assert hc.card_bound(card) and not hc.card_bound(twin)
+            own = [{"spid": i} for i in range(20)]  # while cards are rented, 18 of the club's own stay
+            assert not hc.rental_keeps({"players": own[:18] + hc.rental_cards(team)}) and hc.rental_keeps({"players": own[:19] + hc.rental_cards(team)})
+            assert hc.rental_keeps({"players": own[:18]}) and not hc.rental_keeps({"players": own + hc.rental_cards(team)}, 3)
+            # scout points: a live match of mine while the squad is rented; a transfer takes RENTAL_COST
+            put = lambda i: R(f"/rentalplayer/{i}", {"_method": "PUT"})
+            for outcome in (1, 0, -1):
+                hc.rental_match(st, outcome)
+            assert hc.my_coach(st)["rental"]["points"] == sum(hc.RENTAL_POINTS); hc._save(st)
+            assert R("/rentalplayer/squad")["scoutpoint"] == sum(hc.RENTAL_POINTS) < hc.RENTAL_COST
+            assert put(rid) == {"result": False, "reason": "INVALID_PARAM"}
+            st = hc._state(); hc.my_coach(st)["rental"]["points"] = hc.RENTAL_COST + 7; hc._save(st)
+            moved = put(rid)
+            assert moved["result"] and moved["scoutpoint"] == 7 and moved["price"] == got[0]["price"] and moved["resources"][0]["uri"] == "/coach/me"
+            assert not put(rid)["result"] and not put("nosuchcard")["result"]
+            assert R(f"/rentalplayer/{rid}") == {}  # a GET of the path: as before
+            st = hc._state(); team = st["teams"][str(slot)]; card = next(x for x in team["players"] if hc.iid(x) == rid)
+            assert card["contracttype"] == "normal" and card["loan"] and "rental" not in card and hc.card_bound(card)
+            assert R("/rentalplayer/squad")["players"][0]["contracttype"] == "normal"
+            assert not body(hc.ENDPOINTS["/transfer/offer"]("", json.dumps({"playerobjectid": rid, "price": 1}).encode()))["result"]
+            # the month ends: the rented cards leave, the transferred one stays, the season starts over
+            assert hc.coach_cards_push(st, slot, gone=["a", "b"]) == ("/coach/me?path=team.players.$", {"a": None, "b": None})
+            assert not hc.rental_expire(st) and hc.rental_expire(st, sid + 1)
+            assert not hc.rental_cards(team) and len(team["players"]) == before + 1 and "rental" not in hc.my_coach(st)
+            left = {hc.iid(x) for x in team["players"]}
+            assert rid in left and all(str(s.get("id") or s["spid"]) in left for s in team["squad"]["positions"])
+            hc._save(st)
+            assert R("/rentalplayer/squad") == {"target": True, "startdate": first, "enddate": last, "scoutpoint": 0, "squadvalue": limit, "completed": False}
+            hc.rental_match(st, 1); assert "rental" not in hc.my_coach(st)  # no squad, no points
+            st = hc._state(); hc.remove_player(st["teams"][str(slot)], next(x for x in st["teams"][str(slot)]["players"] if hc.iid(x) == rid)); hc._save(st)
+        finally:
+            hc.threading.Timer, hc.messenger_push = real_timer, real_push
         # --- delete a manager: PUT /coach/<slot>/postponed -> "postpone" until hideat (restorable with
         # DELETE /coach/<_id>/postponed), then the slot is free and the club data goes with it
         slot = hc._default_slot(hc._state()); cid = hc.coach_id(slot)
