@@ -21,6 +21,14 @@ OUT = os.path.join(HERE, "responses")
 CRESTS = r"D:\FO3ID\32795\_cache\games\fo3id\externalAssets\crests\large"
 DEFAULT_TEAMS = [241, 243, 1, 9, 45, 22]  # Barcelona, Real Madrid, Arsenal, Liverpool, Juventus, Dortmund
 
+# Seasons dropped from the exhibition team-picker's allseason fallback (http_config.roster).
+# The WC-2014 set (79) is filed at tournament teamids with historyopen=1, so a plain allseason
+# pool pulls those cards into a club's squad via the former-player career path -- wrong for a
+# club preview. Deliberately NOT a blanket allseason filter: the World Cup modes field 79 cards
+# themselves (2014 cup card_sources=[{season:79},...]; super cup uses allseason), so this is
+# applied only where a caller opts in via a card source's "exclude_seasons" key.
+EXCLUDED_SEASONS = [79]
+
 # 4-4-2: (Enums.PLAYERPOSITION index, pitch x, y). x/y are FIFA-style formation offsets (0..1,
 # y from own goal); SquadScreenHandler reads them from squad.positions[i].starting[2..3] and
 # team.formations[].offsets.
@@ -399,21 +407,29 @@ def _source_rows(c, teamid, src, nation=None):
             hcond = ("(p.teamid = ? OR (p.historyopen = 1 AND p.playerid IN "
                      "(SELECT playerid FROM playerhistory WHERE teamid = ?)))")
             hargs = (int(team), int(team))
+        # exclude_seasons: e.g. [79] to drop the World-Cup-2014 set, whose cards are filed at
+        # tournament teamids and carry historyopen=1 -- so an allseason pool otherwise pulls them
+        # in as "career cards" of a former player and puts WC cards in a club's exhibition squad.
+        # Opt-in only: plain allseason keeps every season, so configured allseason card sources
+        # (and the batch counter's fallback to this function) are unchanged.
+        excluded = [int(s) for s in (src.get("exclude_seasons") or [])]
+        excond = (" AND p.spid / 1000000 NOT IN (%s)" % ",".join("?" * len(excluded))) if excluded else ""
+        exargs = tuple(excluded)
         seasons = src.get("seasons")
         if seasons:
             out, seen = [], set()
             for s in seasons:
                 rows = c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                                     WHERE {hcond}{_ng_sql()} AND p.spid / 1000000 = ?
+                                     WHERE {hcond}{_ng_sql()} AND p.spid / 1000000 = ?{excond}
                                      ORDER BY p.overallrating DESC, p.spid DESC""",
-                                 hargs + (int(s),)).fetchall()
+                                 hargs + (int(s),) + exargs).fetchall()
                 for r in rows:
                     if r["playerid"] not in seen:
                         seen.add(r["playerid"])
                         out.append(r)
             return out
         rows = c.execute(f"""SELECT p.* FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                             WHERE {hcond}{_ng_sql()}""", hargs).fetchall()
+                             WHERE {hcond}{_ng_sql()}{excond}""", hargs + exargs).fetchall()
         best = {}
         for r in rows:
             pid = r["playerid"]

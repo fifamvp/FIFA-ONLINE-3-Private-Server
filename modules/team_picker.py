@@ -209,10 +209,36 @@ def ep_authentic_team(kind, teamid, query, body):
         entry = next((e for e in tournament_config() if e.get("teamselect") == "authentic"), {})
     if entry is not None:
         r = tournament_roster(t, entry) or hc.roster(t)
-        team = dict(r["team"], players=[dict(p, id=str(p["spid"]), state="first")
-                                        for p in r["team"]["players"]])
+        raw_players = [dict(p, id=str(p["spid"]), state="first")
+                       for p in r["team"]["players"]]
     else:
-        r = hc.roster(t)
-        team = dict(r["team"], players=[dict(p, id=str(p["spid"])) for p in r["team"]["players"]])
+        # ExhibitionPlayerdisplaylist pages a five-slot substitute wheel starting at players[11],
+        # so the picker needs a full bench, not just a XI. Clubs whose current-season pool has
+        # only 11 cards (e.g. PSV 247) otherwise render a valid XI but throw #1010 on that wheel.
+        # min_players makes roster() fall back to allseason (minus EXCLUDED_SEASONS) for those.
+        r = hc.roster(t, min_players=18)
+        raw_players = [dict(p, id=str(p["spid"])) for p in r["team"]["players"]]
+
+    # ExhibitionTeamSelectFormation.data() (the exhibition team-picker's pitch) pairs the
+    # starting XI by ARRAY INDEX, not by spid: for i in 0..10 it reads squad.positions[i]
+    # together with players[i] (name/OVR/spid/x/y). gen_teams sorts players by OVR while
+    # squad.positions is in position-slot order, so unless we align them the picker draws
+    # the wrong man on each spot (e.g. the top-rated outfield player at goalkeeper). The
+    # official canned rosters used to happen to be laid out that way; generated ones are not.
+    # Reorder players so the first len(positions) entries follow squad.positions exactly,
+    # keeping the remaining players after them in their original order.
+    positions = r["team"]["squad"].get("positions") or []
+    if positions:
+        by_spid = {}
+        for p in raw_players:
+            by_spid.setdefault(int(p["spid"]), p)
+        ordered = [by_spid[int(pos["spid"])] for pos in positions if int(pos["spid"]) in by_spid]
+        seen = {id(p) for p in ordered}
+        ordered += [p for p in raw_players if id(p) not in seen]
+        players = ordered
+    else:
+        players = raw_players
+
+    team = dict(r["team"], players=players)
     team["captain"] = str(team["squad"].get("captain") or "")
     return hc._json({**r, "team": team, "teamid": t, "kit": hc.team_kit(t)})

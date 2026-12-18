@@ -754,7 +754,7 @@ def safe_lineup(team, rebuild):
     return team
 
 
-def roster(teamid):
+def roster(teamid, min_players=0):
     """{summary, team} of a club: the gen_teams.py roster file if there is one (2017 squads, so
     not while 26 LIVE is the current season), else built the same way straight from fifadb.
 
@@ -790,6 +790,28 @@ def roster(teamid):
         t = (gen_teams.team(c, teamid, sources=sources, formation=form,
                             min_lines=formation_lines(form) if form else None)
              or gen_teams.team(c, teamid, sources=sources, national=True, by_nation=True))
+        too_small = t is not None and min_players and len(t["team"].get("players") or []) < min_players
+        if t is None or too_small:
+            # A few clubs (e.g. Ajax 245) have fewer than 11 current-season cards after
+            # de-duplication, so gen_teams.team returns None and the caller gets an empty
+            # squad -- the exhibition picker's ExhibitionTeamSelectFormation.data() then
+            # dereferences players[0] and throws #1010. Others (e.g. PSV 247) have just enough
+            # for a XI: the formation renders, but ExhibitionPlayerdisplaylist pages a
+            # five-slot substitute wheel over players[11..15], so a <16-man squad makes it
+            # dereference an undefined player and throw #1010 there instead. Fall back to the
+            # club's cards from every season (allseason), which fills a full bench; min_players
+            # is opt-in so league AI / ladder / team-change callers keep their normal XI-size
+            # roster and their current-season card purity. The explicit card-source config
+            # still wins whenever it has enough cards of its own.
+            # Drop EXCLUDED_SEASONS (the WC-2014 set): allseason would otherwise drag those
+            # tournament cards into a club squad via the former-player career path. The list
+            # is the one central constant in gen_teams; tournament card sources never opt in.
+            fallback_src = [{"allseason": True, "exclude_seasons": gen_teams.EXCLUDED_SEASONS}]
+            fallback = (gen_teams.team(c, teamid, sources=fallback_src, formation=form,
+                                       min_lines=formation_lines(form) if form else None)
+                        or gen_teams.team(c, teamid, sources=fallback_src))
+            if fallback is not None:
+                t = fallback
     if t and canned:
         try:
             with open(canned) as fh:
@@ -8358,6 +8380,20 @@ def ep_my_summary(cid, query, body):
                             "statistics": {"ladder": me["statistics"]["ladder"]}}, "friends": VM_FRIENDS})
 
 
+def ep_coach_by_id(cid, query, body):
+    """GET /coach/<my 24-hex id>: my own profile's squad popup. The exhibition / custom-match
+    room's "my squad" button asks for the coach by its real id (not /coach/me); the client hands
+    the whole object to PlayerListUtil.generateCaptainFromCoachInfo, which dereferences
+    coach.team.captain/.squad/.players immediately. There was only /coach/<id>/summary and
+    /coach/<vm id>, so this fell through to {} and threw #1010. Return the same body as
+    /coach/me for my own id; any other id stays an empty object."""
+    st = _state()
+    coach = my_coach(st)
+    if coach["_id"] != cid:
+        return _json({})
+    return _json(coach_me(st, coach["slot"]))
+
+
 def ep_coach_profile(query, body):
     """PUT /coach/me/profile {description} | {picture: a card's _id} (Info Manager's Summary: its
     intro box, its manager photo; the photo redraws on result true)."""
@@ -8749,10 +8785,42 @@ def _room_ready(st, room, req, side):
         threading.Timer(1, ladder_found, (room["search"],)).start()
 
 
+def _room_move_my_side(st, room, req):
+    """PUT /room/<id>/my/side {side}: move my seat (RoomController.moveMySide). The client works
+    out my side by finding my coach id in side.<left|center|right|referee>.players, so a move is
+    taking my room_player out of whichever side holds it and putting it in the target side. It
+    used to hit the catch-all room route (a no-op), so become referee / resign referee / change
+    seat did nothing and the client kept showing the old side."""
+    target = req.get("side")
+    sides = room.get("side") or {}
+    if target not in sides:
+        return _json({"result": False, "reason": "invalid side"})
+    me = coach_me(st, _default_slot(st))
+    moved = None
+    for side, data in sides.items():
+        found = [p for p in (data.get("players") or []) if str(p.get("id")) == str(me["id"])]
+        if found:
+            moved = found[0]
+            data["players"] = [p for p in data["players"] if p is not moved]
+            data["ready"] = False
+    if moved is None:
+        return _json({"result": False, "reason": "not in room"})
+    sides[target].setdefault("players", []).append(moved)
+    sides[target]["ready"] = False
+
+
 def _room_leave(st, room, req):
-    """PUT /room/<id>/leave: out of the room (RoomProxy finds me gone: ON_LEAVE)."""
+    """PUT /room/<id>/leave: out of the room (RoomProxy finds me gone: ON_LEAVE). RoomProxy
+    decides I left by failing to find my coach id in ANY of side.left/center/right/referee
+    players (fetchRoomPlayerResource); only then onRoomChangeReceived calls changeTo(null).
+    Clearing just left used to be enough while I always sat on the left, but after my/side
+    lets me move to right/center/referee, leaving there still finds me -> the room screen
+    never closes (the Back button looks dead). Drop me from every side instead."""
+    me_id = str(coach_me(st, _default_slot(st))["id"])
     st.pop("room", None)
-    gone = dict(room, side={**room["side"], "left": {"players": [], "ready": False}})
+    gone = dict(room, side={name: {**data,
+        "players": [p for p in (data.get("players") or []) if str(p.get("id")) != me_id],
+        "ready": False} for name, data in room["side"].items()})
     return _json({"result": True, "resources": [{"uri": f"/room/{room['roomid']}", "body": gone}]})
 
 
@@ -10568,6 +10636,7 @@ ROUTES = [
     # a virtual manager's profile (CoachUserPopupScreen: summary, 1on1 rank, squad, achievements)
     (re.compile(r"/coach/(vm\d{4})/summary"), ep_vm_summary),
     (re.compile(r"/coach/([0-9a-f]{24})/summary"), ep_my_summary),
+    (re.compile(r"/coach/([0-9a-f]{24})"), ep_coach_by_id),
     (re.compile(r"/achievement/(\d+)/reward/(\d+)"), ep_achievement_reward),
     (re.compile(r"/achievement/(vm\d{4}|[0-9a-f]{24})"), ep_achievement_other),
     (re.compile(r"/badge/(\d+)/use"), ep_badge_use),
@@ -10598,6 +10667,7 @@ ROUTES = [
     (re.compile(r"/room/\d+/back"), ep_room_back),
     (re.compile(r"/room/\d+/type"), room_change(_room_type)), (re.compile(r"/room/\d+/AI"), room_change(_room_ai)),
     (re.compile(r"/room/\d+/side/(\w+)/ready"), room_change(_room_ready)),
+    (re.compile(r"/room/\d+/my/side"), room_change(_room_move_my_side)),
     (re.compile(r"/room/\d+/leave"), room_change(_room_leave)), (re.compile(r"/room/\d+/invite/(\w+)"), room_change(_room_invite)),
     (re.compile(r"/room/\d+/[\w/]+"), room_change(lambda st, room, req: None)),  # slotsize, drawmode, ...: as it is
     (re.compile(r"/static/db/SORTLEAGUE/(\d+)"), lambda n, q, b: _json(json.loads(ep_sortleague(q, b)[1]).get(n, []))),
