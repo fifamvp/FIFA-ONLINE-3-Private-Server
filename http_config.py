@@ -8521,6 +8521,12 @@ def ep_ladder_season_info(query, body):
 # division [i] {name, rank}, highrecord [i] {elo, rank}}], highrecords {elo [i], division [i]}}.
 # --------------------------------------------------------------------------- #
 LADDER_START, LADDER_K = 1000, 32
+# A fresh player / new season starts here in both Ladder and KOTH (PROFESSIONAL_A / expert A,
+# division rating 1400). This is only the player's starting rating; LADDER_START stays the fixed
+# zero point of the difficulty formula (10 + (vm_elo - LADDER_START)//55), the VM strength curves
+# and the rating floor, so raising it makes opponents stronger without inflating their displayed
+# difficulty or weakening the VMs.
+START_RATING = 1400
 LADDER_DEPLOY = 5  # Enums.LADDER_MAX_DEPLOY_MATCH: placement matches
 LADDER_MY_KEYS = {0: "ladder_pvp_1v1", 1: "ladder_pvp_2v2", 2: "ladder_pvp_3v3", 3: "ladder_mgr_pvp_1v1"}
 LADDER_TYPES = ("Ladder_PvP_1v1", "Ladder_PvP_2v2", "Ladder_PvP_3v3", "Ladder_MGR_PvP_1v1")  # LadderMatchController.matchTypes
@@ -8654,7 +8660,7 @@ def my_ladder(st):
             ladder_season_pay(st, lad)
             coach["ladderbest"] = [max(b, h) for b, h in zip(coach.get("ladderbest") or lad["high"], lad["high"])]
         lad.clear()
-        lad.update(sid=sid, elo=[LADDER_START] * LADDER_COUNT, high=[LADDER_START] * LADDER_COUNT,
+        lad.update(sid=sid, elo=[START_RATING] * LADDER_COUNT, high=[START_RATING] * LADDER_COUNT,
                    **{k: [0] * LADDER_COUNT for k in ("wins", "losses", "draws", "games")},
                    elos=[[] for _ in range(LADDER_COUNT)])
     return lad
@@ -8719,7 +8725,7 @@ def ladder_my_info(st):
                         "division": {"name": ladder_division(lad["elo"][i]), "rank": rank[i]},
                         "wins": lad["wins"][i], "losses": lad["losses"][i], "forfeits": 0,
                         "firstround": {"ongoing": lad["games"][i] < LADDER_DEPLOY, "wins": [r == 1 for r in done],
-                                       "beforeelo": LADDER_START,
+                                       "beforeelo": START_RATING,
                                        "afterelo": (lad.get("placed") or [None] * LADDER_COUNT)[i] or lad["elo"][i]}}
     played = [i for i in LADDER_MY_KEYS if lad["games"][i]]
     if played:
@@ -10265,6 +10271,18 @@ KOTH_SETS = {
            ("34", "Đông Nam Bộ", (("3401", "TP. Hồ Chí Minh"), ("3402", "Biên Hòa"), ("3403", "Thủ Dầu Một"),
                                   ("3404", "Vũng Tàu"))),
            ("35", "Tây Nam Bộ", (("3501", "Cần Thơ"), ("3502", "Long Xuyên"), ("3503", "Rạch Giá")))),
+    # Chinese set (region ids 71-74, cities 7101.. — clear of the custom set's 41+). Names are
+    # Chinese on purpose: the client looks each name up with Localization.getLocalizedString,
+    # which echoes the key back when absent, so a Chinese name displays as-is without any
+    # language-table edit.
+    "cn": (("71", "华东", (("7101", "上海"), ("7102", "南京"), ("7103", "杭州"), ("7104", "苏州"),
+                            ("7105", "青岛"), ("7106", "厦门"))),
+           ("72", "华南", (("7201", "广州"), ("7202", "深圳"), ("7203", "东莞"), ("7204", "佛山"),
+                            ("7205", "珠海"), ("7206", "南宁"))),
+           ("73", "华中", (("7301", "武汉"), ("7302", "长沙"), ("7303", "郑州"), ("7304", "合肥"),
+                            ("7305", "南昌"), ("7306", "济南"))),
+           ("74", "华北", (("7401", "北京"), ("7402", "天津"), ("7403", "石家庄"), ("7404", "太原"),
+                            ("7405", "沈阳"), ("7406", "大连")))),
 }
 KOTH_FILE = os.path.join(HERE, "gamedata", "koth.json")
 # King of the Hill rewards (user: "buat editor hadiah king off hill"): the admin page writes
@@ -10371,7 +10389,7 @@ def koth_season(sid):
     ny, nm = (y + m // 12, m % 12 + 1)
     divs, cfg = len(ladder_divisions()), koth_rewards()
     ranks = [{"rank_from": r["from"], "rank_to": r["to"], "items": r["items"]} for r in cfg["season"]["ranking"]]
-    return {"_id": str(sid), "title": f"King of the Hill {m:02d}/{y}",
+    return {"_id": str(sid), "title": f"地区争霸赛 {m:02d}/{y}",
             "schedule": {"startdt": f"{y}{m:02d}01", "enddt": f"{ny}{nm:02d}01", "week": [True] * 7, "midreward": KOTH_MIDREWARD,
                          "weekdays": {"starttime": "0000", "endtime": "2400"}, "weekend": {"starttime": "0000", "endtime": "2400"}},
             "regiongroup": {"id": KOTH_GROUP}, "scale": {"medium": 30, "large": 60, "exlarge": 100},
@@ -10414,8 +10432,8 @@ def my_koth(st, coach=None):
             above = sum(m["elo"][KOTH_LADDER] > r["elo"] for m in virtual_managers() if vm_region(m["_id"], key) == r["regionid"])
             r["prev"] = {"sid": r["sid"], "regionid": r["regionid"], "elo": r["elo"], "wins": r["wins"],
                          "rank": above + 1, "rewarded": False}
-        r.update(sid=sid, elo=LADDER_START, wins=0, draws=0, losses=0, streak=0, introid="",
-                 weeks=[{"wins": 0, "games": 0, "elo": LADDER_START} for _ in range(5)], paid=[])
+        r.update(sid=sid, elo=START_RATING, wins=0, draws=0, losses=0, streak=0, introid="",
+                 weeks=[{"wins": 0, "games": 0, "elo": START_RATING} for _ in range(5)], paid=[])
     for k in ("week", "weekwins", "weekgames"):  # the ISO-week counters of before
         r.pop(k, None)
     r.setdefault("weeks", [{"wins": 0, "games": 0, "elo": r["elo"]} for _ in range(5)])
