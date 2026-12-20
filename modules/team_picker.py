@@ -75,16 +75,22 @@ _CLUB_POWER = {}  # teamid -> average OVR of the best eleven (upstream all_clubs
 
 
 def club_index():
-    """[(nationid, [(leagueid, [teamid])])] of clubs with a full 2017 squad, strongest first (by
-    their best eleven); a league's nation is its players' most common nationality, except the
-    national-team group (NATION_PLACEHOLDER) and the multi-country junk buckets (CATCH_ALL_NATION).
-    National teams are league 78 with their players' nationalteamid as the squad (gen_teams.team)."""
+    """[(nationid, [(leagueid, [teamid])])] of clubs with a full CURRENT-season squad, strongest
+    first (by their best eleven); a league's nation is its players' most common nationality, except
+    the national-team group (NATION_PLACEHOLDER) and the multi-country junk buckets (CATCH_ALL_NATION).
+    National teams are league 78 with their players' nationalteamid as the squad (gen_teams.team).
+
+    CURRENT-season ONLY. This is the generic team wheel (SORTNATION / SORTLEAGUE / SORTTEAM), the
+    league's club list, the ranked VM clubs and the Arena pool -- every one of them a current-season
+    surface. A mode with its own card source must NOT go through this: a cup's pool uses
+    cup_club_ids(card_sources) and a league opponent's list uses league_teams (league_card_sources),
+    so an allseason cup can field a club whose current-season cards fall short (e.g. AC Milan 47)."""
     if not _CLUBS:
         with closing(hc._db()) as c:  # current-season cards + 2017 cards of the players without one
             rows = c.execute(f"""SELECT p.spid, p.leagueid, p.teamid, p.nationalteamid, p.nationality, {hc.POSOVR}
                                  FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                                 WHERE p.spid / 1000000 = ?1 OR (p.spid / 1000000 = ?2 AND p.playerid NOT IN
-                                       (SELECT playerid FROM players WHERE spid / 1000000 = ?1))""",
+                                 WHERE (p.spid / 1000000 = ?1 OR (p.spid / 1000000 = ?2 AND p.playerid NOT IN
+                                       (SELECT playerid FROM players WHERE spid / 1000000 = ?1))){gen_teams._ng_sql()}""",
                              (gen_teams.CURRENT_SEASON, gen_teams.LEGACY_SEASON)).fetchall()
         # League membership is authoritative from the team table, not the card's own leagueid.
         # A club with no table row (e.g. a newly injected local team) falls back to its cards'

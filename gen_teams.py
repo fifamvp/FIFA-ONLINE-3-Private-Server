@@ -458,6 +458,15 @@ def _source_rows(c, teamid, src, nation=None):
                      args + (int(src["season"]),)).fetchall()
 
 
+def can_field(c, teamid, src, nation=None):
+    """True if the card source `src` can field a starting XI: at least 11 cards, at least one of
+    them a goalkeeper, after the NG-engine filter. `_source_rows` already applies licensed=1,
+    _ng_sql() and (for allseason) the player-history pool, so this reuses it -- a single source of
+    truth for "can this side play", shared by the cup pool and the league's opponent list."""
+    rows = _source_rows(c, teamid, src, nation)
+    return len(rows) >= 11 and any(r["preferredposition1"] == 0 for r in rows)
+
+
 def squad_pool(c, teamid, sources=None, nation=None):
     """Every card the sources offer, one list per source, in priority order."""
     return ([_source_rows(c, teamid, src, nation) for src in sources] if sources

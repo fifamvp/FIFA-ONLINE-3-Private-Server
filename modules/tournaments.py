@@ -217,12 +217,19 @@ def tournament_random_pool(entry, rnd):
     rnd.top        keep only the strongest N of what is left (a rank cut: 64 = ranks 1..64)
     rnd.count      how many to draw (default: the pot's missing places)
 
-    The base pool is hc.cup_club_ids() -- clubs with a playable CURRENT-season squad, strongest
-    first -- so a cup that asks for `{"random": {}}` still gets real clubs."""
+    The base pool is hc.cup_club_ids() -- clubs that can field a starting XI, strongest first --
+    so a cup that asks for `{"random": {}}` still gets real clubs. A cup whose card_sources is
+    wider than current (allseason / a seasons list) passes that source down, so a club whose
+    current-season cards fall short but that the source CAN field (e.g. AC Milan under allseason's
+    player-history pool) still joins the draw -- the pool matches the cup's actual card source."""
     explicit = () if rnd.get("mode") == "league" else (rnd.get("teams") or ())
     if explicit:
         return [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in explicit]
-    ids = list(hc.cup_club_ids())
+    # The cup-level card source (not a per-team override: the pool is a list of clubs, not one
+    # team's cards). Pick the first source that widens beyond current, else stay current.
+    sources = (entry or {}).get("card_sources") or TOURNAMENT_DEFAULTS["card_sources"]
+    src = next((s for s in sources if s.get("allseason") or s.get("seasons")), None)
+    ids = list(hc.cup_club_ids(src=src))
     leagues = rnd.get("leagues") or ()
     if leagues:
         from modules.team_picker import team_league  # lazily: team_picker imports this module

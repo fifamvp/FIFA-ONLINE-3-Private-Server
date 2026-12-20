@@ -1331,6 +1331,28 @@ def card_ovr(spid):
     return card_ovrs([spid])[int(spid)]
 
 
+_BADGES = {}
+
+
+def card_badges(spid):
+    """17 ability-title indices for PlayerListUtil.checkBadges(): fifadb.players.badges is a
+    bitmask, checkBadges expands it as `__badges = [i for i in 0..16 if badges & (1<<i)]`.
+    PlayerDetailPopup.onAllBadgeMouseOver/onBadgeMouseOver read player.__badges and return
+    immediately when it is undefined. Only the squad handlers call checkBadges(); every other
+    panel (chat/market/scout/trade, and the detail popup itself) gets its player object through
+    expandPlayerStaticData(), which fills staticdata but never touches __badges -> no titles.
+    Pre-fill it server-side so all panels agree; updatePlayerBadges() only calls checkBadges()
+    when __badges is undefined, so a preset value is used as-is. Keep the client's own rule:
+    badges == 0 yields an empty array (checkBadges sets __badges = [] then returns)."""
+    spid = int(spid)
+    if spid not in _BADGES:
+        with closing(_db()) as c:
+            r = c.execute("SELECT badges FROM players WHERE spid = ?", (spid,)).fetchone()
+        mask = int(r[0]) if r and r[0] else 0
+        _BADGES[spid] = [i for i in range(17) if mask & (1 << i)]
+    return list(_BADGES[spid])
+
+
 def grade_of(p):
     """+0..+10. A club's starting players (stored without a grade) are +0: no market value
     (CoachProxy.expandTeam counts only grade > 0), not sellable; bought/packed cards start at +1."""
@@ -2599,6 +2621,7 @@ def owned_team(raw):
                         "stamina": SQUAD_STAMINA_DEFAULT, "condition": SQUAD_CONDITION_DEFAULT,
                         **{k: v for k, v in p.items() if k not in ("team2", "_last_match_played")},
                         "levelinfo": player_levelinfo(p),
+                        "__badges": card_badges(p["spid"]),
                         "_id": iid(p), "id": iid(p), "price": card_price(p["spid"], grade_of(p))}
                        for p in team["players"]]
     sq = dict(team["squad"])
@@ -3118,9 +3141,32 @@ def all_clubs():
 
 def league_teams(leagueid, mine):
     """My club + the other clubs of its league with a full squad, strongest first: the club picker's
-    (club_index: this season's cards, 2017 ones for players without one), so a club opened by
-    tools/fo4_season.py (OPEN_CLUBS: AC Milan & co., 26 LIVE squads) plays the Liga too."""
+    current-season list (club_index), plus -- when the league's card_sources is wider than current
+    (allseason / a seasons list) -- any club of that league whose current-season cards fall short
+    but that the source CAN field. So an allseason Liga can seat a club like AC Milan (47) whose
+    current cards are too few; the opponent list matches the card source `roster()` builds them
+    from (league_card_sources)."""
+    from modules import tournaments  # local: the module imports this one
     teams = next((ts for _, leagues in club_index() for lid, ts in leagues if lid == leagueid), [])
+    # The league-level source (via any of its clubs; per-team overrides are the exception, and a
+    # club whose own override changes its pool is still listed if the league source fields it).
+    src = None
+    for tid in ([mine] + teams):
+        sources = tournaments.league_card_sources(tid)
+        if sources:
+            src = next((s for s in sources if s.get("allseason") or s.get("seasons")), None)
+            if src:
+                break
+    if src:
+        from modules.team_picker import team_league
+        have = set(teams)
+        with closing(_db()) as c:
+            for tid in (team_league().get(str(leagueid)) or {}).get("teamids", ()):
+                tid = int(tid)
+                if tid in have or tid == mine:
+                    continue
+                if gen_teams.can_field(c, tid, src):
+                    teams.append(tid)
     return [mine] + [t for t in teams if t != mine][:LEAGUE_MAX - 1]
 
 #region 联赛难度调整
@@ -4181,28 +4227,53 @@ def set_card_grade(team, grade, level=0):
     return dict(team, players=players)
 
 
-def cup_club_ids(min_players=16):
-    """Club teamids with >= min_players licensed CURRENT-season cards, strongest first.
+def cup_club_ids(min_players=16, src=None):
+    """Club teamids that can field a starting XI under a card source, strongest first.
 
-    A club qualifies through its current-season cards; the unlicensed ones are the engine's
-    template cards. The old pool filter was `spid < 1000000` (season-0 template cards), a
-    season this fifadb has no rows for at all, so the pool came back empty and every cup was
-    built with one team and three empty groups -- the client's CupMainGroupStageTabPage then
-    reads a team that is not there and throws AS3 #1010 (2026-11-23). National teams are
-    excluded: they also carry licensed cards under their own id, and a cup is a club cup."""
+    The gate is "can field 11 (with a goalkeeper) AFTER the NG-engine filter" -- the same test the
+    draw's squad check uses, so a club the pool admits can never come back empty and throw AS3
+    #1010 (docs/NG数据库限制.md). National teams are excluded: they also carry licensed cards under
+    their own id, and a cup is a club cup.
+
+    `src` is a card source ({"current": True} / {"allseason": True} / {"seasons": [...]}).
+    None / {"current": True} keeps the old current-season SQL (plus the NG filter). An allseason /
+    multi-season source adds the clubs whose current-season cards fall short but that the source
+    CAN field -- e.g. AC Milan (47) has only 10 current cards after the NG filter yet 300+ under
+    allseason's player-history pool. Route B: the current pool is fetched in one GROUP BY as
+    before, and only the clubs that fall short of it are re-checked against `src` (a handful), so
+    an allseason cup does not scan every club per source."""
+    blocked = gen_teams.ng_blocked_teams()
     with closing(_db()) as c:
-        rows = c.execute("""SELECT p.teamid FROM players p
+        rows = c.execute(f"""SELECT p.teamid FROM players p
                             JOIN permid m ON m.spid = p.spid AND m.licensed = 1
-                            WHERE p.spid / 1000000 = ?
+                            WHERE p.spid / 1000000 = ?{gen_teams._ng_sql()}
                               AND p.teamid NOT IN (SELECT DISTINCT nationalteamid FROM players
                                                    WHERE nationalteamid > 0 AND nationalteamid < 900000)
                             GROUP BY p.teamid HAVING COUNT(*) >= ?
                             ORDER BY MAX(p.overallrating) DESC, p.teamid""",
                          (gen_teams.CURRENT_SEASON, min_players)).fetchall()
-    # docs/NG数据库限制.md: these clubs cannot field 11 engine-backed cards; fielding them
-    # makes the client's getBestEleven() throw #1010. Keep them out of every cup pool.
-    blocked = gen_teams.ng_blocked_teams()
-    return [r[0] for r in rows if r[0] not in blocked]
+        ids = [r[0] for r in rows if r[0] not in blocked]
+        if not (src and (src.get("allseason") or src.get("seasons"))):
+            return ids
+        # The source is wider than current: add any club the current pool missed but the source can
+        # field. Only clubs not already in the pool are checked, so this stays cheap in the common
+        # case (a cup whose allseason clubs all have current squads too).
+        have = set(ids)
+        for tid in _cup_candidate_teamids(c):
+            if tid in have or tid in blocked:
+                continue
+            if gen_teams.can_field(c, tid, src):
+                ids.append(tid)
+    return ids
+
+
+def _cup_candidate_teamids(c):
+    """Every club teamid a cup could draw (a licensed card filed at it), for the wider card-source
+    re-check. National-team ids (>= 900000 range is not used; a nationalteamid < 900000 is a nation)
+    are excluded by the caller's blocked set where relevant."""
+    return [r[0] for r in c.execute("""SELECT DISTINCT p.teamid FROM players p
+                                       JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                                       WHERE p.teamid > 0""").fetchall()]
 
 
 def cup_pool(metaid, mine):
@@ -4508,7 +4579,8 @@ def market_rows(spid, t=None):
         n -= MARKET_BOUGHT.get((spid, g, price, key), 0)
         stock = g in MARKET_STOCK_GRADES and price == market_value(spid, g, now)
         if n > 0 or stock:
-            out.append({"spid": spid, "expandme": "player", "grade": g, "price": price, "count": max(1, n)})
+            out.append({"spid": spid, "expandme": "player", "grade": g, "price": price, "count": max(1, n),
+                        "__badges": card_badges(spid)})
     return out
 
 
@@ -4607,6 +4679,7 @@ def add_player(team, spid, grade=1):
         name = gen_teams.jersey_name(c, r[0], spid) if r else ""
     used = {p.get("jersey") for p in team["players"]}
     p = {"_id": new_iid(), "spid": int(spid), "expandme": "player", "grade": int(grade),
+         "__badges": card_badges(spid),
          "jersey": next((n for n in range(12, 100) if n not in used), 99), "jerseyname": name, "team2": True}
     team["players"].append(p)
     return p
@@ -4688,7 +4761,8 @@ def offer_list(st):
     """/transfer/my/offer/list (TransferMarketProxy.fetch*): offers[] {_id, status
     waiting|sold|expired, issuedat (W3C), completefee.base (fee in EP), spid, grade, price}."""
     return {"offerexpireoffset": 86400000, "boost": NO_BOOST,
-            "offers": [{k: v for k, v in o.items() if k not in OFFER_PRIVATE} for o in slot_offers(st)]}
+            "offers": [{**{k: v for k, v in o.items() if k not in OFFER_PRIVATE},
+                        "__badges": card_badges(o["spid"])} for o in slot_offers(st)]}
 
 
 def offer_resources(st):
@@ -4764,6 +4838,7 @@ def announce_sales(st, sold):
         vm = vm_by_id(o.get("buyer")) or {"name": "?"}
         messenger_push("/inbox/my/notifications/latest", {**note("transfermarket", "sold", {
             "spid": o["spid"], "expandme": "player", "grade": o["grade"], "price": f"{o['price']:,}",
+            "__badges": card_badges(o["spid"]),
             "title": f"{card_name(o['spid'])} terjual ke {vm['name']}"}), "stackable": True})
 
 
@@ -5469,7 +5544,8 @@ def ep_trade2_info(query, body):
     out = {}
     for tp in TRADE2_LEVELS[1:]:
         price, s, _, g = trade2_pick(tp * 1.1, trade2_max_grade(tp), rng)
-        out[str(tp)] = {"spid": s, "grade": g, "expandme": "player", "price": price, "coach": rng.choice(TRADE2_MANAGERS)}
+        out[str(tp)] = {"spid": s, "grade": g, "expandme": "player", "price": price, "coach": rng.choice(TRADE2_MANAGERS),
+                        "__badges": card_badges(s)}
     return _json(out)
 
 
@@ -8487,7 +8563,8 @@ def vm_squad(vid, day):
                 c[5] = min(lmax, c[5] + 1)
     with closing(_db()) as c:
         players = [{"spid": spid, "expandme": "player", "price": ovr, "jersey": n + 1, "grade": g,
-                    "levelinfo": {"level": lv, "exp": 0}, "jerseyname": gen_teams.jersey_name(c, pid, spid)}
+                    "levelinfo": {"level": lv, "exp": 0}, "jerseyname": gen_teams.jersey_name(c, pid, spid),
+                    "__badges": card_badges(spid)}
                    for n, (_, ovr, spid, pid, g, lv) in enumerate(chosen)]
     # his cards' growth (Player Growth): points by his rating, 0 for a beginner up to a card's
     # limit at Legendary, on the stats of the card's role at its slot (the bench: its own position)
