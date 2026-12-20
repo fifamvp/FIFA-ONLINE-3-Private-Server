@@ -4,7 +4,10 @@ The server has three layers of team color definitions, in this order:
 
 1. code: the TC_* constants in http_config.py (never edited by this file)
 2. config: config/team_colors.json -- disabled / overrides / add, only differences
-   (a top-level "comment" field is ignored by the server and kept for humans)
+   (a top-level "comment" field is ignored by the server and kept for humans). New ids are
+   80000-80999, or 34001-34045 / 881-885 / 21007-21009 / 144 for colors that reuse a client
+   color's own id; those need a localizationkey so the client shows the built-in name (and
+   TOOLTIP text) instead of the raw key.
 3. custom: gamedata/teamcolors.json -- colors made in the admin page
 
 This module owns layer 2 only. http_config builds the normalized records for
@@ -21,6 +24,24 @@ import os
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "config", "team_colors.json")
 CONFIG_MIN, CONFIG_MAX = 80000, 80999
+# Client's own named colors TEAMCOLOR_ATTRIBUTES_EVOLVE34xxx (34001..34045). A few of them are
+# recreated here as feature colors so they can stack; their id must stay the client's own id
+# to get the localized name for free. 34024 is a built-in special and is only touched via
+# overrides, never add.
+CLIENT_MIN, CLIENT_MAX = 34001, 34045
+# The CN club colors the client already ships as TEAMCOLOR_ATTRIBUTES_TEAM881..885 (广州恒大 /
+# 山东鲁能 / 贵州人和 / 北京国安 / 上海申花). Adding them under those ids (instead of our own
+# 800xx) makes the client show their built-in name and TOOLTIP text for free. They are club
+# colors, not feature colors; 885 also exists as a built-in TC_NAMED_CLUBS entry and is replaced
+# by the config record on merge (see http_config._tc_merged_records).
+CLUB_MIN, CLUB_MAX = 881, 885
+# Client's own named colors TEAMCOLOR_ATTRIBUTES_TEAM21007..21009 (赤色闪电 / 赤色指挥官 /
+# 赤色铁卫). Like the 34xxx EVOLVE colors these are recreated as feature colors so they stack,
+# but their key uses the TEAM<id> form. Keeping the client's own id gives the localized name/TOOLTIP
+# for free. No built-in TC_* entry carries 21007-21009, so an add cannot collide here.
+TEAM_MIN, TEAM_MAX = 21007, 21009
+# 中国国家队: client already ships TEAMCOLOR_ATTRIBUTES_TEAM144 (nation color, teamid 155).
+NATION_MIN, NATION_MAX = 144, 144
 CUSTOM_MIN, CUSTOM_MAX = 81000, 81999
 
 _TYPES = ("club", "nation", "special", "feature")
@@ -112,13 +133,37 @@ def _patch(p, where, new=False):
     cid = None
     if new:
         cid = _id(p.get("id"), where)
-        if not CONFIG_MIN <= cid <= CONFIG_MAX:
-            raise ConfigError("%s: new id must be %d..%d" % (where, CONFIG_MIN, CONFIG_MAX))
+        if not (CONFIG_MIN <= cid <= CONFIG_MAX or CLIENT_MIN <= cid <= CLIENT_MAX
+                or CLUB_MIN <= cid <= CLUB_MAX or TEAM_MIN <= cid <= TEAM_MAX
+                or NATION_MIN <= cid <= NATION_MAX):
+            raise ConfigError("%s: new id must be %d..%d, %d..%d, %d..%d, %d..%d or %d..%d"
+                              % (where, CONFIG_MIN, CONFIG_MAX, CLIENT_MIN, CLIENT_MAX,
+                                 CLUB_MIN, CLUB_MAX, TEAM_MIN, TEAM_MAX,
+                                 NATION_MIN, NATION_MAX))
+        if CLIENT_MIN <= cid <= CLIENT_MAX and p.get("type") != "feature":
+            raise ConfigError("%s: a client %d id must be a feature color" % (where, cid))
+        if CLUB_MIN <= cid <= CLUB_MAX and p.get("type") != "club":
+            raise ConfigError("%s: a client club %d id must be a club color" % (where, cid))
+        if TEAM_MIN <= cid <= TEAM_MAX and p.get("type") != "feature":
+            raise ConfigError("%s: a client team %d id must be a feature color" % (where, cid))
+        if NATION_MIN <= cid <= NATION_MAX and p.get("type") != "nation":
+            raise ConfigError("%s: a client nation %d id must be a nation color" % (where, cid))
+        if (CLIENT_MIN <= cid <= CLIENT_MAX or CLUB_MIN <= cid <= CLUB_MAX
+                or TEAM_MIN <= cid <= TEAM_MAX or NATION_MIN <= cid <= NATION_MAX) and \
+                not str(p.get("localizationkey") or "").startswith("TEAMCOLOR_ATTRIBUTES_"):
+            raise ConfigError("%s: a client %d id needs a localizationkey" % (where, cid))
+        if (CLUB_MIN <= cid <= CLUB_MAX or TEAM_MIN <= cid <= TEAM_MAX
+                or NATION_MIN <= cid <= NATION_MAX) and \
+                p.get("localizationkey") != f"TEAMCOLOR_ATTRIBUTES_TEAM{cid}":
+            raise ConfigError("%s: client id %d needs localizationkey TEAMCOLOR_ATTRIBUTES_TEAM%d"
+                              % (where, cid, cid))
     if p.get("type", "special") not in _TYPES:
         raise ConfigError("%s: bad type" % where)
+    if "localizationkey" in p and not isinstance(p["localizationkey"], str):
+        raise ConfigError("%s: localizationkey must be a string" % where)
     for key in p:
         if key not in ("id", "type", "teamid", "grade", "name", "description", "label",
-                       "tiers", "boost", "boosts", "match", "enabled", "version"):
+                       "localizationkey", "tiers", "boost", "boosts", "match", "enabled", "version"):
             raise ConfigError("%s: unknown field %s" % (where, key))
     if "tiers" in p:
         tiers = p["tiers"]

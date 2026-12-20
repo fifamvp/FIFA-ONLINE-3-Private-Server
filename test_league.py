@@ -204,19 +204,18 @@ def main():
         assert {"teamcolorid": 2, "boostindex": 3, "teamid": 241} in active, active
         assert named[2]["boostgroups"][3]["boosts"] == [{"type": "ovr", "amount": 4}, {"type": "agility", "amount": 3, "target": "mf"}]
         assert named[50091]["name"] == "TEAMCOLOR_ATTRIBUTES_TEAM18" and named[50091]["boostgroups"][2]["boosts"][0]["amount"] == 5
-        assert {1, 16, 101, 130, 20, 39, 20002, 20030, 20043, 20071, 40001, 3064} <= set(named)
+        assert {1, 16, 101, 130, 20, 39, 34013, 20030, 20043, 20071, 40001, 3064} <= set(named)
         assert named[50093]["name"] == "TEAMCOLOR_ATTRIBUTES_TEAM100"  # World Legend: a season color, the client's name
-        msn = named[20002]
+        # MSN is a CN feature color now (34013); the old code-layer 20002 was dropped as a duplicate
+        msn = named[34013]
         assert [(g["count_min"], g["count_max"]) for g in msn["boostgroups"]] == [(3, 11)]
         assert all(c["teamcolorid"] < 70000 and c["teamcolorid"] not in (20055, 20056, 20057, 20058) for c in tc["teamColors"])
-        # issue #44: 20028 / 20029 ("Red Day Boost", the Thai pack's "Red Devil") are Manchester United's
-        # cards, not every '17 card and every card: a Barcelona XI has neither
+        # issue #44: 20028 / 20029 ("Red Day Boost", the Thai pack's "Red Devil") are disabled in
+        # config/team_colors.json -- they used to boost every '17 card / every card. A Barcelona XI
+        # has neither, and the disabled colors have no set or response entry at all.
         assert not {20028, 20029} & {c["teamcolorid"] for c in active}, active
-        with hc.closing(hc._db()) as c:
-            mu = {r[0] for r in c.execute(f"SELECT spid FROM players p WHERE {hc._CLUB(11)}")}
-            every = c.execute("SELECT COUNT(*) FROM players").fetchone()[0]
-        reds = hc.tc_special_sets()[20029][0]
-        assert reds and reds <= mu and len(reds) < every / 10 and hc.tc_special_sets()[20028][0] <= reds
+        assert not {20028, 20029} & set(named)
+        assert not {20028, 20029} & set(hc.tc_special_sets())
         # form arrows (issue #44): every card has a condition the squad list draws, the same all day
         cond = [p["condition"] for p in hc.coach_me(st, 0)["team"]["players"]]
         assert set(cond) <= {f for f, _ in hc.FORMS} and len(set(cond)) > 1

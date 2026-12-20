@@ -1935,14 +1935,35 @@ TC_NAMED_NATIONS = (  # (TEAM<id>, nationality)
 )
 # season colors the client names: card season code -> (TEAM<id> or a name of ours, boost); a season
 # color keeps at least its +3 (2002 Legends, '16 Europe/Copa and EU Legends say +1). A name the
-# client has no string for shows as given (Localization.getLocalizedString returns such a key itself):
-# WC18 (tools/fo4_season.py) is named as FO3's own "2014 WC All-Star" (TEAM42) and boosts as it does
-# (user: "Tambah tem color wc18")
+# client has no string for shows as given (Localization.getLocalizedString returns such a key itself).
+# String names are client LANGUAGESTRING keys: TEAMCOLOR_ATTRIBUTES_EVOLVE34xxx for the CN season
+# cards (see FA_SEASONS). Season 78 is "19欧冠" (TEAMCOLOR_ATTRIBUTES_EVOLVE34031), not WC18 --
+# the earlier "2018 WC All-Star" label was a misread of the language pack (user: 78 应该是19欧冠).
+# Its boost follows the client's TOOLTIP34031 (ovr+3), like every other CN season color.
 TC_SEASON_NAMES = {91: (18, ("", "ovr", 5)), 93: (100, ("", "ovr", 3)), 95: (19, ("", "ovr", 3)),
                    77: (42, ("", "reactions", 1)), 65: (140, ("", "ovr", 3)), 53: (141, ("", "ovr", 3)),
                    47: (142, ("", "ovr", 3)), 63: (143, ("", "ovr", 3)), 69: (137, ("", "ovr", 3)),
                    67: (138, ("", "ovr", 3)), 35: (145, ("", "ovr", 3)), 27: (20044, ("", "ovr", 3)),
-                   78: ("2018 WC All-Star", ("", "reactions", 1))}
+                   22: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34022", ("", "ovr", 3)),  # 队长赛季
+                   23: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34001", ("", "ovr", 3)),  # 忠诚赛季
+                   24: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34023", ("", "ovr", 3)),  # 冠军赛季
+                   78: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34031", ("", "ovr", 3)),
+                   40: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34025", ("", "ovr", 3)),
+                   66: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34029", ("", "ovr", 3)),
+                   34: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34030", ("", "ovr", 3)),
+                   70: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34034", ("", "ovr", 3)),
+                   74: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34026", ("", "ovr", 3)),
+                   75: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34027", ("", "ovr", 3)),
+                   60: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34028", ("", "ovr", 3)),
+                   58: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34035", ("", "ovr", 3)),
+                   52: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34036", ("", "ovr", 3)),
+                   25: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34037", ("", "ovr", 3)),
+                   50: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34038", ("", "ovr", 3)),
+                   18: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34040", ("", "ovr", 3)),
+                   13: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34041", ("", "ovr", 3)),
+                   5: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34042", ("", "ovr", 3)),
+                   4: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34043", ("", "ovr", 3)),
+                   3: ("TEAMCOLOR_ATTRIBUTES_EVOLVE34044", ("", "ovr", 3))}
 # WC18's nations, named as FO3's "14 WC <nation>" colors (TEAM20..39, their spelling where they have
 # one): color 60000 + EA nation id (below the client's [Test] colors at 70000), the nation's WC18
 # cards, OVR +1 / +2 / +3 at 5-6 / 7-8 / 9-11 (a nation with fewer cards: all of them, +3)
@@ -1953,9 +1974,16 @@ TC_WC18_NATIONS = {45: "Spain", 21: "Germany", 54: "Brazil", 38: "Portugal", 52:
                    72: "Costa Rica", 133: "Nigeria", 161: "Iran", 59: "Peru", 145: "Tunisia", 195: "Australia",
                    183: "Saudi Arabia", 87: "Panama"}
 TC_WC18 = 60000
-TC_LEGENDS = (93, 30, 27, 71, 51, 61, 89, 48, 55, 49)  # WL UL EL ML TL VL CL MUL MUA TCO92
-TC_YEARS = (6, 7, 8, 9, 10, 11, 14, 15, 16, 88)
-
+TC_LEGENDS = (93, 30, 27, 71, 51, 61, 89, 48, 55, 49, 39, 70)  # WL UL EL ML TL VL CL MUL MUA TCO92 02CL ICONS
+TC_YEARS = (6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 88)
+# Seasons that have their own client name (TEAMCOLOR_ATTRIBUTES_EVOLVE34xxx) but are not in
+# FA_SEASONS, so they have no base season color: stage-2 config recreates them as feature
+# colors. Excluding them from _SPECIAL keeps 132/40003 from counting their cards as "special"
+# (user: 赛季色归赛季自己). Codes matched from CHATTING_SEASON_HEADER / TRANSFERMARKET_SEASON.
+# 34032/34033 (+9/+10 upgrade) are not seasons; 34039 BEST赛季成员 has no season code;
+# 34045 21TOTY球员组合 shares season 4 with 34043.
+TC_NOTSPECIAL = (23, 22, 24, 40, 74, 75, 60, 66, 34, 78, 70, 58, 52, 25, 50, 18, 13, 5, 4, 3)
+TC_IGNORE = (79,)
 
 def _in(ids):
     return ",".join(map(str, ids))
@@ -1973,7 +2001,7 @@ def _PIDS(*ids):  # these players, any card
     return f"p.playerid IN ({_in(ids)})"
 
 
-_SPECIAL = f"p.spid >= 1000000 AND p.spid / 1000000 NOT IN ({_in(TC_YEARS + TC_LEGENDS)})"  # special seasons
+_SPECIAL = f"p.spid >= 1000000 AND p.spid / 1000000 NOT IN ({_in(TC_YEARS + TC_LEGENDS + TC_IGNORE + TC_NOTSPECIAL)})"  # special seasons
 
 
 _TC_OVR = ("", "ovr", 3)
@@ -1999,10 +2027,14 @@ TC_NAMED_SPECIALS = (  # (TEAM<id>, description, SQL condition on players p, boo
     (132, "Pemain season spesial (bukan tahunan, bukan legenda)", _SPECIAL, ("", "ovr", 2), None),
     (139, "Juara liga 2016/17 (season '17)", f"{_S(88)} AND p.teamid IN (5, 243, 21, 45, 69)", ("", "ovr", 3), None),
     (41, "30 kartu terbaik", "1", ("", "shortpassing", 2), 30),
-    (2014, "Kartu OVR 85 ke atas", f"{POSOVR} >= 85", ("", "ovr", 4), None),
+    (2014, "Kartu OVR 95 ke atas", f"{POSOVR} >= 95", ("", "ovr", 3), None),
     (886, "Pemain legenda dari China", f"p.nationality = 155 AND {_S(*TC_LEGENDS)}", ("", "ovr", 3), None),
-    (20002, "Messi, Suarez, Neymar", _PIDS(158023, 176580, 190871), _TC_OVR, None),
-    (20003, "Bale, Benzema, Cristiano Ronaldo", _PIDS(173731, 165153, 20801), _TC_OVR, None),
+    # MSN / BBC are also implemented as the CN feature colors 34013 / 34012 in
+    # config/team_colors.json, with the same 74/75-card sets but a localizationkey and the
+    # tooltip's stat boosts. Keep only the feature version: two ids for one combination split
+    # the client's teamColorSpecials and give the player two conflicting boosts to pick from.
+    # (20002, "Messi, Suarez, Neymar", _PIDS(158023, 176580, 190871), _TC_OVR, None),
+    # (20003, "Bale, Benzema, Cristiano Ronaldo", _PIDS(173731, 165153, 20801), _TC_OVR, None),
     (3059, "Messi dan Cristiano Ronaldo", _PIDS(158023, 20801), _TC_OVR, None),
     (3060, "Ramos, Pepe, Marcelo, Carvajal, Varane, Navas", _PIDS(155862, 120533, 176676, 204963, 201535, 193041), _TC_OVR, None),
     (3058, "Leicester City juara 2015/16", _PIDS(208830, 204485, 215914, 186132, 136113, 137785, 163587, 183130,
@@ -2034,7 +2066,7 @@ TC_NAMED_SPECIALS = (  # (TEAM<id>, description, SQL condition on players p, boo
     (20069, "Lahir 1995 ke atas", "CAST(substr(p.birthdate, instr(p.birthdate, ' ') - 4, 4) AS INTEGER) >= 1995",
      ("", "longshots", 5), None),
     (20070, "Heading 85 ke atas", "p.headingaccuracy >= 85", ("", "strength", 5), None),
-    (20071, "Reputasi internasional 4 bintang ke atas", "p.internationalrep >= 4", ("", "ovr", 4), None),
+    (20071, "Reputasi internasional 5 bintang ke atas", "p.internationalrep >= 5", ("", "ovr", 4), None),
 )
 # TC_KEYS = {34024: "TEAMCOLOR_ATTRIBUTES_EVOLVE34024",  # every other name is TEAMCOLOR_ATTRIBUTES_TEAM<id>
 #            **{TC_WC18 + n: f"18 WC {name}" for n, name in TC_WC18_NATIONS.items()}}  # names of ours, shown as given
@@ -2128,11 +2160,11 @@ def _tc_boosts(boost):
 
 
 def _tc_record(cid, ctype, teamid, name, description, tiers=None, boosts=(), source="code",
-               sql=None, match=None, best=0, grade=None):
+               sql=None, match=None, best=0, grade=None, lockey=None):
     return {"teamcolorid": cid, "type": ctype, "teamid": teamid, "name": name,
             "description": description, "boostgroups": [], **({"grade": grade} if grade is not None else {}),
             "_tiers": list(tiers) if tiers else None, "_boosts": _tc_boosts(boosts),
-            "_sql": sql, "_match": match, "_best": best, "source": source}
+            "_sql": sql, "_match": match, "_best": best, "source": source, "_lockey": lockey}
 
 
 def _tc_base_records():
@@ -2235,6 +2267,8 @@ def _tc_apply_patch(rec, patch):
     for src, dst in (("label", "name"), ("name", "name"), ("description", "description")):
         if src in patch:
             rec[dst] = str(patch[src])
+    if "localizationkey" in patch:
+        rec["_lockey"] = str(patch["localizationkey"])
     if "grade" in patch:
         rec["grade"] = int(patch["grade"])
     if "teamid" in patch:
@@ -2271,12 +2305,22 @@ def _tc_new_record(p):
                       str(p.get("label") or p.get("name") or f"Team color {cid}"),
                       str(p.get("description") or p.get("label") or p.get("name") or f"Team color {cid}"),
                       p.get("tiers"), p.get("boosts") or p.get("boost") or (), source="config",
-                      match=m, best=int((m.get("best") or 0)), grade=p.get("grade"))
+                      match=m, best=int((m.get("best") or 0)), grade=p.get("grade"),
+                      lockey=p.get("localizationkey"))
 
 
 def _tc_merged_records():
     raw = _tc_config.read()
     records = _tc_base_records() + _tc_custom_records()
+    # Add config records before overrides so an override can patch an add-only id (e.g. a
+    # 34xxx feature color) instead of disabling it as "missing".
+    for p in raw.get("add") or ():
+        rec = _tc_new_record(p)
+        # A config add may reuse a client id that already exists as a built-in color (e.g. 885
+        # 上海申花 in TC_NAMED_CLUBS). Drop the built-in row so the config version fully replaces
+        # it instead of emitting two records with the same teamcolorid.
+        records = [r for r in records if r["teamcolorid"] != rec["teamcolorid"]]
+        records.append(rec)
     by = {r["teamcolorid"]: r for r in records}
     disabled = set(int(c) for c in raw.get("disabled") or ())
     for cid, patch in (raw.get("overrides") or {}).items():
@@ -2288,10 +2332,7 @@ def _tc_merged_records():
             disabled.add(cid)
         elif rec is not by.get(cid):
             by[cid] = rec
-    for p in raw.get("add") or ():
-        rec = _tc_new_record(p)
-        by[rec["teamcolorid"]] = rec
-        records.append(rec)
+            records = [rec if r["teamcolorid"] == cid else r for r in records]
     return [r for r in records if r["teamcolorid"] in by and r["teamcolorid"] not in disabled]
 
 
@@ -2383,7 +2424,13 @@ def tc_colors():
         cid = r["teamcolorid"]
         if r["type"] in ("special", "feature") and cid not in seasons and not sets.get(cid, ((), 0))[1]:
             continue
-        out.append({k: v for k, v in r.items() if not k.startswith("_") and k != "source"})
+        rec = {k: v for k, v in r.items() if not k.startswith("_") and k != "source"}
+        # A config color may carry the client's own LANGUAGESTRING key: send that as the name
+        # so getLocalizedString resolves it (e.g. TEAMCOLOR_ATTRIBUTES_EVOLVE34002 -> 绿军归来)
+        # instead of showing a literal label in every locale.
+        if r.get("_lockey"):
+            rec["name"] = r["_lockey"]
+        out.append(rec)
     return out
 
 
@@ -2406,14 +2453,20 @@ def ep_teamcolor(query, body):
     st = _state()
     owned = {int(p["spid"]) for p in st["teams"].get(str(_default_slot(st)), {}).get("players", [])}
     sets = tc_special_sets()
-    lo, hi = _tc_config.CONFIG_MIN, _tc_config.CONFIG_MAX
+    # Send the whole set for config-layer colors (config/team_colors.json). They match by bare
+    # playerid across seasons, and the cards used in national/tournament cups are system cards
+    # that are never in `owned`; filtering by owned made every configured combination silently
+    # do nothing there. Built-in and admin-custom colors keep the owned-only filter (a card
+    # bought later counts from the next login). Use the record's source, not the id range: a
+    # config feature color now also lives in the client's 34001-34045 range.
+    whole = {r["teamcolorid"] for r in tc_defs() if r["source"] == "config"}
     specials = {}
     for c in tc_colors():
         if c["type"] not in ("special", "feature"):
             continue
         cid = c["teamcolorid"]
         spids = sets.get(cid, ((), 0))[0]
-        specials[c["teamid"]] = sorted(spids if lo <= cid <= hi else (owned & spids))
+        specials[c["teamid"]] = sorted(spids if cid in whole else (owned & spids))
     return _json({"teamColors": tc_colors(), "teamColorSpecials": specials})
 
 
@@ -5963,7 +6016,12 @@ FA_SEASONS = (
     ("14", (14,), 15031), ("14WC", (77,), 880047), ("14T", (53,), 45026), ("15", (15,), 16001), ("16", (16,), 16001),
     ("17", (88,), 45011), ("16EC", (35,), 8157), ("16TH", (45,), 8545), ("WB", (91,), 8334), ("WL", (93,), 8194),
     ("UB", (28,), 8336), ("UL", (30,), 8335), ("LP", (23,), 8329), ("CP", (22,), 8549),
-    ("CC", (24,), 8547), ("TCO92", (49,), 8546), ("CL", (89,), 8549), ("CEL", (31, 33), 8335),
+    ("CC", (24,), 8547), ("TCO92", (49,), 8546), ("CL", (39,), 8549), ("CEL", (31, 33), 8335),
+    ("TB", (74,), 82214188), ("TT", (75,), 82214188), ("TC", (60,), 82214188),
+    ("19U", (78,), 82214188), ("LH", (58,), 82214188), ("US", (52,), 82214188),
+    ("BOE", (25,), 82214188), ("MOG", (50,), 82214188), ("VTR", (18,), 82214188),
+    ("GR", (13,), 82214188), ("MC", (5,), 82214188), ("21TOTY", (4,), 82214188),
+    ("21TOTYN", (3,), 82214188), ("HOT", (66,), 82214188), ("NHD", (40,), 82214188), ("COC", (34,), 82214188), ("ICONS", (70,), 82214188)
 )
 
 # the admin page's own seasons (issue #38: gamedata/seasons.json, tools/fo4_season.py install adds
@@ -6022,13 +6080,14 @@ def pack_pool(itemid):
         lo, hi = POSITIONS.get(f.get("pos"), (0, 27))
         seasons = f.get("seasons") or ((f["season"],) if "season" in f else None)
         # "65+" = the rating the card shows once opened (POSOVR base + its grade's boost, as on fifaaddict)
-        # "all" packs take every Market card; the others only cards licensed for the ID region
-        # (permid), which leaves e.g. 37 of the 395 '06 cards
+        # Every pack takes only cards licensed for the ID region (permid): unlicensed cards
+        # (Korean-only seasons 20/21/29/37/95, ...) never drop. The legacy "all" flag no longer
+        # bypasses this -- it stays in the config/admin form for compatibility only.
         with closing(_db()) as c:
             rows = c.execute(f"""SELECT p.spid, {POSOVR} AS ovr FROM players p LEFT JOIN permid m ON m.spid = p.spid
                                  WHERE ovr >= ?1 AND p.preferredposition1 BETWEEN ?2 AND ?3
-                                 AND (?4 IS NULL OR p.leagueid = ?4) AND (?5 OR m.licensed = 1)""",
-                             (f.get("ovr", 0) - GRADE_BOOST[1], lo, hi, f.get("league"), bool(f.get("all")))).fetchall()
+                                 AND (?4 IS NULL OR p.leagueid = ?4) AND m.licensed = 1""",
+                             (f.get("ovr", 0) - GRADE_BOOST[1], lo, hi, f.get("league"))).fetchall()
         rows = sorted(((s, o) for s, o in rows if on_market(s) and (not seasons or s // 1000000 in seasons)),
                       key=lambda r: -r[1])[:f.get("top")]
         # a price far below the pool's (odd fifaaddict data, e.g. a 120k World Best card among 20M+
@@ -6379,7 +6438,8 @@ def product_category(itemid):
 #   prices   {itemid: EP for one}: a fixed price, also while the Shop is free (0 = free)
 #   hidden   [itemid]: left out of every Shop tab (cards and items already owned still work)
 #   packs    {itemid: {name, icon, seasons [codes], top, ovr (rating at +1), grade (max +N), pos
-#             (FW/MF/DF/GK), league, all (any card, else ID-licensed only), draft (pick N of
+#             (FW/MF/DF/GK), league, all (legacy: kept for compatibility, no longer bypasses the
+#             ID-license filter -- every pack takes only licensed cards), draft (pick N of
 #             one season's cards, opened at +grade)}}
 #   items    {itemid: {name, icon, type, description, ep [min, max] | prizes [[weight, itemid |
 #             {"ep": n}]] | boost (0..1) | exp, lv, season (EXP capsule)}}: the types use_item knows

@@ -1794,7 +1794,12 @@ def _bt_parse_record(p):
     new = bool(p.get("new"))
     cid = as_int(p.get("id") or 0, 0, 10 ** 8, "e_bt_id")
     if new:
-        if not hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+        ok = (hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX
+              or hc._tc_config.CLIENT_MIN <= cid <= hc._tc_config.CLIENT_MAX
+              or hc._tc_config.CLUB_MIN <= cid <= hc._tc_config.CLUB_MAX
+              or hc._tc_config.TEAM_MIN <= cid <= hc._tc_config.TEAM_MAX
+              or hc._tc_config.NATION_MIN <= cid <= hc._tc_config.NATION_MAX)
+        if not ok:
             raise AdminError("e_bt_id")
     elif hc._tc_config.CUSTOM_MIN <= cid <= hc._tc_config.CUSTOM_MAX:
         raise AdminError("e_bt_id")
@@ -1817,6 +1822,16 @@ def _bt_parse_record(p):
     rec = {"type": ctype, "teamid": teamid,
            "name": text(p.get("name"), ("f_name",), 80),
            "description": str(p.get("description") or "").strip()[:200]}
+    # The form has no localizationkey field; keep the one already on the config record so a
+    # client 34xxx / 881-885 / 21007-21009 / 144 color still resolves its built-in name after an admin edit.
+    if (hc._tc_config.CLIENT_MIN <= cid <= hc._tc_config.CLIENT_MAX
+            or hc._tc_config.CLUB_MIN <= cid <= hc._tc_config.CLUB_MAX
+            or hc._tc_config.TEAM_MIN <= cid <= hc._tc_config.TEAM_MAX
+            or hc._tc_config.NATION_MIN <= cid <= hc._tc_config.NATION_MAX):
+        for item in hc._tc_config.read(quiet=True).get("add") or ():
+            if isinstance(item, dict) and item.get("id") == cid and item.get("localizationkey"):
+                rec["localizationkey"] = item["localizationkey"]
+                break
     if p.get("grade") not in (None, "", False):
         rec["grade"] = as_int(p.get("grade"), 0, 20, "e_bt_value")
     tiers = p.get("tiers")
@@ -1871,7 +1886,11 @@ def _bt_parse_record(p):
                 out[str(k)] = as_int(v, 0, 10000, "e_bt_value")
             match["stats"] = out
         rec["match"] = match
-    if hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+    if (hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX
+            or hc._tc_config.CLIENT_MIN <= cid <= hc._tc_config.CLIENT_MAX
+            or hc._tc_config.CLUB_MIN <= cid <= hc._tc_config.CLUB_MAX
+            or hc._tc_config.TEAM_MIN <= cid <= hc._tc_config.TEAM_MAX
+            or hc._tc_config.NATION_MIN <= cid <= hc._tc_config.NATION_MAX):
         rec = {"id": cid, **rec}
     return cid, rec, bool(p.get("enabled", True))
 
@@ -1940,7 +1959,16 @@ def builtin_teamcolor_set(p):
     else:
         disabled.add(cid)
     raw["disabled"] = sorted(disabled)
-    if hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX:
+    # A color originally added in the config layer (80000-80999, a client 34001-34045
+    # feature, a 881-885 CN club, or a 21007-21009 TEAM feature) stays in `add`: writing an
+    # override for an add-only id would disable it in _tc_merged_records. Built-in ids keep
+    # the override path.
+    in_add = (hc._tc_config.CONFIG_MIN <= cid <= hc._tc_config.CONFIG_MAX
+              or hc._tc_config.CLIENT_MIN <= cid <= hc._tc_config.CLIENT_MAX
+              or hc._tc_config.CLUB_MIN <= cid <= hc._tc_config.CLUB_MAX
+              or hc._tc_config.TEAM_MIN <= cid <= hc._tc_config.TEAM_MAX
+              or hc._tc_config.NATION_MIN <= cid <= hc._tc_config.NATION_MAX)
+    if in_add:
         items = [x for x in raw["add"] if not (isinstance(x, dict) and x.get("id") == cid)]
         items.append(parsed)
         raw["add"] = sorted(items, key=lambda x: int(x.get("id", 0)))

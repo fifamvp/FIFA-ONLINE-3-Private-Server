@@ -19,7 +19,11 @@
     "{\"name\":\"MSN 加强\",\"description\":\"梅西+苏亚雷斯+内马尔\",\"match\":{\"players\":[158023,176580,190871]},\"tiers\":[[1,1,1],[2,2,2],[3,3,5]],\"boosts\":[{\"target\":\"fw\",\"stat\":\"finishing\",\"amount\":3},{\"target\":\"fw\",\"stat\":\"dribbling\",\"amount\":2}]}",
     "坏配置会整份拒绝：文件不变，服务端打印告警并回退到代码基础 + 后台自定义色。客户端登录时只拉一次 /static/info/teamcolor，改完列表要重新登录才看得见全套变化。",
     "feature 是球员组合专用类型：和 special 一样按 match 选出卡集，但走客户端独立的 feature 通道，能和国家队/俱乐部/special 加成叠加（普通色每人只生效一个）。",
-    "feature 的 teamid 不用填，服务端自动用配置编号；球员组合新增按钮默认就是 feature。"
+    "feature 的 teamid 不用填，服务端自动用配置编号；球员组合新增按钮默认就是 feature。",
+    "34xxx feature 色复用客户端自带 id，name 保留中文给人看，localizationkey 填 TEAMCOLOR_ATTRIBUTES_EVOLVE34xxx 让客户端显示本地化名字；两者都填时下发用 localizationkey。",
+    "TC_NOTSPECIAL 收进 34xxx 中非 feature 的赛季码（见 http_config.py），避免这些赛季卡被 132/40003 当作特殊赛季。",
+    "881-885 复用客户端自带 club 色 id（TEAMCOLOR_ATTRIBUTES_TEAM<id>），name 保留中文给人看，localizationkey 填同名 key；客户端据此显示内置名字和 TOOLTIP 文本。885 覆盖内置 TC_NAMED_CLUBS 的同 id 条目。",
+    "21007-21009 复用客户端自带 feature 色 id（TEAMCOLOR_ATTRIBUTES_TEAM<id>），name 保留中文给人看，localizationkey 填同名 key；客户端据此显示内置名字和 TOOLTIP 文本。"
   ],
   "disabled": [
     20028,
@@ -48,7 +52,8 @@
   },
   "add": [
     {
-      "id": 80001,
+      "id": 144,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM144",
       "type": "nation",
       "teamid": "155",
       "name": "中国国家队",
@@ -99,7 +104,8 @@
       ]
     },
     {
-      "id": 80002,
+      "id": 34002,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34002",
       "type": "feature",
       "name": "绿军归来",
       "description": "张稀哲、邵佳一、杨晨、张呈栋",
@@ -132,7 +138,8 @@
       ]
     },
     {
-      "id": 80003,
+      "id": 34003,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34003",
       "type": "feature",
       "name": "绿色旋风",
       "description": "",
@@ -170,7 +177,8 @@
       }
     },
     {
-      "id": 80004,
+      "id": 34004,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34004",
       "type": "feature",
       "teamid": "80004",
       "name": "圣鲁迅公园守护者",
@@ -211,7 +219,8 @@
       }
     },
     {
-      "id": 80005,
+      "id": 34005,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34005",
       "type": "feature",
       "teamid": "80005",
       "name": "狂放蓝魔",
@@ -251,7 +260,8 @@
       }
     },
     {
-      "id": 80006,
+      "id": 34006,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34006",
       "type": "feature",
       "teamid": "80006",
       "name": "烈焰猛虎",
@@ -290,7 +300,8 @@
       }
     },
     {
-      "id": 80007,
+      "id": 34007,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34007",
       "type": "feature",
       "teamid": "80007",
       "name": "国足新防线",
@@ -330,7 +341,8 @@
       }
     },
     {
-      "id": 80008,
+      "id": 34008,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34008",
       "type": "feature",
       "teamid": "80008",
       "name": "健力三宝",
@@ -369,7 +381,8 @@
       }
     },
     {
-      "id": 80009,
+      "id": 34009,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34009",
       "type": "feature",
       "teamid": "80009",
       "name": "泰山精神",
@@ -408,7 +421,8 @@
       }
     },
     {
-      "id": 80010,
+      "id": 34010,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34010",
       "type": "feature",
       "teamid": "80010",
       "name": "橙色火焰",
@@ -448,7 +462,8 @@
       }
     },
     {
-      "id": 80011,
+      "id": 34011,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34011",
       "type": "feature",
       "teamid": "80011",
       "name": "黄色狂飙",
@@ -488,7 +503,8 @@
       }
     },
     {
-      "id": 80012,
+      "id": 34012,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34012",
       "type": "feature",
       "teamid": "80012",
       "name": "BBC",
@@ -527,7 +543,8 @@
       }
     },
     {
-      "id": 80013,
+      "id": 34013,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34013",
       "type": "feature",
       "teamid": "80013",
       "name": "MSN",
@@ -566,7 +583,8 @@
       }
     },
     {
-      "id": 80014,
+      "id": 34014,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34014",
       "type": "feature",
       "teamid": "80014",
       "name": "PSG之刃",
@@ -605,7 +623,8 @@
       }
     },
     {
-      "id": 80015,
+      "id": 34015,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34015",
       "type": "feature",
       "teamid": "80015",
       "name": "蓝桥追梦",
@@ -644,7 +663,8 @@
       }
     },
     {
-      "id": 80016,
+      "id": 34016,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34016",
       "type": "feature",
       "teamid": "80016",
       "name": "枪王之王",
@@ -683,7 +703,8 @@
       }
     },
     {
-      "id": 80017,
+      "id": 34017,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34017",
       "type": "feature",
       "teamid": "80017",
       "name": "米兰之魂",
@@ -722,7 +743,8 @@
       }
     },
     {
-      "id": 80018,
+      "id": 34018,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34018",
       "type": "feature",
       "teamid": "80018",
       "name": "罗贝里",
@@ -760,7 +782,8 @@
       }
     },
     {
-      "id": 80019,
+      "id": 34019,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34019",
       "type": "feature",
       "teamid": "80019",
       "name": "永不独行",
@@ -800,7 +823,8 @@
       }
     },
     {
-      "id": 80020,
+      "id": 34020,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34020",
       "type": "feature",
       "teamid": "80020",
       "name": "伯纳乌王者",
@@ -839,7 +863,8 @@
       }
     },
     {
-      "id": 80021,
+      "id": 34021,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_EVOLVE34021",
       "type": "feature",
       "teamid": "80021",
       "name": "诺坎普天才",
@@ -879,7 +904,8 @@
       }
     },
     {
-      "id": 80022,
+      "id": 881,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM881",
       "type": "club",
       "teamid": "111839",
       "name": "广州恒大",
@@ -926,7 +952,8 @@
       }
     },
     {
-      "id": 80023,
+      "id": 884,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM884",
       "type": "club",
       "teamid": "111768",
       "name": "北京国安",
@@ -973,7 +1000,8 @@
       }
     },
     {
-      "id": 80024,
+      "id": 882,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM882",
       "type": "club",
       "teamid": "111724",
       "name": "山东鲁能",
@@ -1020,7 +1048,8 @@
       }
     },
     {
-      "id": 80025,
+      "id": 883,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM883",
       "type": "club",
       "teamid": "112537",
       "name": "贵州人和",
@@ -1067,7 +1096,8 @@
       }
     },
     {
-      "id": 80026,
+      "id": 885,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM885",
       "type": "club",
       "teamid": "110955",
       "name": "上海申花",
@@ -1119,7 +1149,8 @@
       }
     },
     {
-      "id": 80027,
+      "id": 21007,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM21007",
       "type": "feature",
       "teamid": "80027",
       "name": "赤色闪电",
@@ -1160,7 +1191,8 @@
       }
     },
     {
-      "id": 80028,
+      "id": 21008,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM21008",
       "type": "feature",
       "teamid": "80028",
       "name": "赤色指挥官",
@@ -1200,7 +1232,8 @@
       }
     },
     {
-      "id": 80029,
+      "id": 21009,
+      "localizationkey": "TEAMCOLOR_ATTRIBUTES_TEAM21009",
       "type": "feature",
       "teamid": "80029",
       "name": "赤色铁卫",
