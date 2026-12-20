@@ -10,9 +10,15 @@ picks externalAssets/language_<LANGUAGE>.big with it.
 
 The table overlays at the bottom are called by http_config right after it builds ITEMS / PACKAGES /
 MONTHLY / PACKS: the shop tables stay where the shop is, only their text comes from here.
+
+LANGUAGESTRING.* keys are client UI labels (LoanSquadScreen etc.) read by AS3 from the
+language BIG, not server responses; the language-patch registration at the very bottom
+injects them into language_pack() so they share this same file as the source of truth.
 """
 import json
 import os
+
+from modules import language_patches
 
 # responses/ sits next to this package.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -101,3 +107,57 @@ def localize_pack_terms(packs, prefix="PACK_TERM."):
             new = new.replace(term, zh)
         if new != name:
             packs[itemid] = (new, pool)
+
+
+# --- Client UI labels: LANGUAGESTRING.* keys -> language_pack() -------------------------------
+# These are read by AS3 (Localization.getLocalizedString) from the language BIG, not by tr()
+# from a server response, so they need the language-patch path instead of the overlays above.
+_UI_PREFIX = "LANGUAGESTRING."
+
+
+def _ui_overrides():
+    """{client UI key: text} for the current LANGUAGE, from localization.json."""
+    return {k[len(_UI_PREFIX):]: v for k, v in localization().get(LANGUAGE, {}).items()
+            if k.startswith(_UI_PREFIX) and isinstance(v, str)}
+
+
+def language_overrides_key():
+    """Cache-key fragment for the language pack: localization.json's mtime."""
+    try:
+        st = os.stat(LOCALIZATION_FILE)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
+def apply_language_overrides(raw):
+    """Overlay localization.json's LANGUAGESTRING.* text into the LANGUAGESTRING JSON bytes."""
+    names = _ui_overrides()
+    if not raw or not names:
+        return raw
+    try:
+        have = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:
+        return raw
+    if not isinstance(have, dict):
+        return raw
+    for k, want in names.items():
+        got = have.get(k)
+        if want == got:
+            continue
+        qk = json.dumps(k, ensure_ascii=False)
+        qwant = json.dumps(want, ensure_ascii=False)
+        for sep in (":", ": "):  # the client pack is compact; tolerate a spaced JSON too
+            old = (qk + sep + json.dumps(got, ensure_ascii=False)).encode()
+            if old in raw:
+                raw = raw.replace(old, (qk + sep + qwant).encode(), 1)
+                break
+        else:
+            # key absent from the pack: insert it (lang_missing may have added an Indonesian
+            # value; this replaces it with the localized one)
+            i = raw.index(b"{") + 1
+            raw = raw[:i] + (qk + ":" + qwant).encode() + b"," + raw[i:]
+    return raw
+
+
+language_patches.register(apply_language_overrides, language_overrides_key)

@@ -14,7 +14,8 @@ before:
     locker_room.py   LOCKERROOMITEM table + /lockerroom/* (dress a card, shirt number); fixes
                      the guessed accessory assets and the invented boot codes (docs/更衣室.md)
     language_patches.py registry of LANGUAGESTRING overlays: business modules register here,
-                     http_config.language_pack() only walks the registry
+                     http_config.language_pack() only walks the registry (localization.py registers
+                     its LANGUAGESTRING.* client-UI keys from localization.json here)
     team_colors.py   config/team_colors.json overlay validation/save (code -> config -> admin custom)
 
 Dependency order: tournaments is the leaf; team_picker and cup_api both sit on it, and cup_api

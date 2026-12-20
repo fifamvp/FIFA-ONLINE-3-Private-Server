@@ -177,6 +177,20 @@
     "Bek tinggi 188 cm ke atas": "188 cm 及以上的后卫",
     "Lahir 1995 ke atas": "1995 年及以后出生",
     "Heading 85 ke atas": "头球 85 及以上",
-    "Reputasi internasional 4 bintang ke atas": "国际声望 4 星及以上"
+    "Reputasi internasional 4 bintang ke atas": "国际声望 4 星及以上",
+    "LANGUAGESTRING.RENTAL_SQUAD_FREEROM_TITLE": "租借阵容",
+    "LANGUAGESTRING.RENTAL_SQUAD_FREEROM_SUB_TITLE": "租借本月 11 名球星，并带他们上场比赛。",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_TITLE": "租借阵容",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_05": "转会点数",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_06": "价值上限",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_07": "选择替补球员",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_CONFIRM_BUTTON": "确认租借",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_LIST_TITLE_05": "状态",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_LIST_TEXT_01": "转会：{0} 点",
+    "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TITLE": "球员转会",
+    "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_02": "{0} 现已加入你的俱乐部。",
+    "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_03": "转会成功",
+    "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_04": "球员价值",
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_11": "租借球员将在租借期结束时离队。<Br>转会点数可通过比赛获得（胜 3 点，平 1 点）。转会后的球员将成为你的球员，但不能出售或交易。"
   }
 }
