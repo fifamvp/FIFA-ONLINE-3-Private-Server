@@ -191,6 +191,12 @@
     "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_02": "{0} 现已加入你的俱乐部。",
     "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_03": "转会成功",
     "LANGUAGESTRING.RENTAL_SQUAD_POPUP_TEXT_04": "球员价值",
-    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_11": "租借球员将在租借期结束时离队。<Br>转会点数可通过比赛获得（胜 3 点，平 1 点）。转会后的球员将成为你的球员，但不能出售或交易。"
+    "LANGUAGESTRING.RENTAL_SQUAD_MAIN_SUB_TITLE_11": "租借球员将在租借期结束时离队。<Br>转会点数可通过比赛获得（胜 3 点，平 1 点）。转会后的球员将成为你的球员，但不能出售或交易。",
+    "ITEMS.970000000.name": "球员合同",
+    "ITEMS.970000000.description": "用于「球队 > 球员管理 > 球员合同」，与球员碎片和 EP 一起使用。",
+    "ITEMS.970000001.name": "球员碎片箱",
+    "ITEMS.970000001.description": "随机获得某位传奇球员的 1-3 个碎片（用于球员合同）。",
+    "CRAFT.piece.name": "球员碎片 {name}",
+    "CRAFT.piece.description": "集齐 {pieces} 个可签约 {name}（球队 > 球员管理 > 球员合同）。"
   }
 }

@@ -5639,11 +5639,18 @@ def craft_cards():
 @functools.lru_cache(maxsize=8)
 def _craft_cards(players, count):
     with closing(_db()) as c:
+        # The short name is only shown inside piece_def(); use the server language's table so a
+        # Chinese deployment shows 罗纳尔多 rather than Ronaldo (namesind as a fallback).
+        if name_table() == "nameschi":
+            short = "COALESCE(nzh.short, nid.short)"
+            names = "JOIN namesind nid ON nid.playerid = p.playerid LEFT JOIN nameschi nzh ON nzh.playerid = p.playerid"
+        else:
+            short, names = "nid.short", "JOIN namesind nid ON nid.playerid = p.playerid"
         if players:
-            q = "SELECT p.spid, p.playerid, n.short FROM players p JOIN namesind n ON n.playerid = p.playerid WHERE p.spid = ?"
+            q = f"SELECT p.spid, p.playerid, {short} FROM players p {names} WHERE p.spid = ?"
             rows = [r for r in (c.execute(q, (s,)).fetchone() for s in players) if r]
         else:
-            rows = c.execute(f"""SELECT p.spid, p.playerid, n.short FROM players p JOIN namesind n ON n.playerid = p.playerid
+            rows = c.execute(f"""SELECT p.spid, p.playerid, {short} FROM players p {names}
                                  WHERE p.spid / 1000000 IN ({_in(TC_LEGENDS)}) ORDER BY {POSOVR} DESC, p.spid""").fetchall()
     market, seen, out = market_spids(), set(), []
     for spid, pid, name in rows:
@@ -5677,10 +5684,13 @@ def piece_def(itemid):
         spid = r[0] if r else pid
         name = card_name(spid)
     cfg = craft_cfg()
-    return {"itemid": int(itemid), "productid": int(itemid), "name": f"Player piece {name}", "category": "USE",
+    return {"itemid": int(itemid), "productid": int(itemid),
+            "name": trf("CRAFT.piece.name", "Player piece {name}", name=name), "category": "USE",
             "type": "ITEM_PLAYER_CRAFT", "unit": "COUNT", "itemicon": ITEMS[CRAFT_BOX][1], "stackable": True,
             "spid": spid, "enhance": cfg["grade"],
-            "description": f"Kumpulkan {cfg['pieces']} untuk mengontrak {name} (Tim > Manajemen pemain > Kontrak pemain)."}
+            "description": trf("CRAFT.piece.description",
+                               "Kumpulkan {pieces} untuk mengontrak {name} (Tim > Manajemen pemain > Kontrak pemain).",
+                               pieces=cfg["pieces"], name=name)}
 
 
 def ep_mixin(rid, query, body):
