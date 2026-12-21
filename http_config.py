@@ -42,7 +42,7 @@ from modules import language_patches
 from modules import team_colors as _tc_config
 from modules.locker_room import (LR_TICKET_ITEM, ep_lockerroom_itemset, ep_lockerroom_jersey,
                                  lockerroom_items)
-from modules.localization import (LANGUAGE, localize_pack_terms, localize_tuple_table,
+from modules.localization import (LANGUAGE, is_chinese, localize_pack_terms, localize_tuple_table,
                                   name_table as locale_name_table, tr, trf)
 # re-exported here so the call sites below (and any tool importing http_config) still see the
 # old names; the rules themselves live in the module.
@@ -1225,10 +1225,59 @@ def ep_match_campaign(query, body):
     return _json({"result": True, "resources": [{"uri": f"/match/{match['id']}", "body": match}]})
 
 
+CHI_NAMES_FILE = os.path.join(HERE, "config", "chi_names.json")
+
+
+@functools.lru_cache(maxsize=1)
+def _chi_names_data():
+    """config/chi_names.json, exported from the client's chi.big: teams / nations / stadiums."""
+    try:
+        with open(CHI_NAMES_FILE, encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+@functools.lru_cache(maxsize=1)
+def chi_team_names():
+    """{teamid: Chinese name} (2183 teams); the club detail screen's summary.name is the
+    client's own hardcoded English text in gen_teams.TEAM_INFO (only 6 clubs), so every other
+    team showed an empty name. rival/league/nation are left untouched."""
+    raw = _chi_names_data().get("teams") or {}
+    try:
+        return {int(k): v for k, v in raw.items() if v}
+    except (ValueError, TypeError):
+        return {}
+
+
+@functools.lru_cache(maxsize=1)
+def chi_stadium_names():
+    """{stadiumid: Chinese name} from STADIUMNAMES_CHI.json (106 stadiums in chi_names.json)."""
+    raw = _chi_names_data().get("stadiums") or {}
+    try:
+        return {int(k): v for k, v in raw.items() if v}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _summary_zh_name(teamid, summary):
+    """In a Chinese locale, override summary.name with chi_names.json's name if one exists.
+
+    Non-Chinese locales keep the authored English name (TEAM_INFO), so switching FO3_LANGUAGE
+    does not leak Chinese text into other clients. rival stays as authored in TEAM_INFO --
+    the client shows it as-is and there is no source for a real derby mapping. All other
+    fields (ovr, teamgrade, league...) are left untouched."""
+    if not is_chinese():
+        return summary
+    zh = chi_team_names().get(int(teamid or 0))
+    return dict(summary, name=zh) if zh else summary
+
+
 def roster_summary(teamid):
     """Static team info (name, league, nation, rival) written by gen_teams.py."""
     s = roster(teamid).get("summary", {})
-    return {k: s[k] for k in ("name", "league", "nation", "rival") if k in s}
+    out = {k: s[k] for k in ("name", "league", "nation", "rival") if k in s}
+    return _summary_zh_name(teamid, out)
 
 
 # --------------------------------------------------------------------------- #
@@ -1790,7 +1839,19 @@ def ep_stadium(sid, query, body):
 
 
 def stadium_info(sid):
-    return {"id": int(sid), **(stadium_table()[0].get(int(sid)) or {"name": "-", "yearbuilt": "-", "capacity": "-"})}
+    """GET /stadium/<id> + club detail's home stadium: Chinese name in a Chinese locale.
+
+    The DB's stadiums.json has English names only; STADIUMNAMES_CHI.json (chi_names.json's
+    "stadiums") is the client's own Chinese table. Other locales keep the English name, and
+    yearbuilt/capacity are untouched. The match settings' /stadium/list is a separate path.
+    """
+    sid = int(sid)
+    out = {"id": sid, **(stadium_table()[0].get(sid) or {"name": "-", "yearbuilt": "-", "capacity": "-"})}
+    if is_chinese():
+        zh = chi_stadium_names().get(sid)
+        if zh:
+            out["name"] = zh
+    return out
 
 
 def ep_team_summary(teamid, query, body):
@@ -1800,7 +1861,8 @@ def ep_team_summary(teamid, query, body):
     (no kit = no 3D player, birth date, height or weight; issue #23). The Cup and Boxing Day club
     pickers read summary.league from the same body."""
     t = int(teamid)
-    return _json({"id": t, "summary": roster(t)["summary"], "stadium": stadium_info(club_stadium(t)), "kit": team_kit(t)})
+    return _json({"id": t, "summary": _summary_zh_name(t, roster(t)["summary"]),
+                  "stadium": stadium_info(club_stadium(t)), "kit": team_kit(t)})
 
 
 def team_formations(teamid):

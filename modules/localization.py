@@ -29,6 +29,12 @@ LOCALIZATION_FILE = os.path.join(ROOT, "responses", "localization.json")
 _LOCALIZATION = None
 
 
+def is_chinese():
+    """Whether FO3_LANGUAGE is a Chinese locale (chi/zh/sc/cn)."""
+    lang = str(LANGUAGE).lower().replace("-", "_")
+    return lang.startswith(("zh", "chi", "sc", "cn"))
+
+
 def name_table():
     """fifadb player-name table for the server language (FO3_LANGUAGE).
 
@@ -36,8 +42,7 @@ def name_table():
     the original Indonesian namesind.  Callers that need a jersey/short name must
     go through this instead of hardcoding namesind.
     """
-    lang = str(LANGUAGE).lower().replace("-", "_")
-    return "nameschi" if lang.startswith(("zh", "chi", "sc", "cn")) else "namesind"
+    return "nameschi" if is_chinese() else "namesind"
 
 
 def localization():

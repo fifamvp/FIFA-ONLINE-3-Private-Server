@@ -1032,7 +1032,7 @@ def main():
         assert isinstance(me["stadium"]["id"], int) and me["career"]["appat"].endswith("Z")
         assert hc.club_stadium(243) == 2  # Real Madrid: Santiago Bernabeu
         bern = body(hc.route("/stadium/2")("", b""))
-        assert bern == {"id": 2, "name": "Santiago Bernabéu", "yearbuilt": 1947, "capacity": 81044}, bern
+        assert bern == {"id": 2, "name": ("伯纳乌" if hc.is_chinese() else "Santiago Bernabéu"), "yearbuilt": 1947, "capacity": 81044}, bern
         assert body(hc.route(f"/stadium/{me['stadium']['id']}")("", b""))["name"]
         # issue #8: Tim > Peran saves the captain and each set-piece taker on its own
         # (TeamManagementPlayerRolesTabPage: PUT /game/my/team/captain, .../kickers/<KICKER_TYPES
@@ -1715,8 +1715,8 @@ def main():
         assert use(3001, {"teamid": 10})["result"] and hc.my_teamid(hc._state()) == 10  # Ganti tim
         # Ganti tim's club info and 3D player (TeamChangeScreenSelectPage.onReceivedTeamInfo, issue #23)
         rm = body(hc.route("/static/info/team/summary/243")("", b""))
-        assert rm["id"] == 243 and rm["summary"]["name"] == "Real Madrid" and rm["summary"]["league"]["id"] == 53
-        assert rm["summary"]["rival"]["name"] and rm["stadium"]["name"] == "Santiago Bernabéu" and rm["stadium"]["capacity"] == 81044
+        assert rm["id"] == 243 and rm["summary"]["name"] == ("皇家马德里" if hc.is_chinese() else "Real Madrid") and rm["summary"]["league"]["id"] == 53
+        assert rm["summary"]["rival"]["name"] and rm["stadium"]["name"] == ("伯纳乌" if hc.is_chinese() else "Santiago Bernabéu") and rm["stadium"]["capacity"] == 81044
         assert rm["kit"] == hc.team_kit(243)
         hc.my_coach(st := hc._state())["teamid"] = club; hc._save(st)
         n0 = {i["itemid"]: i["remains"] for i in items()}
