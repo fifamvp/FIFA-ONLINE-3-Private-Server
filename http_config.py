@@ -595,6 +595,28 @@ def ep_account_option(query, body):
     return _json({"result": True, "resources": [{"uri": "/account/option", "body": account_option()}]})
 
 
+def squad_captain(sq, players, requested=None):
+    """The captain must be one of the 11 starters, like squad.kickers. PlayerListUtil's
+    default selection (Formasi) and the Peran panel only match a captain inside the XI:
+    a captain left on the bench leaves both with no selection.
+
+    Keep an existing starter. Otherwise fall back to the best-rated outfield starter
+    (gen_teams.compose's rows[0] default, never the keeper). `requested` is the id from
+    a PUT; an id outside the XI is ignored instead of being stored.
+    """
+    slots = [(str(s.get("id") or s["spid"]), s.get("pos", POS_SUB))
+             for s in sq.get("positions") or []]
+    xi = [pid for pid, pos in slots if pos < POS_SUB]
+    if not xi:
+        return ""
+    capt = str(requested) if requested is not None else str(sq.get("captain") or "")
+    if capt in xi:
+        return capt
+    card = {iid(p): p for p in players}
+    pool = [pid for pid, pos in slots if pos < POS_SUB and pos != 0] or xi
+    return max(pool, key=lambda pid: player_ovr(card[pid]) if pid in card else -1)
+
+
 def apply_squad(team, req):
     """Save a squad PUT {squad:{positions,formation,workrate}, kickers, captain} (instance ids)
     to a stored team. A client still holding old instance ids (e.g. from before a card
@@ -617,8 +639,9 @@ def apply_squad(team, req):
     for k in ("formation", "workrate"):
         if k in sq:
             team["squad"][k] = sq[k]
-    if str(req.get("captain")) in spid_of:
-        team["squad"]["captain"] = str(req["captain"])
+    # a captain outside the 18/11 (a stale save, or a client that sends the sub) would
+    # leave Formasi's auto-selection and the Peran panel empty: keep it inside the XI
+    team["squad"]["captain"] = squad_captain(team["squad"], team["players"], req.get("captain"))
     if req.get("kickers") and all(str(k) in spid_of for k in req["kickers"] if k):
         # a slot per KICKER_TYPES entry: dropping an empty one shifted the penalty taker (issue #8)
         team["squad"]["kickers"] = [str(k) if k else "" for k in req["kickers"]][:KICKERS]
@@ -770,6 +793,11 @@ def ep_team_role(kicker, query, body):
         return _json({"result": False})
     sq = team["squad"]
     if kicker is None:
+        # the Peran picker must not make a bench card captain: Formasi's default
+        # selection and the role screen read only the XI
+        xi = {str(s.get("id") or s["spid"]) for s in sq["positions"] if s.get("pos", POS_SUB) < POS_SUB}
+        if pid not in xi:
+            return _json({"result": False})
         sq["captain"] = pid
     else:
         sq["kickers"] = ([str(k) for k in sq.get("kickers") or []] + [""] * KICKERS)[:KICKERS]
@@ -2688,6 +2716,7 @@ def preset_squads(team):
         sq = copy.deepcopy(saved[i])
         sq["positions"] = [s for s in sq["positions"] if str(s.get("id")) in ids]
         fill_squad(sq, team["players"])
+        sq["captain"] = squad_captain(sq, team["players"])
         out.append(sq)
     return out
 
@@ -2742,7 +2771,9 @@ def owned_team(raw):
     sq = dict(team["squad"])
     sq["positions"] = [dict(p, id=str(p.get("id") or p["spid"])) for p in sq["positions"]]
     fill_squad(sq, team["players"])
-    sq["captain"] = str(sq["captain"]) if sq.get("captain") else ""
+    # like the kickers below: a captain outside the XI (a stale/old save, or one moved
+    # to the bench) would leave Formasi's default selection and the Peran panel empty
+    sq["captain"] = squad_captain(sq, team["players"])
     # all KICKER_TYPES slots, each a starter: an empty or stale one (saves before issue #8 dropped
     # empty slots; a kicker moved to the bench) takes gen_teams' default, the last 5 starters
     xi = [s["id"] for s in sq["positions"] if s["pos"] < POS_SUB]
@@ -4807,7 +4838,7 @@ def remove_player(team, p):
     sq["positions"] = [s for s in sq["positions"] if str(s.get("id") or s["spid"]) != pid]
     sq["kickers"] = ["" if str(k) == pid else k for k in sq.get("kickers", [])]  # slots stay in place
     if str(sq.get("captain")) == pid:
-        sq["captain"] = next((str(s.get("id") or s["spid"]) for s in sq["positions"] if s["pos"]), "")
+        sq["captain"] = squad_captain(sq, team["players"])
 
 
 def is_starter(team, p):
