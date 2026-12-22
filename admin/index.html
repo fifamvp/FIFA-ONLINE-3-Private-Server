@@ -171,6 +171,13 @@
   #gsTabs button { border-right: 1px solid var(--line); }
   #gsTabs button:last-child { border-right: 0; }
   #gsTabs button[aria-selected="true"] { background: #243443; }
+  .gs-card input[type=range] { width: 100%; }
+  .gs-card output { display: inline-block; min-width: 3ch; text-align: right; font-weight: 600; }
+  /* Slider sub-tab: fixed columns so every slider has the same length and starts at the same x */
+  .gs-slider > label { display: grid; grid-template-columns: 200px minmax(0, 1fr) 48px; align-items: center; gap: 12px; }
+  .gs-slider > label > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gs-slider input[type=range] { width: 100%; }
+  .gs-slider output { min-width: 0; text-align: right; }
 
   .status { position: sticky; top: 0; z-index: 2; margin: -20px -24px 16px; padding: 8px 24px; min-height: 36px;
             background: #172430; border-bottom: 1px solid var(--line); color: var(--mute); }
@@ -974,6 +981,7 @@
 
 <script>
 const I18N = /*I18N*/{};  // the string tables (one per language) from admin.py, put in when the page is served
+const SLIDER_LABELS = /*SLIDER_LABELS*/{};  // Chinese label per semantic slider key, from admin.py
 let LANG = "id";
 try { const s = localStorage.getItem("fo3admin.lang"); if (Object.hasOwn(I18N, s)) LANG = s; } catch (e) {}
 const t = (k, ...a) => String(I18N[LANG]?.[k] ?? I18N.id?.[k] ?? k).replace(/\{(\d+)\}/g, (_, i) => a[i]);
@@ -1005,12 +1013,23 @@ function gsGradeLabel(level) {
   return s === key ? String(level) : s;
 }
 function gsGroupLabel(name) {
+  if (name === "sliders") return SLIDER_LABELS.__tab || "游戏滑块";
   const k = "gs_group_" + name, s = t(k);
   return s === k ? name : s;
 }
 function gsGroups(d) {
-  return (d.groups || []).map(g => ({name: g.name,
+  const groups = (d.groups || []).map(g => ({name: g.name,
     keys: g.keys.filter(k => k in GS_KINDS)})).filter(g => g.keys.length);
+  if (d.sliders) groups.push({name: "sliders", keys: []});  // the new sub-tab
+  return groups;
+}
+function sliderHtml(key, d) {
+  const def = d.sliders.defaults[key] ?? 50;
+  const v = Math.max(1, Math.min(100, Number(d.sliders.values[key] ?? def)));
+  return `<div class="gs-card gs-slider"><label><span>${esc(SLIDER_LABELS[key] || key)}</span>`
+    + `<input type="range" min="1" max="100" step="1" data-slider="${esc(key)}" value="${v}">`
+    + `<output data-slider-out="${esc(key)}">${v}</output></label>`
+    + gsNote(t("gs_default", def)) + `</div>`;
 }
 function gsText(v) {
   if (v === null || v === undefined) return "null";
@@ -1114,11 +1133,16 @@ function renderGs(d) {
   if (!groups.some(g => g.name === gsTab)) gsTab = groups.length ? groups[0].name : "";
   $("#gsTabs").innerHTML = groups.map(g => `<button type="button" role="tab" aria-selected="${g.name === gsTab}" data-gs-tab="${esc(g.name)}">${esc(gsGroupLabel(g.name))}</button>`).join("");
   $("#gsPanes").innerHTML = groups.map(g => `<div class="gs-pane" data-gs-pane="${esc(g.name)}"${g.name === gsTab ? "" : " hidden"}>`
-    + g.keys.map(k => gsFieldHtml(k, d)).join("") + `</div>`).join("");
+    + (g.name === "sliders" ? Object.keys(d.sliders.values).map(k => sliderHtml(k, d)).join("")
+                            : g.keys.map(k => gsFieldHtml(k, d)).join("")) + `</div>`).join("");
   $$("[data-gs-tab]", $("#gsTabs")).forEach(b => b.addEventListener("click", () => {
     gsTab = b.dataset.gsTab;
     $$("[data-gs-tab]", $("#gsTabs")).forEach(x => x.setAttribute("aria-selected", x.dataset.gsTab === gsTab));
     $$(".gs-pane", $("#gsPanes")).forEach(p => p.hidden = p.dataset.gsPane !== gsTab);
+  }));
+  $$("[data-slider]", $("#gsPanes")).forEach(el => el.addEventListener("input", () => {
+    const out = $(`[data-slider-out="${el.dataset.slider}"]`, $("#gsPanes"));
+    if (out) out.textContent = el.value;
   }));
 }
 function gsCollect(key, kind) {
@@ -1155,6 +1179,11 @@ function gsCollect(key, kind) {
 function readGs() {
   const values = {};
   for (const [key, kind] of Object.entries(GS_KINDS)) values[key] = gsCollect(key, kind);
+  return values;
+}
+function readSliders() {
+  const values = {};
+  for (const el of $$("[data-slider]", $("#gsPanes"))) values[el.dataset.slider] = gsNum(el.value, el.dataset.slider, true);
   return values;
 }
 let packs = [], packsReady, current = "ringkasan";
@@ -2454,11 +2483,14 @@ $("#tnDel").addEventListener("click", () => {
 });
 
 $("#gsSave").addEventListener("click", () => act(async () => {
-  renderGs(await api("game_settings_set", {values: readGs()}));
+  const d = gsTab === "sliders"
+    ? await api("game_sliders_set", {values: readSliders()})
+    : await api("game_settings_set", {values: readGs()});
+  renderGs(d);
 }, t("gs_saved")));
 $("#gsReset").addEventListener("click", () => {
   if (confirm(t("gs_reset_confirm"))) act(async () => {
-    renderGs(await api("game_settings_reset", {}));
+    renderGs(await api(gsTab === "sliders" ? "game_sliders_reset" : "game_settings_reset", {}));
   }, t("gs_reset_done"));
 });
 

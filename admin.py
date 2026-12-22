@@ -825,9 +825,92 @@ def game_settings_module():
     return mod
 
 
+# --- FIFA gameplay sliders: semantic keys the client actually consumes ---------------------------
+# The server sends these through responses/static_db_GAMESETTING_SLIDER.json; the AS3 layer
+# flattens them to GAMEPLAY_CUSTOMIZATION/<KEY> and the client applies them on match entry.
+SLIDER_FILE = os.path.join(HERE, "responses", "static_db_GAMESETTING_SLIDER.json")
+SLIDER_DEFAULT = 50
+SLIDER_KEYS = (
+    "SPRINT_SPEED_CPUAI", "ACCELERATION_CPUAI", "SHOT_ERROR_CPUAI", "PASS_ERROR_CPUAI",
+    "SHOT_SPEED_CPUAI", "PASS_SPEED_CPUAI",
+    "GK_DIFFICULTY_CPUAI", "POS_MARKING_CPUAI", "POS_RUN_FREQUENCY_CPUAI",
+    "POS_DEF_LINE_HEIGHT_CPUAI", "POS_LINE_LENGTH_CPUAI", "POS_LINE_WIDTH_CPUAI",
+    "POS_FULL_BACK_CPUAI", "TRAP_ERROR_CPUAI", "SPRINT_SPEED_USER", "ACCELERATION_USER", "SHOT_ERROR_USER",
+    "PASS_ERROR_USER", "SHOT_SPEED_USER", "PASS_SPEED_USER",
+    "GK_DIFFICULTY_USER", "POS_MARKING_USER", "POS_RUN_FREQUENCY_USER",
+    "POS_DEF_LINE_HEIGHT_USER", "POS_LINE_LENGTH_USER", "POS_LINE_WIDTH_USER",
+    "POS_FULL_BACK_USER", "TRAP_ERROR_USER", "POWER_BAR_SPEED_USER",
+)
+# Chinese labels follow the official game's slider names (see docs/游戏滑块.md); a " - CPU" /
+# " - 玩家" suffix tells the two sides apart.  The four INJURY_* keys were speculative and removed;
+# TRAP_ERROR_* was verified live (2026-12-21) and added back.
+SLIDER_LABELS = {
+    "__tab": "游戏滑块",
+    "SPRINT_SPEED_CPUAI": "冲刺速度 - CPU", "ACCELERATION_CPUAI": "加速度 - CPU",
+    "SHOT_ERROR_CPUAI": "射门失误率 - CPU", "PASS_ERROR_CPUAI": "传球失误率 - CPU",
+    "SHOT_SPEED_CPUAI": "射门速度 - CPU", "PASS_SPEED_CPUAI": "传球速度 - CPU",
+    "GK_DIFFICULTY_CPUAI": "门将能力 - CPU", "POS_MARKING_CPUAI": "站位：盯人 - CPU",
+    "POS_RUN_FREQUENCY_CPUAI": "站位：跑位频率 - CPU", "POS_DEF_LINE_HEIGHT_CPUAI": "站位：防线高度 - CPU",
+    "POS_LINE_LENGTH_CPUAI": "站位：防线长度 - CPU", "POS_LINE_WIDTH_CPUAI": "站位：防线宽度 - CPU",
+    "POS_FULL_BACK_CPUAI": "站位：边后卫位置 - CPU", "TRAP_ERROR_CPUAI": "第一脚触球失误率 - CPU",
+    "SPRINT_SPEED_USER": "冲刺速度 - 玩家", "ACCELERATION_USER": "加速度 - 玩家",
+    "SHOT_ERROR_USER": "射门失误率 - 玩家", "PASS_ERROR_USER": "传球失误率 - 玩家",
+    "SHOT_SPEED_USER": "射门速度 - 玩家", "PASS_SPEED_USER": "传球速度 - 玩家",
+    "GK_DIFFICULTY_USER": "门将能力 - 玩家", "POS_MARKING_USER": "站位：盯人 - 玩家",
+    "POS_RUN_FREQUENCY_USER": "站位：跑位频率 - 玩家", "POS_DEF_LINE_HEIGHT_USER": "站位：防线高度 - 玩家",
+    "POS_LINE_LENGTH_USER": "站位：防线长度 - 玩家", "POS_LINE_WIDTH_USER": "站位：防线宽度 - 玩家",
+    "POS_FULL_BACK_USER": "站位：边后卫位置 - 玩家", "TRAP_ERROR_USER": "第一脚触球失误率 - 玩家",
+    "POWER_BAR_SPEED_USER": "力量条 - 玩家",
+}
+
+
+def read_sliders():
+    """{semantic key: 1..100} from the response file; missing/bad values fall back to 50."""
+    try:
+        with open(SLIDER_FILE, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return {k: SLIDER_DEFAULT for k in SLIDER_KEYS}
+    vals = ((cfg.get("GAMEPLAY_CUSTOMIZATION") or {}).get("") or {})
+    out = {}
+    for k in SLIDER_KEYS:
+        try:
+            out[k] = int(vals.get(k, SLIDER_DEFAULT))
+        except (TypeError, ValueError):
+            out[k] = SLIDER_DEFAULT
+    return out
+
+
+def save_sliders(values):
+    """Validate and atomically write all 29 sliders to the response file (1..100 only)."""
+    if not isinstance(values, dict):
+        raise AdminError("e_gs_value", "values")
+    out = {}
+    for k in SLIDER_KEYS:
+        try:
+            n = int(values.get(k, SLIDER_DEFAULT))
+        except (TypeError, ValueError):
+            raise AdminError("e_gs_value", k)
+        if not 1 <= n <= 100:
+            raise AdminError("e_gs_value", k)
+        out[k] = n
+    tmp = SLIDER_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"GAMEPLAY_CUSTOMIZATION": {"": out}}, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, SLIDER_FILE)
+    return out
+
+
+def slider_page():
+    return {"values": read_sliders(), "defaults": {k: SLIDER_DEFAULT for k in SLIDER_KEYS},
+            "file": rel(SLIDER_FILE)}
+
+
 def game_settings_page(gs, flat):
     """Flat value/default maps + the file's own section order for the page to group by."""
-    return {"values": flat, "defaults": gs.defaults(), "groups": gs.groups(), "file": rel(gs.FILE)}
+    return {"values": flat, "defaults": gs.defaults(), "groups": gs.groups(), "file": rel(gs.FILE),
+            "sliders": slider_page()}
 
 
 @api("game_settings")
@@ -855,6 +938,22 @@ def game_settings_reset(p):
     """Restore the pre-migration defaults from game_settings._SCHEMA (no second defaults file)."""
     gs = game_settings_module()
     return game_settings_page(gs, gs.save(gs.defaults()))
+
+
+@api("game_sliders_set")
+def game_sliders_set(p):
+    """Write all 29 semantic sliders to the response file the client reads on match entry."""
+    save_sliders(p.get("values"))
+    gs = game_settings_module()
+    return game_settings_page(gs, gs.flatten(gs.read_file()))
+
+
+@api("game_sliders_reset")
+def game_sliders_reset(p):
+    """Restore every slider to 50 (the client's no-JSON default)."""
+    save_sliders({})
+    gs = game_settings_module()
+    return game_settings_page(gs, gs.flatten(gs.read_file()))
 
 
 def koth_text(tree):
@@ -2725,7 +2824,9 @@ class Admin(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         if url.path in ("/", "/index.html"):
             with open(PAGE, "rb") as f:  # the string tables go in as JSON (ASCII, no "</" to end the script)
-                page = f.read().replace(b"/*I18N*/{}", json.dumps(I18N).replace("</", "<\\/").encode())
+                page = (f.read()
+                        .replace(b"/*I18N*/{}", json.dumps(I18N).replace("</", "<\\/").encode())
+                        .replace(b"/*SLIDER_LABELS*/{}", json.dumps(SLIDER_LABELS).replace("</", "<\\/").encode()))
             return self._send(200, page, "text/html; charset=utf-8")
         if url.path == "/notice":  # the game's login notice popup (its web renderer opens http_config.notice_url())
             try:  # responses/notice.html is editable HTML, hot-reloaded on every request
