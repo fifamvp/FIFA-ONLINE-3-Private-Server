@@ -23,27 +23,40 @@ from modules.tournaments import (apply_cup_lineup, cup_or_tournament_meta, is_cl
                                  tournament_squad)
 
 
+def cup_list_sort_key(meta):
+    """Star rating descending, keeping the original order among equal ratings (Python's sort is
+    stable). CupFrontScreen/CupProxy tie-break on startat/endat, which all metas share, so the
+    order the server sends is the order the tiles are drawn in."""
+    return -(int(meta.get("quality") or 0))
+
+
 def ep_cup_list(query, body):
     if "type=wcpve" in query:  # the native WCProxy list: only a client in WC mode asks for it
         # ...and it is a national-team list, so a scope-"club" cup (a Champions League) stays out
         # of it: it is reached through the ordinary cup flow like the other club cups.
-        return hc._json([tournament_meta(e) for e in tournament_config() if not is_club_cup(e)])
-    return hc._json(hc.CUPS + [tournament_meta(e, "pve")
-                               for e in tournament_config() if e.get("listed", True)])
+        metas = [tournament_meta(e) for e in tournament_config() if not is_club_cup(e)]
+    else:
+        metas = hc.CUPS + [tournament_meta(e, "pve")
+                           for e in tournament_config() if e.get("listed", True)]
+    return hc._json(sorted(metas, key=cup_list_sort_key))
 
 
 # --- Cup resources / resume ------------------------------------------------- #
 
 
 def cup_resources(cup):
-    """The cup with its meta's trophy and skin (issue #36: CupMainScreen draws
-    trophies/t<currentCup.trophy>.png, and cups saved without them asked for tundefined.png) and
-    teamselect (CupMainScreen/CupSquadSettingHandler ask currentCup.teamselect whether this is a
-    licensed side: it hides the squad screen's contract-extension button and the OVR rank)."""
+    """The cup with its meta's trophy, skin, quality and teamselect (issue #36: CupMainScreen draws
+    trophies/t<currentCup.trophy>.png, and cups saved without them asked for tundefined.png;
+    CupMainStandingTournamentTabPage feeds currentCup.quality into CupTournamentTreeNodeTrophy's
+    starRating, so an instance without it shows 1 star while /cup/list's tile shows meta.quality;
+    teamselect makes CupMainScreen/CupSquadSettingHandler treat this as a licensed side, hiding the
+    squad screen's contract-extension button and the OVR rank)."""
     uri = f"/cup/{cup['_id']}"
     meta = cup_or_tournament_meta(cup.get("metaid")) or {}
     return [{"resource": uri, "uri": uri, "body": {"trophy": meta.get("trophy"), "skin": meta.get("skin"),
-                                                  "teamselect": meta.get("teamselect"), **cup}}]
+                                                  "teamselect": meta.get("teamselect"),
+                                                  **({"quality": meta["quality"]} if meta.get("quality") is not None else {}),
+                                                  **cup}}]
 
 
 def ongoing_cup(st, metaid):
