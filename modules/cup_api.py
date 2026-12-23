@@ -41,6 +41,24 @@ def ep_cup_list(query, body):
     return hc._json(sorted(metas, key=cup_list_sort_key))
 
 
+def cup_record_by_meta(r, meta):
+    """Find or create the per-meta row of coach.record.cup.recordsbymetaid.
+
+    CupRecordPveTabPage uses recordsbymetaid.length for 《参赛种类》 and only draws a trophy tile
+    when firstwinat is set and quality > 0; CupRecordTileItemRenderer reads trophy, cupname,
+    quality, difficulty, wins (5 AI levels) and firstwinat. Entries without a win still count
+    toward 参赛种类 but must not carry firstwinat."""
+    rows = r.setdefault("recordsbymetaid", [])
+    metaid = int(meta.get("metaid") or 0)
+    row = next((x for x in rows if int(x.get("metaid") or 0) == metaid), None)
+    if row is None:
+        row = {"metaid": metaid, "name": meta.get("name"), "cupname": meta.get("name"),
+               "trophy": meta.get("trophy"), "quality": meta.get("quality"),
+               "difficulty": meta.get("difficulty", 0), "wins": [0] * hc.CUP_LEVELS}
+        rows.append(row)
+    return row
+
+
 # --- Cup resources / resume ------------------------------------------------- #
 
 
@@ -102,6 +120,7 @@ def ep_cup_new(query, body):
         st.setdefault("cups", {})[cup["_id"]] = cup
         r = hc.coach_record(hc.my_coach(st), "cup")
         r["totalchallenges"] = r.get("totalchallenges", 0) + 1
+        cup_record_by_meta(r, meta)
         hc._save(st)
     return hc._json({"result": True, "resources":
                      cup_resources(cup) + hc.coach_me_resources(st, hc._default_slot(st))})
@@ -162,8 +181,16 @@ def ep_cup_leave(cupid, query, body):
         r["abandonments"] = r.get("abandonments", 0) + (state == "playing")
         if state == "won":
             r["totalwins"] = r.get("totalwins", 0) + 1
+            lvl = min(hc.CUP_LEVELS - 1, max(0, int(cup.get("difficulty", 0))))
             wins = r.setdefault("cupwins", [0] * hc.CUP_LEVELS)
-            wins[min(hc.CUP_LEVELS - 1, max(0, int(cup.get("difficulty", 0))))] += 1
+            wins[lvl] += 1
+            meta = cup_or_tournament_meta(cup["metaid"])
+            if meta is not None:
+                row = cup_record_by_meta(r, meta)
+                row.setdefault("wins", [0] * hc.CUP_LEVELS)[lvl] += 1
+                row["difficulty"] = max(int(row.get("difficulty") or 0), lvl)
+                if not row.get("firstwinat"):
+                    row["firstwinat"] = hc.w3c(time.time())
         r["totalprize"] = r.get("totalprize", 0) + ep
         if ep > (r.get("best") or {}).get("prize", 0):
             r["best"] = {"prize": ep, "metaid": cup["metaid"], "date": hc.w3c(time.time())}
@@ -274,6 +301,7 @@ def ep_cup_record(query, body):
     r = coach.get("record", {}).get("cup", {})
     return hc._json({"result": True,
                      "resources": [{"resource": "/cup/record", "uri": "/cup/record",
-                                    "body": {"_id": coach["_id"], "recordsbymetaid": [],
+                                    "body": {"_id": coach["_id"],
+                                             "recordsbymetaid": r.get("recordsbymetaid", []),
                                              **{k: r.get(k, 0) for k in ("totalchallenges", "totalwins",
                                                                          "totalprize")}}}]})
