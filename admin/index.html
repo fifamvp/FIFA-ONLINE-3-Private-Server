@@ -40,6 +40,7 @@
   main { padding: 20px 24px 40px; max-width: 1180px; min-width: 0; }
   /* builtin team-color editor is a wide two-column form; let it use the viewport */
   main.bt-wide { max-width: none; }
+  main.sq-wide { max-width: 1400px; }
   section[hidden] { display: none; }
   h2 { margin: 0 0 4px; font-size: 22px; font-weight: 600; font-stretch: condensed; }
   .lead { margin: 0 0 18px; color: var(--mute); max-width: 72ch; }
@@ -247,6 +248,61 @@
   .picker .listbox, .bt-picker .listbox { margin: 0; }
   .badge-prev, img.badge { width: 48px; height: 48px; object-fit: contain; background: #11181f; border: 1px solid var(--line); }
 
+  /* Preset lineups: field-by-field editor + player search */
+  .sq-block { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin: 10px 0; background: var(--panel-2); }
+  .sq-block h3 { margin: 0 0 8px; font-size: 15px; }
+  .sq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+  .sq-grid .f { display: flex; flex-direction: column; gap: 3px; }
+  .sq-grid .f span { color: var(--mute); font-size: 12px; }
+  .sq-grid input, .sq-grid select { width: 100%; height: 36px; box-sizing: border-box; }
+  .sq-slot { color: var(--gold); font-weight: 600; margin-right: 6px; }
+  .sq-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+  .sq-row input[type="text"], .sq-row input[type="number"], .sq-row select { min-width: 120px; }
+  .sq-row .sq-key { min-width: 110px; color: var(--mute); font-size: 13px; }
+  .sq-search { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin: 10px 0; background: var(--panel-2); }
+  .sq-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px; margin-top: 8px; max-height: 260px; overflow-y: auto; }
+  .sq-player, .sq-search-head { display: grid; grid-template-columns: minmax(90px, 1fr) 130px 62px 36px 36px;
+                                gap: 5px; align-items: center; }
+  .sq-search-head { color: var(--mute); font-size: 12px; padding: 0 8px 4px; border-bottom: 1px solid var(--line); }
+  .sq-player { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+  .sq-player .sq-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sq-player select { width: 100%; max-width: none; }
+  .sq-player .sq-meta { color: var(--mute); font-size: 12px; text-align: center; }
+  .sq-player .sq-acts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .sq-player .sq-acts .b { padding: 4px 1px; font-size: 12px; white-space: nowrap; }
+  .sq-effective pre { margin: 0; font-size: 12px; max-height: 400px; overflow: auto; white-space: pre-wrap; }
+  .sq-layout { display: grid; grid-template-columns: minmax(0, 1fr) 490px; gap: 14px; align-items: start; }
+  @media (max-width: 1100px) { .sq-layout { grid-template-columns: minmax(0, 1fr); } }
+  #sqCupRow[hidden] { display: none; }
+  .sq-side { position: sticky; top: 12px; margin: 0; }
+  .sq-side h3 { margin: 0 0 8px; font-size: 15px; }
+  #sqSearchQ { width: 100%; max-width: none; }
+  #sqSearchHint { margin: 6px 0 10px; font-size: 12px; line-height: 1.5; }
+  .sq-warn { margin: 4px 0 10px; padding: 8px 12px; border: 1px solid #8b4b3c;
+             border-radius: var(--radius); background: #3b2420; color: #ffb4ad; font-size: 13px; }
+  .sq-filter-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 10px; }
+  .sq-filter-row .f { display: grid; gap: 3px; font-size: 12px; color: var(--mute); min-width: 0; }
+  .sq-filter-row select { width: 100%; min-width: 0; height: 36px; }
+  .sq-side .sq-results { grid-template-columns: 1fr; max-height: calc(100vh - 270px); }
+  .sq-list { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+  .sq-head, .sq-item { display: grid; grid-template-columns: 20px 120px minmax(48px, 1fr) 56px 40px 40px 112px 92px 26px;
+                       gap: 5px; align-items: center; min-width: 620px; }
+  .sq-head { color: var(--mute); font-size: 12px; padding: 0 6px; border-bottom: 1px solid var(--line); }
+  .sq-item { padding: 4px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); font-size: 13px; }
+  .sq-item.drag-over { border-color: var(--gold); background: #33485c; }
+  .sq-item.dragging { opacity: .55; }
+  .sq-item .sq-handle { cursor: grab; color: var(--mute); user-select: none; padding: 0 3px; }
+  .sq-item .sq-pos { color: var(--gold); font-weight: 600; white-space: nowrap; }
+  .sq-item .sq-pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sq-item .sq-pid { color: var(--mute); font-size: 11px; }
+  .sq-item .sq-ppos { color: var(--ink); font-size: 12px; text-align: center; }
+  .sq-item .sq-povr { color: var(--gold); font-weight: 600; text-align: center; }
+  .sq-item select, .sq-item input[type="number"] { width: 100%; }
+  .sq-subhead { margin: 10px 0 6px; font-size: 13px; color: var(--mute); }
+  .sq-subblock:first-child .sq-subhead { margin-top: 0; }
+  .sq-subhead strong { font-size: 13px; color: var(--ink); }
+  .sq-subhint { margin: 0 0 6px; font-size: 12px; }
+
   @media (max-width: 760px) {
     .shell { grid-template-columns: 1fr; }
     nav { display: flex; overflow-x: auto; padding: 0; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -282,6 +338,7 @@
     <button role="tab" data-tab="match" data-i18n="nav_match"></button>
     <button role="tab" data-tab="prematch" data-i18n="nav_prematch"></button>
     <button role="tab" data-tab="tournaments" data-i18n="nav_tournaments"></button>
+    <button role="tab" data-tab="squads" data-i18n="nav_squads"></button>
     <button role="tab" data-tab="economy" data-i18n="nav_economy"></button>
     <button role="tab" data-tab="chat" data-i18n="nav_chat"></button>
     <button role="tab" data-tab="notice" data-i18n="nav_notice"></button>
@@ -583,6 +640,52 @@
         <button class="b primary" id="tnSave" data-i18n="save"></button>
         <button class="b" id="tnReload" data-i18n="tn_reload"></button>
       </div>
+    </section>
+
+    <section id="squads" hidden>
+      <h2 data-i18n="sq_title"></h2>
+      <p class="lead" id="sqLead"></p>
+      <div class="seg" id="sqTabs" role="tablist">
+        <button role="tab" data-kind="current" aria-selected="true" data-i18n="sq_tab_current"></button>
+        <button role="tab" data-kind="allseason" data-i18n="sq_tab_allseason"></button>
+        <button role="tab" data-kind="cups" data-i18n="sq_tab_cups"></button>
+      </div>
+      <p class="lead" id="sqHint"></p>
+      <div class="sq-layout">
+        <div class="sq-main">
+          <div class="row" id="sqCupRow" hidden>
+            <label class="f"><span data-i18n="sq_cup"></span><select id="sqCup"></select></label>
+          </div>
+          <div class="row" id="sqPickRow">
+            <label class="f"><span data-i18n="sq_team"></span><input type="text" id="sqTeam" list="sqTeamDL" class="wide" data-i18n-ph="sq_team_ph"></label>
+            <datalist id="sqTeamDL"></datalist>
+            <datalist id="sqSourceSeasonDL"></datalist>
+            <button class="b" id="sqNew" data-i18n="sq_new"></button>
+            <button class="b danger" id="sqDelete" data-i18n="sq_delete"></button>
+            <button class="b primary" id="sqSave" data-i18n="sq_save"></button>
+            <button class="b" id="sqReload" data-i18n="sq_reload"></button>
+          </div>
+          <p class="sq-warn" id="sqScopeWarn" hidden></p>
+          <p class="muted" id="sqNoEntry" hidden></p>
+          <div id="sqForm"></div>
+          <div class="row">
+            <button class="b primary" id="sqSaveBottom" data-i18n="sq_save"></button>
+            <button class="b" id="sqReloadBottom" data-i18n="sq_reload"></button>
+          </div>
+        </div>
+        <aside class="sq-side sq-search" id="sqSearchBox">
+          <h3 data-i18n="sq_search"></h3>
+          <input type="text" id="sqSearchQ" data-i18n-ph="sq_search_ph" class="wide">
+          <p class="muted" id="sqSearchHint"></p>
+          <div class="sq-filter-row">
+            <label class="f"><span data-i18n="sq_nation"></span><select id="sqNation"></select></label>
+            <label class="f"><span data-i18n="sq_pos_filter"></span><select id="sqPos"></select></label>
+          </div>
+          <div class="sq-search-head"><span data-i18n="sq_col_name"></span><span data-i18n="sq_col_season"></span><span data-i18n="sq_col_id"></span><span data-i18n="sq_col_pos"></span><span data-i18n="sq_col_ovr"></span></div>
+          <div id="sqSearchRows" class="sq-results"></div>
+        </aside>
+      </div>
+      <details class="sq-effective"><summary data-i18n="sq_effective"></summary><pre id="sqEffective"></pre></details>
     </section>
 
     <section id="economy" hidden>
@@ -1285,6 +1388,7 @@ const loaders = {
   },
   async gamesettings() { renderGs(await api("game_settings")); },
   async tournaments() { await tnLoad(); },
+  async squads() { await sqLoad(); },
   async prematch() {
     const d = await api("prematch");
     const opts = (rows, cur) => rows.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${esc(l)}</option>`).join("");
@@ -1801,6 +1905,7 @@ $("#shopRows").addEventListener("click", e => {
 /* ---------- navigation and the other tabs ---------- */
 function syncBtWide() {
   $("main").classList.toggle("bt-wide", current === "tc" && !$("#tcBuiltinPane").hidden);
+  $("main").classList.toggle("sq-wide", current === "squads");
 }
 function show(tab) {
   current = tab;
@@ -2492,6 +2597,634 @@ $("#gsReset").addEventListener("click", () => {
   if (confirm(t("gs_reset_confirm"))) act(async () => {
     renderGs(await api(gsTab === "sliders" ? "game_sliders_reset" : "game_settings_reset", {}));
   }, t("gs_reset_done"));
+});
+
+// config/squads.json: preset player lineups (formation, XI, bench, numbers, roles, tactic, sources)
+// Sub-tabs: current season / all seasons (default for every allseason event) / specific event (override).
+const SQ_KICKERS = ["leftcorner", "rightcorner", "freekick", "penalty", "freekick2"];
+const SQ_TACTIC = {
+  teammentality: {lo: 1, hi: 5},
+  bus: {buildupspeed: [1, 100], passing: [1, 100], positioning: [1, 2]},
+  cc: {passing: [1, 100], crossing: [1, 100], shooting: [1, 100], positioning: [1, 2]},
+  def: {mentality: [1, 100], aggression: [1, 100], teamwidth: [1, 100], defenderline: [1, 2]},
+};
+const SQ_PREF_KEYS = {DF: ["CB", "RB", "LB"], MF: ["CDM", "CM", "CAM", "RM", "LM"], FW: ["ST", "CF", "W"], _team: ["W"]};
+const SQ_GROUPS = ["starters", "subs", "reserves", "candidates"];
+let SQ = null, sqKind = "current", sqDraft = {}, sqRows = {starters: [], subs: [], reserves: [], candidates: []};
+let sqCardCache = {}, sqResults = [], sqTimer = null, sqDrag = null, sqToken = 0, sqSearchSeq = 0, sqNationAuto = false;
+
+function sqOpt(val, label, cur) {
+  return `<option value="${esc(val)}"${String(val) === String(cur ?? "") ? " selected" : ""}>${esc(label)}</option>`;
+}
+function sqRefStr(v) { return v && typeof v === "object" ? JSON.stringify(v) : String(v ?? ""); }
+function sqRefVal(s) {
+  s = (s || "").trim();
+  if (s.startsWith("{")) {
+    try { const o = JSON.parse(s); if (o && typeof o.playerid === "number") return o; } catch (e) {}
+  }
+  return s;
+}
+function sqRefKey(ref) { return ref && typeof ref === "object" ? JSON.stringify(ref) : String(ref ?? ""); }
+function sqRefFromRow(r) {
+  const pid = Number(r.pid);
+  if (!pid) return r.name || "";
+  return r.season ? {playerid: pid, season: Number(r.season)} : pid;  // bare id = best season card
+}
+function sqTeamLabel(id) {
+  if (!id) return "";
+  const n = SQ?.options?.all?.[String(id)];
+  return n ? `${n} (${id})` : String(id);
+}
+function sqParseTeam(s) {
+  const str = String(s || "").trim(), m = str.match(/\(\s*(\d+)\s*\)\s*$/);
+  if (m) return m[1];
+  return /^\d+$/.test(str) ? str : "";
+}
+function sqSeasonLabel(code, ovr) {
+  const hit = (SQ?.options?.seasons || []).find(x => Number(x[0]) === Number(code));
+  const label = hit ? `${hit[1]} (${code})` : String(code);
+  return ovr ? `${label} · ${ovr}` : label;
+}
+function sqSeasonName(code) {
+  // Same display as the tournament form's season chips (current season shown as "当前赛季 (88)").
+  if (SQ?.options?.current_season != null && Number(code) === Number(SQ.options.current_season))
+    return `${t("tn_v_current")} (${code})`;
+  return sqSeasonLabel(code);
+}
+function sqSeasonChoiceLabel(code, ovr) {
+  // Season dropdown: season name + card OVR, without the numeric season code.
+  if (SQ?.options?.current_season != null && Number(code) === Number(SQ.options.current_season))
+    return ovr ? `${t("tn_v_current")} · ${ovr}` : t("tn_v_current");
+  const hit = (SQ?.options?.seasons || []).find(x => Number(x[0]) === Number(code));
+  const name = hit ? hit[1] : String(code);
+  return ovr ? `${name} · ${ovr}` : name;
+}
+function sqCardMode(c) {
+  if (!c || typeof c !== "object") return "current";
+  return c.current ? "current" : c.allseason ? (c.seasons ? "allseason_seasons" : "allseason")
+    : "team" in c ? "season_team" : "season";
+}
+// Card-source row mirrors the tournament form (tnCardRow): same modes, season chips and team picker.
+function sqRowCard(r) {
+  const cards = sqCardCache[String(r?.pid)]?.cards || [];
+  const best = cards.reduce((a, b) => (!a || (b.ovr ?? 0) > (a.ovr ?? 0)) ? b : a, null);
+  return r?.season ? (cards.find(c => Number(c.season) === Number(r.season)) || best) : best;
+}
+function sqCardRowHtml(s, i) {
+  const mode = sqCardMode(s);
+  const picked = s?.seasons || (s?.season != null ? [s.season] : []);
+  return `<div class="tn-row" data-sqsource-row="${i}">
+    <label><span>${esc(t("tn_f_source"))}</span>
+      <select data-sqsource-mode="1" data-sqidx="${i}">` +
+      TN_CARD_MODES.map(([v, l]) => sqOpt(v, t(l), mode)).join("") +
+      `</select></label>` +
+    (mode !== "current" && mode !== "allseason" ? `<label class="tn-season-f"><span>${esc(t("tn_f_season"))}</span>` +
+      tnChipsHtml(`card_sources.${i}.seasons`, picked, "sqSourceSeasonDL", t("tn_f_season"), sqSeasonName) + `</label>` : "") +
+    (mode === "season_team" ? `<label><span>${esc(t("tn_f_team"))}</span><input type="text" list="sqTeamDL"
+      data-sqsource-team="1" data-sqidx="${i}" value="${esc(sqTeamLabel(s.team))}"></label>` : "") +
+    `<button class="b small danger" data-sqact="delsource" data-sqidx="${i}">${esc(t("tn_del"))}</button></div>`;
+}
+function sqLayerBucket(kind, metaid) {
+  if (!SQ) return {};
+  const cfg = SQ.config;
+  if (kind === "cups") return ((cfg.cups || {})[String(metaid)] || {}).teams || {};
+  return ((cfg.teams || {})[kind] || {});
+}
+function sqTeamId() { return sqParseTeam($("#sqTeam").value); }
+function sqMetaId() { return sqKind === "cups" ? ($("#sqCup").value || "").trim() : ""; }
+function sqLabel() { return (sqKind === "cups" ? sqMetaId() + " / " : sqKind + " / ") + sqTeamLabel(sqTeamId()); }
+function sqCupScope() {
+  if (sqKind !== "cups") return "";
+  return (SQ?.cups || []).find(c => String(c.metaid) === sqMetaId())?.scope || "";
+}
+// Keep the nationality filter in sync with the selected national side, and warn on
+// club/national-team scope mismatches between the event and the picked team.
+function sqApplyScope() {
+  const scope = sqCupScope(), team = sqTeamId();
+  const nation = team ? (SQ?.team_nations || {})[team] : null;
+  const warn = $("#sqScopeWarn");
+  let msg = "";
+  if (scope === "nation" && team && !nation) msg = t("sq_warn_nation_event");
+  else if (scope === "club" && nation) msg = t("sq_warn_club_event");
+  warn.hidden = !msg;
+  warn.textContent = msg;
+  // Auto-select the nationality of a national side, and clear it when switching back
+  // to a club (without overriding a nationality the user picked manually).
+  const sel = $("#sqNation");
+  if (nation != null) { sel.value = String(nation); sqNationAuto = true; }
+  else if (sqNationAuto) { sel.value = ""; sqNationAuto = false; }
+  const q = ($("#sqSearchQ").value || "").trim();
+  if (q || sel.value || $("#sqPos").value) sqSearch();
+  else { sqResults = []; $("#sqSearchRows").innerHTML = ""; }
+}
+function sqEntry() {
+  const id = sqTeamId();
+  if (!id || !/^\d+$/.test(id)) return null;
+  if (sqKind === "cups" && !sqMetaId()) return null;
+  const e = JSON.parse(JSON.stringify(sqLayerBucket(sqKind, sqMetaId())[id] || {}));
+  if (sqKind === "cups" && !(e.card_sources || []).length) e.card_sources = [{current: true}];
+  return e;
+}
+function sqRowsFromDraft(d) {
+  const players = d.players || {}, numbers = d.numbers || {};
+  const numByKey = {}, numByPid = {}, numByName = {};
+  for (const [k, v] of Object.entries(numbers)) {
+    numByKey[k] = v;
+    if (/^\d+$/.test(k)) numByPid[Number(k)] = v;
+    else if (k.startsWith("{")) {
+      try { const o = JSON.parse(k); if (o.playerid) numByPid[o.playerid] = v; } catch (e) {}
+    } else numByName[k] = v;
+  }
+  const out = {starters: [], subs: [], reserves: [], candidates: []};
+  for (const grp of SQ_GROUPS) {
+    out[grp] = (d[grp] || []).map(ref => {
+      let pid = 0, name = "", season = "";
+      if (ref && typeof ref === "object") {
+        pid = Number(ref.playerid) || 0;
+        season = String(ref.season ?? "");
+      } else if (typeof ref === "number" || (typeof ref === "string" && /^\d+$/.test(ref))) {
+        const n = Number(ref);
+        if (n >= 1000000) { pid = n % 1000000; season = String(Math.floor(n / 1000000)); }
+        else pid = n;
+      } else if (typeof ref === "string") {
+        name = ref;
+        pid = Number(players[ref]) || 0;
+      }
+      if (!name && pid) name = (sqCardCache[String(pid)] || {}).name || "";
+      const num = numByKey[sqRefKey(ref)] ?? numByName[ref] ?? numByPid[pid] ?? "";
+      return {pid, name, season, num: num === "" || num == null ? "" : String(num)};
+    }).filter(r => r.pid || r.name);
+  }
+  return out;
+}
+function sqRowsFromDom() {
+  for (const el of $$("#sqForm [data-sqrow-season], #sqForm [data-sqrow-num]")) {
+    const [grp, idx] = (el.dataset.sqrowSeason || el.dataset.sqrowNum).split(".");
+    const row = sqRows[grp]?.[Number(idx)];
+    if (!row) continue;
+    if (el.dataset.sqrowSeason !== undefined) row.season = el.value;
+    else row.num = el.value.trim();
+  }
+}
+function sqCollect() {
+  if (!SQ) return;
+  sqRowsFromDom();
+  const d = sqDraft;
+  const val = p => { const el = $(`#sqForm [data-sqpath="${p}"]`); return el ? el.value.trim() : ""; };
+  d.name = val("name");
+  d.formation = val("formation");
+  d._note = val("_note");
+  const players = {}, numbers = {};
+  for (const grp of SQ_GROUPS) {
+    d[grp] = sqRows[grp].map(sqRefFromRow).filter(v => v !== "" && v !== null);
+    for (const r of sqRows[grp]) {
+      if (r.name && r.pid) players[r.name] = Number(r.pid);
+      const n = Number(r.num);
+      if (r.pid && r.num !== "" && Number.isInteger(n) && n > 0 && n < 100)
+        numbers[sqRefKey(sqRefFromRow(r))] = n;
+    }
+  }
+  // Keep names still referenced by captain / kickers resolvable in the auto-mapped roster.
+  for (const ref of [d.captain, ...Object.values(d.kickers || {})]) {
+    if (typeof ref === "string" && !/^\d+$/.test(ref) && !players[ref] && sqDraft.players?.[ref])
+      players[ref] = sqDraft.players[ref];
+  }
+  d.players = players;
+  d.numbers = numbers;
+  d.captain = sqRefVal(val("captain"));
+  const kickers = {};
+  for (const k of SQ_KICKERS) {
+    const v = sqRefVal(val("kickers." + k));
+    if (v) kickers[k] = v;
+  }
+  d.kickers = kickers;
+  const tactic = {};
+  for (const [grp, fields] of Object.entries(SQ_TACTIC)) {
+    if (grp === "teammentality") {
+      const v = val("tactic.teammentality");
+      if (v) tactic.teammentality = Number(v);
+      continue;
+    }
+    const sub = {};
+    for (const k of Object.keys(fields)) {
+      const v = val(`tactic.${grp}.${k}`);
+      if (v) sub[k] = Number(v);
+    }
+    if (Object.keys(sub).length) tactic[grp] = sub;
+  }
+  d.tactic = tactic;
+  if (sqKind === "cups") {
+    const sources = (sqDraft.card_sources || []).map((s, i) => {
+      const row = $(`#sqForm [data-sqsource-row="${i}"]`);
+      const mode = row?.querySelector("[data-sqsource-mode]")?.value || sqCardMode(s);
+      const seasons = (s.seasons || (s.season != null ? [s.season] : [])).map(Number);
+      if (mode === "current") return {current: true};
+      if (mode === "allseason") return {allseason: true};
+      if (mode === "allseason_seasons") return {allseason: true, seasons};
+      if (mode === "season") return {seasons};
+      const teamEl = row?.querySelector("[data-sqsource-team]");
+      const team = teamEl ? sqParseTeam(teamEl.value) : sqParseTeam(s.team);
+      return {seasons, ...(team ? {team: Number(team)} : {})};
+    });
+    d.card_sources = sources;
+  } else {
+    delete d.card_sources;
+  }
+  const quota = {};
+  for (const k of ["GK", "DF", "MF", "FW"]) {
+    const v = val("roster_quota." + k);
+    if (v) quota[k] = Number(v);
+  }
+  d.roster_quota = quota;
+  const prefs = {};
+  for (const [grp, keys] of Object.entries(SQ_PREF_KEYS)) {
+    const sub = {};
+    for (const k of keys) {
+      const v = val(`roster_prefs.${grp}.${k}`);
+      if (v) sub[k] = Number(v);
+    }
+    if (Object.keys(sub).length) prefs[grp] = sub;
+  }
+  d.roster_prefs = prefs;
+  return d;
+}
+function sqClean(d) {
+  const out = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (v === "" || v === null || v === undefined) continue;
+    if (Array.isArray(v)) { if (v.length) out[k] = v; }
+    else if (typeof v === "object") { if (Object.keys(v).length) out[k] = v; }
+    else out[k] = v;
+  }
+  return out;
+}
+function sqRender() {
+  const d = sqDraft, slots = SQ.slots || {};
+  const form = d.formation || "";
+  const slotNames = slots[form] || [];
+  const def = SQ.structure_defaults || {};
+  const defQuota = def.roster_quota || {}, defPrefs = def.roster_prefs || {};
+  const defTactic = SQ.tactic || {};
+  const sources = d.card_sources || [];
+  const fInp = (path, value, cls = "") => `<input type="text" data-sqpath="${esc(path)}" class="${cls}" value="${esc(sqRefStr(value))}">`;
+  const numInp = (path, value, lo = 0, hi = 100, ph = "") =>
+    `<input type="number" min="${lo}" max="${hi}" data-sqpath="${esc(path)}" value="${esc(value ?? "")}" placeholder="${esc(ph)}">`;
+  const pickSel = (path, value, list) =>
+    `<select data-sqpath="${esc(path)}">${sqOpt("", t("sq_inherit"), "")}` +
+    list.map(n => sqOpt(n, n, value)).join("") + `</select>`;
+  const formOpts = Object.keys(slots).map(k => sqOpt(k, k, form)).join("");
+  let h = `<div class="sq-block"><h3>${esc(t("sq_basic"))}</h3><div class="sq-grid">
+    <label class="f"><span>${esc(t("sq_name"))}</span>${fInp("name", d.name)}</label>
+    <label class="f"><span>${esc(t("sq_formation"))}</span><select data-sqpath="formation">${sqOpt("", t("sq_inherit"), "")}${formOpts}</select></label>
+  </div></div>`;
+
+  const listHtml = (grp, title, max, limits, hint) => {
+    const rows = sqRows[grp] || [];
+    const head = `<div class="sq-head"><span></span><span>${esc(t("sq_col_slot"))}</span><span>${esc(t("sq_col_name"))}</span>` +
+      `<span>${esc(t("sq_col_id"))}</span><span>${esc(t("sq_col_pos"))}</span><span>${esc(t("sq_col_ovr"))}</span>` +
+      `<span>${esc(t("sq_col_season"))}</span><span>${esc(t("sq_col_num"))}</span><span>${esc(t("sq_col_act"))}</span></div>`;
+    const count = max ? `${rows.length}/${max}` : `${rows.length}`;
+    return `<div class="sq-subblock"><div class="sq-subhead"><strong>${esc(t(title))}</strong> <span class="muted">${count}</span></div>` +
+      (hint ? `<p class="muted sq-subhint">${esc(t(hint))}</p>` : "") +
+      `<div class="sq-list" data-sqdlist="${grp}">` + head +
+      (rows.map((r, i) => {
+        const slot = grp === "starters" ? (slotNames[i] || String(i + 1)) : String(i + 1);
+        const cards = sqCardCache[String(r.pid)]?.cards || [];
+        const seasons = [...new Set(cards.map(c => c.season))];
+        const sel = `<select data-sqrow-season="${grp}.${i}" title="${esc(t("sq_season"))}">` +
+          sqOpt("", t("sq_allseason_best"), r.season) +
+          seasons.map(s => {
+            const best = Math.max(...cards.filter(c => c.season === s).map(c => c.ovr || 0));
+            return sqOpt(s, sqSeasonChoiceLabel(s, best || ""), r.season);
+          }).join("") + `</select>`;
+        const card = sqRowCard(r);
+        return `<div class="sq-item" draggable="true" data-sqgrp="${grp}" data-sqidx="${i}">
+          <span class="sq-handle" title="${esc(t("sq_drag"))}">≡</span>
+          <span class="sq-pos">${esc(slot)}</span>
+          <span class="sq-pname" title="${esc(r.name)}">${esc(r.name || (r.pid ? "#" + r.pid : ""))}</span>
+          <span class="sq-pid">${r.pid ? esc(r.pid) : ""}</span>
+          <span class="sq-ppos">${esc(card?.pos || "?")}</span>
+          <span class="sq-povr">${esc(card?.ovr ?? "")}</span>
+          ${sel}
+          <input type="number" min="${limits[0]}" max="${limits[1]}" data-sqrow-num="${grp}.${i}" value="${esc(r.num)}" placeholder="${esc(t("sq_num_ph"))}" title="${esc(t("sq_num_ph"))}">
+          <button class="b small danger" data-sqact="delrow" title="${esc(t("sq_del"))}">×</button></div>`;
+      }).join("") || `<p class="muted">${esc(t("sq_list_empty"))}</p>`) + `</div></div>`;
+  };
+  h += `<div class="sq-block"><h3>${esc(t("sq_lineup"))}</h3>` +
+    listHtml("starters", "sq_starters", 11, [1, 99]) +
+    listHtml("subs", "sq_subs", 7, [1, 99]) +
+    listHtml("reserves", "sq_reserves", 5, [1, 99]) +
+    listHtml("candidates", "sq_candidates", 0, [1, 99], "sq_candidates_hint") +
+    `</div>`;
+
+  const starterNames = sqRows.starters.map(r => r.name).filter(Boolean);
+  h += `<div class="sq-block"><h3>${esc(t("sq_roles"))}</h3><div class="sq-grid">
+    <label class="f"><span>${esc(t("sq_captain"))}</span>${pickSel("captain", d.captain, starterNames)}</label>` +
+    SQ_KICKERS.map(k => `<label class="f"><span>${esc(t("sq_kick_" + k))}</span>${pickSel("kickers." + k, (d.kickers || {})[k], starterNames)}</label>`).join("") +
+    `</div></div>`;
+
+  h += `<div class="sq-block"><h3>${esc(t("sq_tactic"))}</h3><div class="sq-grid">
+    <label class="f"><span>${esc(t("sq_tactic_mentality"))}</span>${numInp("tactic.teammentality", (d.tactic || {}).teammentality, 1, 5, t("sq_use_default"))}</label>` +
+    Object.entries(SQ_TACTIC).filter(([k]) => k !== "teammentality").flatMap(([grp, fields]) =>
+      Object.entries(fields).map(([k, [lo, hi]]) =>
+        `<label class="f"><span>${esc(t("sq_tactic_" + grp))} · ${esc(k)} (${lo}-${hi})</span>` +
+        `${numInp("tactic." + grp + "." + k, ((d.tactic || {})[grp] || {})[k], lo, hi, t("sq_use_default"))}</label>`)).join("") +
+    `</div></div>`;
+
+  h += `<div class="sq-block"><h3>${esc(t("sq_autofill"))}</h3>`;
+  if (sqKind === "cups") {
+    h += `<div class="sq-subhead">${esc(t("sq_card_sources"))}</div>` +
+      `<p class="tn-hint">${esc(t("tn_hint_card_modes"))}</p>` +
+      (sources.length ? sources : [{current: true}]).map(sqCardRowHtml).join("") +
+      `<button class="b small" data-sqact="addsource">${esc(t("tn_add_card"))}</button>`;
+  }
+  h += `<div class="sq-subhead">${esc(t("sq_pos_prefs"))}</div><div class="sq-grid">` +
+    ["GK", "DF", "MF", "FW"].map(k => `<label class="f"><span>${k}</span>` +
+      `${numInp("roster_quota." + k, (d.roster_quota || {})[k], 0, 30, defQuota[k] ?? "")}</label>`).join("") +
+    Object.entries(SQ_PREF_KEYS).flatMap(([grp, keys]) => keys.map(k =>
+      `<label class="f"><span>${grp}.${k}</span>` +
+      `${numInp("roster_prefs." + grp + "." + k, ((d.roster_prefs || {})[grp] || {})[k], 0, 30, ((defPrefs[grp] || {})[k]) ?? "")}</label>`)).join("") +
+    `</div></div>`;
+
+  h += `<div class="sq-block"><h3>${esc(t("sq_note"))}</h3>
+    <textarea data-sqpath="_note" rows="3" style="width:100%">${esc(d._note || "")}</textarea></div>`;
+  $("#sqForm").innerHTML = h;
+  $("#sqNoEntry").hidden = !!sqLayerBucket(sqKind, sqMetaId())[sqTeamId()];
+  $("#sqEffective").textContent = JSON.stringify(sqClean(sqCollect()), null, 2);
+}
+async function sqFetchCards() {
+  const token = sqToken;
+  const pids = [...new Set(SQ_GROUPS.flatMap(g => sqRows[g].map(r => r.pid)).filter(Boolean))];
+  if (!pids.length) return;
+  try {
+    const d = await api("squads_cards", {playerids: pids});
+    if (token !== sqToken) return;
+    for (const [pid, cards] of Object.entries(d.cards || {})) {
+      sqCardCache[pid] = {cards, name: (d.names || {})[pid] || (sqCardCache[pid] || {}).name || ""};
+    }
+    for (const g of SQ_GROUPS) for (const r of sqRows[g]) {
+      // Configured lineups (e.g. 2014 Brazil) store English names; show the localized short
+      // name from the card DB instead so every list matches the current UI language.
+      const localized = (d.names || {})[String(r.pid)];
+      if (localized && localized !== r.name) r.name = localized;
+    }
+    sqRender();  // sqCollect() inside sqRender refreshes #sqEffective
+  } catch (e) {}
+}
+function sqLoadDraft() {
+  if (!SQ) return;
+  sqToken++;
+  const cups = SQ.cups || [];
+  $("#sqCupRow").hidden = sqKind !== "cups";
+  $("#sqCup").innerHTML = cups.map(c => sqOpt(c.metaid,
+    (c.name ? c.name + " (" + c.metaid + ")" : String(c.metaid)) + (c.allseason ? " · " + t("sq_allseason_tag") : ""), sqMetaId())).join("");
+  $("#sqTeamDL").innerHTML = Object.entries(SQ.options?.all || {}).map(([id, name]) =>
+    `<option value="${esc(sqTeamLabel(id))}"></option>`).join("");
+  $("#sqSourceSeasonDL").innerHTML = (SQ.options?.seasons || []).map(([code]) =>
+    `<option value="${esc(sqSeasonName(code))}"></option>`).join("");
+  $("#sqHint").textContent = t("sq_hint_" + sqKind);
+  $("#sqTabs").querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", b.dataset.kind === sqKind));
+  sqDraft = sqEntry() || {};
+  sqRows = sqRowsFromDraft(sqDraft);
+  sqRender();
+  $("#sqNoEntry").textContent = t("sq_no_entry");
+  sqApplyScope();
+  sqFetchCards();
+}
+async function sqLoad() {
+  SQ = await api("squads");
+  $("#sqLead").textContent = t("sq_lead", SQ.file) + " · " + t(SQ.debug_enabled ? "sq_debug_on" : "sq_debug_off");
+  $("#sqSearchHint").textContent = t("sq_search_hint");
+  $("#sqNation").innerHTML = sqOpt("", t("sq_all_nations"), "") +
+    (SQ.nations || []).map(([id, name]) => sqOpt(id, name, "")).join("");
+  $("#sqPos").innerHTML = sqOpt("", t("sq_all_positions"), "") +
+    (SQ.positions || []).map(p => sqOpt(p, p, "")).join("");
+  if (!$("#sqCup").value && (SQ.cups || []).length) $("#sqCup").value = SQ.cups[0].metaid;
+  sqLoadDraft();
+}
+function sqSave() {
+  const id = sqTeamId();
+  if (!/^\d+$/.test(id)) return say(t("e_sq_teamid"), "err");
+  if (sqKind === "cups" && !sqMetaId()) return say(t("e_sq_metaid"), "err");
+  const entry = sqClean(sqCollect());
+  act(async () => {
+    await api("squads_set", {layer: sqKind, metaid: sqMetaId(), teamid: id, entry});
+    await sqLoad();
+    say(t("sq_saved"), "ok");
+  });
+}
+async function sqSearch() {
+  const q = ($("#sqSearchQ").value || "").trim();
+  const nation = $("#sqNation").value || "";
+  const pos = $("#sqPos").value || "";
+  const seq = ++sqSearchSeq;
+  if (q.length < 1 && !nation && !pos) { sqResults = []; $("#sqSearchRows").innerHTML = ""; return; }
+  try {
+    const d = await api("squads_players", {q, nation, pos});
+    if (seq !== sqSearchSeq) return;
+    sqResults = d.rows || [];
+  } catch (e) { return say(t("load_failed") + e.message, "err"); }
+  $("#sqSearchRows").innerHTML = sqResults.map((r, i) => {
+    const opts = (r.cards || []).map(c => sqOpt(c.season, sqSeasonChoiceLabel(c.season, c.ovr), "")).join("");
+    return `<div class="sq-player"><span class="sq-name" title="${esc(r.name)}">${esc(r.name)}</span>
+      <select data-sqcards="${i}">${sqOpt("", t("sq_allseason_best"), "")}${opts}</select>
+      <span class="sq-meta" title="playerid">${esc(r.playerid)}</span>
+      <span class="sq-meta sq-spos">${esc(r.pos)}</span>
+      <span class="sq-meta sq-sovr">${r.ovr}</span>
+      <div class="sq-acts">
+        <button class="b small primary" data-sqadd="starters" data-sqi="${i}">${esc(t("sq_add_starters"))}</button>
+        <button class="b small" data-sqadd="subs" data-sqi="${i}">${esc(t("sq_add_subs"))}</button>
+        <button class="b small" data-sqadd="reserves" data-sqi="${i}">${esc(t("sq_add_reserves"))}</button>
+        <button class="b small" data-sqadd="candidates" data-sqi="${i}">${esc(t("sq_add_candidates"))}</button>
+      </div></div>`;
+  }).join("") || `<p class="muted">${esc(t("sq_no_results"))}</p>`;
+}
+$("#sqTabs").addEventListener("click", e => {
+  const k = e.target.dataset.kind;
+  if (!k || k === sqKind) return;
+  sqKind = k;
+  $("#sqTeam").value = "";  // no default team, especially when switching to a specific event
+  sqLoadDraft();
+});
+$("#sqTeam").addEventListener("change", () => {
+  sqDraft = sqEntry() || {};
+  sqRows = sqRowsFromDraft(sqDraft);
+  sqRender();
+  sqApplyScope();
+  sqFetchCards();
+});
+$("#sqCup").addEventListener("change", () => {
+  $("#sqTeam").value = "";
+  sqDraft = sqEntry() || {};
+  sqRows = sqRowsFromDraft(sqDraft);
+  sqRender();
+  sqApplyScope();
+});
+$("#sqNew").addEventListener("click", () => {
+  if (!sqTeamId()) return say(t("e_sq_teamid"), "err");
+  sqDraft = sqKind === "cups" ? {card_sources: [{current: true}]} : {};
+  sqRows = {starters: [], subs: [], reserves: [], candidates: []};
+  sqRender();
+});
+$("#sqDelete").addEventListener("click", () => {
+  const id = sqTeamId();
+  if (!/^\d+$/.test(id) || !confirm(t("sq_confirm_delete", sqLabel()))) return;
+  act(async () => {
+    await api("squads_set", {layer: sqKind, metaid: sqMetaId(), teamid: id, delete: true});
+    await sqLoad();
+    say(t("sq_deleted"), "ok");
+  });
+});
+$("#sqSave").addEventListener("click", sqSave);
+$("#sqSaveBottom").addEventListener("click", sqSave);
+$("#sqReload").addEventListener("click", () => act(async () => sqLoad()));
+$("#sqReloadBottom").addEventListener("click", () => act(async () => sqLoad()));
+$("#sqSearchQ").addEventListener("input", () => { clearTimeout(sqTimer); sqTimer = setTimeout(sqSearch, 220); });
+$("#sqSearchQ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(sqTimer); sqSearch(); } });
+$("#sqNation").addEventListener("change", () => { sqNationAuto = false; clearTimeout(sqTimer); sqSearch(); });
+$("#sqPos").addEventListener("change", () => { clearTimeout(sqTimer); sqSearch(); });
+function sqChipAdd(input) {
+  const row = input.closest("[data-sqsource-row]");
+  if (!row) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  const ids = tnParseCsvIds(raw);
+  const exact = [...(input.list?.options || [])].some(o => o.value === raw);
+  if (!ids.length || (!exact && !/^\d+$/.test(raw))) return;
+  const srcs = sqDraft.card_sources || (sqDraft.card_sources = []);
+  const s = srcs[Number(row.dataset.sqsourceRow)] ||= {};
+  const arr = s.seasons ||= [];
+  ids.forEach(id => { if (!arr.includes(id)) arr.push(id); });
+  delete s.season;
+  sqRender();
+}
+function sqSourceMode(sel) {
+  const i = Number(sel.dataset.sqidx), mode = sel.value;
+  const old = (sqDraft.card_sources || [])[i] || {};
+  const seasons = old.seasons?.length ? old.seasons.slice()
+    : (old.season != null ? [old.season] : []);
+  const team = old.team ?? 0;
+  sqCollect();
+  const srcs = sqDraft.card_sources || (sqDraft.card_sources = []);
+  srcs[i] = mode === "current" ? {current: true}
+    : mode === "allseason" ? {allseason: true}
+    : mode === "allseason_seasons" ? {allseason: true, seasons}
+    : mode === "season" ? {seasons}
+    : {seasons, team};
+  sqRender();
+}
+$("#sqForm").addEventListener("change", e => {
+  if (e.target.matches("[data-tnchipinput]")) { sqChipAdd(e.target); return; }
+  if (e.target.dataset.sqsourceMode) { sqSourceMode(e.target); return; }
+  if (e.target.dataset.sqsourceTeam) {
+    sqCollect();
+    const srcs = sqDraft.card_sources || (sqDraft.card_sources = []);
+    (srcs[Number(e.target.dataset.sqidx)] ||= {}).team = Number(sqParseTeam(e.target.value)) || 0;
+    sqRender();
+    return;
+  }
+  sqCollect();
+  if (e.target.dataset.sqpath === "formation") sqRender();
+  else {
+    if (e.target.dataset.sqrowSeason) {
+      const [grp, idx] = e.target.dataset.sqrowSeason.split(".");
+      const card = sqRowCard(sqRows[grp]?.[Number(idx)]);
+      const item = e.target.closest(".sq-item");
+      if (item) {
+        item.querySelector(".sq-ppos").textContent = card?.pos || "?";
+        item.querySelector(".sq-povr").textContent = card?.ovr ?? "";
+      }
+    }
+    $("#sqEffective").textContent = JSON.stringify(sqClean(sqDraft), null, 2);
+  }
+});
+$("#sqForm").addEventListener("input", e => {
+  if (e.target.matches("[data-tnchipinput]")) sqChipAdd(e.target);
+});
+$("#sqForm").addEventListener("click", e => {
+  const untag = e.target.closest("[data-tnuntag]");
+  if (untag) {
+    const row = untag.closest("[data-sqsource-row]");
+    if (!row) return;
+    const s = (sqDraft.card_sources || [])[Number(row.dataset.sqsourceRow)];
+    if (s?.seasons) s.seasons.splice(Number(untag.dataset.tnuntag), 1);
+    sqRender();
+    return;
+  }
+  const actName = e.target.dataset.sqact;
+  if (actName) sqCollect();
+  if (actName === "delrow") {
+    const item = e.target.closest(".sq-item");
+    sqRows[item.dataset.sqgrp].splice(Number(item.dataset.sqidx), 1);
+    sqRender();
+  }
+  if (actName === "addsource") { sqDraft.card_sources = (sqDraft.card_sources || []).concat({current: true}); sqRender(); }
+  if (actName === "delsource") {
+    const srcs = sqDraft.card_sources || [];
+    srcs.splice(Number(e.target.dataset.sqidx), 1);
+    sqDraft.card_sources = srcs;
+    sqRender();
+  }
+});
+$("#sqForm").addEventListener("dragstart", e => {
+  const item = e.target.closest(".sq-item");
+  if (!item) return;
+  sqDrag = {grp: item.dataset.sqgrp, idx: Number(item.dataset.sqidx)};
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", sqDrag.grp + "." + sqDrag.idx);
+  item.classList.add("dragging");
+});
+$("#sqForm").addEventListener("dragend", () => {
+  sqDrag = null;
+  $$("#sqForm .dragging, #sqForm .drag-over").forEach(el => el.classList.remove("dragging", "drag-over"));
+});
+$("#sqForm").addEventListener("dragover", e => {
+  if (!sqDrag) return;
+  const target = e.target.closest(".sq-item, .sq-list");
+  if (!target) return;
+  e.preventDefault();
+  $$("#sqForm .drag-over").forEach(el => el.classList.remove("drag-over"));
+  target.classList.add("drag-over");
+});
+$("#sqForm").addEventListener("drop", e => {
+  if (!sqDrag) return;
+  const target = e.target.closest(".sq-item, .sq-list");
+  if (!target) return;
+  e.preventDefault();
+  sqCollect();
+  const from = sqRows[sqDrag.grp], toGrp = target.dataset.sqgrp || target.dataset.sqdlist, to = sqRows[toGrp];
+  if (!from || !to) return;
+  const [moved] = from.splice(sqDrag.idx, 1);
+  const idx = target.classList.contains("sq-item") ? Number(target.dataset.sqidx) : to.length;
+  to.splice(Math.min(idx, to.length), 0, moved);
+  sqRender();
+});
+$("#sqSearchRows").addEventListener("change", e => {
+  const i = e.target.dataset.sqcards;
+  if (i === undefined) return;
+  const row = sqResults[Number(i)];
+  if (!row) return;
+  const season = Number(e.target.value) || "";
+  const cards = row.cards || [];
+  const card = season ? cards.find(c => Number(c.season) === season)
+    : cards.reduce((a, b) => (!a || (b.ovr ?? 0) > (a.ovr ?? 0)) ? b : a, null);
+  const box = e.target.closest(".sq-player");
+  if (box) {
+    box.querySelector(".sq-spos").textContent = card?.pos || row.pos || "?";
+    box.querySelector(".sq-sovr").textContent = card?.ovr ?? row.ovr ?? "";
+  }
+});
+$("#sqSearchRows").addEventListener("click", e => {
+  const grp = e.target.dataset.sqadd;
+  if (!grp) return;
+  const i = Number(e.target.dataset.sqi), row = sqResults[i];
+  if (!row) return;
+  const season = Number($(`#sqSearchRows [data-sqcards="${i}"]`).value) || "";
+  sqCollect();
+  sqCardCache[String(row.playerid)] = {...(sqCardCache[String(row.playerid)] || {}), ...{cards: row.cards || []}, name: row.name};
+  sqRows[grp].push({pid: row.playerid, name: row.name, season, num: ""});
+  sqRender();
+  sqFetchCards();
 });
 
 // the virtual managers' generation: a new crowd (or the first one again) from the server's next start

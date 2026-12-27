@@ -386,21 +386,63 @@ _FOLD = str.maketrans({"ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "�
 
 
 def lineup_file():
-    """config/squads.json, resolved per call (importing this module reads nothing off the host)."""
+    """config/squads.json (the base). Resolved per call (importing this module reads nothing
+    off the host); gamedata/squads.json overlays it with a minimal delta."""
     return os.path.join(hc.HERE, *LINEUP_FILE)
 
 
+def lineup_override_file():
+    """gamedata/squads.json: only edited team entries, never a copy of the base file."""
+    return os.path.join(hc.HERE, "gamedata", "squads.json")
+
+
+def lineup_mtime():
+    """Watch both files so creating/removing the gamedata delta invalidates the cache."""
+    return tuple(os.stat(p).st_mtime if os.path.isfile(p) else 0
+                 for p in dict.fromkeys([lineup_file(), lineup_override_file()]))
+
+
+def _sq_team_path(path):
+    """Whether `path` points at one team entry (which replaces, not merges, the base entry)."""
+    return ((len(path) == 3 and path[0] == "teams")
+            or (len(path) == 2 and path[0] == "teams" and path[1].isdigit())
+            or (len(path) == 4 and path[0] == "cups" and path[2] == "teams"))
+
+
+def merge_squads_delta(base, delta, path=()):
+    """Overlay gamedata/squads.json (a minimal delta) on config/squads.json.
+    Container dicts merge recursively, a team entry replaces the base entry wholesale,
+    and null deletes a key. The delta never needs _readme or _slots from the base."""
+    if not isinstance(delta, dict):
+        return base
+    out = dict(base) if isinstance(base, dict) else {}
+    for k, v in delta.items():
+        p = path + (str(k),)
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict) and isinstance(out.get(k), dict) and not _sq_team_path(p):
+            out[k] = merge_squads_delta(out[k], v, p)
+        else:
+            out[k] = v
+    return out
+
+
 def lineup_config():
-    """config/squads.json, re-read when its mtime changes: editing a lineup needs no restart, and
-    the squad cache is dropped so the next draw / match builds the squads again."""
-    try:
-        mtime = os.stat(lineup_file()).st_mtime
-    except OSError:
+    """config/squads.json overlaid by gamedata/squads.json's delta, re-read when their mtimes
+    change: editing a lineup needs no restart, and the squad cache is dropped so the next draw /
+    match builds the squads again."""
+    mtime = lineup_mtime()
+    if not any(mtime):
         return {}
     if _LINEUP_CACHE["mtime"] != mtime:
         try:
             with open(lineup_file(), encoding="utf-8") as f:
                 data = json.load(f)
+            override = lineup_override_file()
+            if os.path.isfile(override):
+                with open(override, encoding="utf-8") as f:
+                    delta = json.load(f)
+                data = merge_squads_delta(data, delta)
         except (OSError, ValueError) as e:
             print("squads.json unavailable:", e, flush=True)
             return {}
@@ -409,18 +451,64 @@ def lineup_config():
     return _LINEUP_CACHE["data"]
 
 
+def _allseason_lineup(entry, teamid, defaults, cup_team):
+    """Whether the effective card sources for this side are all-season, which selects
+    teams.allseason instead of teams.current as the team's default lineup layer.
+    Mirrors tournament_card_sources / league_card_sources precedence without calling
+    lineup_entry (which calls this function)."""
+    teams = lineup_config().get("teams") or {}
+    def branch_sources(key):
+        branch = teams.get(key) if isinstance(teams.get(key), dict) else {}
+        row = branch.get(str(teamid)) if isinstance(branch.get(str(teamid)), dict) else {}
+        return row.get("card_sources")
+    # squads.json layers: defaults <- teams.<id> (legacy) <- teams.current|allseason.<id>
+    # <- cups.<metaid>.teams.<id>, matching tournament_card_sources / league_card_sources.
+    legacy = teams.get(str(teamid)) if isinstance(teams.get(str(teamid)), dict) else {}
+    sq_sources = (cup_team.get("card_sources") or branch_sources("allseason")
+                  or branch_sources("current") or legacy.get("card_sources")
+                  or defaults.get("card_sources"))
+    if sq_sources:
+        sources = sq_sources
+    elif entry is not None:
+        ov = ((entry or {}).get("team_overrides") or {}).get(str(teamid)) or {}
+        sources = ov.get("card_sources") or entry.get("card_sources") or TOURNAMENT_DEFAULTS["card_sources"]
+    else:
+        # A league AI side: check its league's card_sources in tournaments.json.
+        try:
+            from modules.team_picker import team_league
+            lid = next((int(k) for k, v in team_league().items()
+                        if int(teamid) in (v.get("teamids") or ())), None)
+            tournament_config()  # refresh the cache (and its `leagues` copy) on mtime change
+            leagues = _TOUR_CACHE.get("leagues") or {}
+            sources = ((leagues.get(str(lid)) if lid is not None else None) or {}).get("card_sources")
+            if sources is None:
+                sources = (leagues.get("defaults") or {}).get("card_sources")
+            if sources is None:
+                sources = TOURNAMENT_DEFAULTS["card_sources"]
+        except (TypeError, ValueError, ImportError, AttributeError):
+            sources = None
+    return any(isinstance(s, dict) and s.get("allseason") for s in (sources or []))
+
+
 def lineup_entry(entry, teamid):
-    """The lineup of one team: defaults <- teams.<id> <- cups.<metaid>.teams.<id>. None when the
-    team has no entry anywhere (it then keeps the generated 4-4-2). `players` (the name -> playerid
-    roster) is merged key by key like `tactic`'s sub-objects, so a layer can add one name without
-    dropping the ones below it."""
+    """The lineup of one team: defaults <- teams.<current|allseason>.<id> <- cups.<metaid>.teams.<id>.
+    teams is split by card source: `current` for current-season events, `allseason` for any event
+    whose card sources contain allseason (so every all-season event shares that default); a bare
+    teams.<id> from the older format is still read as `current`. None when the team has no entry
+    anywhere (it then keeps the generated 4-4-2). `players` (the name -> playerid roster) is merged
+    key by key like `tactic`'s sub-objects, so a layer can add one name without dropping the ones
+    below it."""
     cfg = lineup_config()
     if not cfg:
         return None
-    layers = [cfg.get("defaults") or {},
-              (cfg.get("teams") or {}).get(str(teamid)) or {},
-              (((cfg.get("cups") or {}).get(str((entry or {}).get("metaid"))) or {})
-               .get("teams") or {}).get(str(teamid)) or {}]
+    teams = cfg.get("teams") or {}
+    defaults = cfg.get("defaults") or {}
+    cup_team = ((((cfg.get("cups") or {}).get(str((entry or {}).get("metaid"))) or {})
+                 .get("teams") or {}).get(str(teamid)) or {})
+    branch = teams.get("allseason") if _allseason_lineup(entry, teamid, defaults, cup_team) \
+        else teams.get("current")
+    team_layer = branch.get(str(teamid)) if isinstance(branch, dict) else {}
+    layers = [defaults, teams.get(str(teamid)) or {}, team_layer or {}, cup_team]
     out, roster = {}, {}
     for layer in layers:
         out.update({k: v for k, v in layer.items() if k != "players"})
@@ -515,6 +603,14 @@ def _playerid(ref, names, players=None):
         return None, None
     if isinstance(ref, dict):
         return _playerid(ref.get("playerid", ref.get("id")), names, players)[0], ref.get("season")
+    if isinstance(ref, str) and ref.startswith("{"):
+        # JSON object refs become dict keys in numbers / captain after serialization.
+        try:
+            obj = json.loads(ref)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            return _playerid(obj.get("playerid", obj.get("id")), names, players)[0], obj.get("season")
     if isinstance(ref, int) or (isinstance(ref, str) and ref.isdigit()):
         n = int(ref)
         # A full spid (52065662, or China's 81182224): keep its playerid; the exact card is tried
@@ -747,8 +843,27 @@ def apply_lineup(team, entry, teamid):
                     used.add(spid)
                     reserves.append(spid)
             roster = [s for s in xi + bench + reserves if s]
-            size = int((entry or {}).get("squad_size") or gen_teams.ROSTER_SIZE)
+            # A cup defaults to 23; a league club's roster has room for 30 cards when the
+            # config uses the unlimited `candidates` list (otherwise keep the historic 23).
+            size = int((entry or {}).get("squad_size") or
+                       (30 if entry is None and cfg.get("candidates") else gen_teams.ROSTER_SIZE))
             shape = (entry or {}).get("squad_lines")
+            # Fill the 23-man squad first from reserves / the automatic pool; `candidates` only
+            # apply to seats above 23 (e.g. a 30-man league roster), in configured order.
+            base = min(size, gen_teams.ROSTER_SIZE)
+            while len(roster) < base:
+                spid = _best_sub_shaped(rows, used, shape)
+                if spid is None:
+                    break
+                used.add(spid)
+                roster.append(spid)
+            for ref in cfg.get("candidates") or ():
+                if len(roster) >= size:
+                    break
+                spid = pick(ref, used)
+                if spid:
+                    used.add(spid)
+                    roster.append(spid)
             while len(roster) < size:
                 spid = _best_sub_shaped(rows, used, shape)
                 if spid is None:

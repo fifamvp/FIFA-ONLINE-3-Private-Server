@@ -705,13 +705,14 @@ def _with_lineup_file(data, fn):
     path = os.path.join(tempfile.mkdtemp(), "squads.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
-    old = tournaments.lineup_file
+    old = tournaments.lineup_file, tournaments.lineup_override_file
     tournaments.lineup_file = lambda: path
+    tournaments.lineup_override_file = lambda: ""  # isolate tests from gamedata/squads.json
     tournaments._LINEUP_CACHE.update(mtime=None, data={})
     try:
         return fn()
     finally:
-        tournaments.lineup_file = old
+        tournaments.lineup_file, tournaments.lineup_override_file = old
         tournaments._LINEUP_CACHE.update(mtime=None, data={})  # re-read the real file next time
 
 
@@ -723,8 +724,9 @@ def check_squads():
     # teams.<id> is the any-cup layer: clubs live there (Real Madrid), while 2014's sides stay in
     # cups.10002 so a World Cup lineup never leaks into another cup
     worlds = ((cfg.get("cups") or {}).get("10002") or {}).get("teams") or {}
-    assert not (set(cfg.get("teams") or {}) & set(worlds)), \
-        "teams.<id> is the any-cup layer; 2014's sides live in cups.10002"
+    for layer in ("current", "allseason"):
+        assert not (set((cfg.get("teams") or {}).get(layer) or {}) & set(worlds)), \
+            f"teams.{layer} is the default layer; 2014's sides live in cups.10002"
     assert not cfg.get("players"), "players lives in each team's own block now, not at the top level"
     entry = tournaments.tournament_entry(10002)
     teams = ((cfg.get("cups") or {}).get("10002") or {}).get("teams") or {}
@@ -914,6 +916,52 @@ def check_squads():
         "the quick-creation cut kept no XI slot"
 
 
+def check_squads_layers():
+    """teams.current / teams.allseason split by the event's card sources, cups override both,
+    and the older bare `teams.<id>` format still works as current."""
+    slots = tournaments.lineup_config().get("_slots") or {}
+    event_all = tournaments.tournament_entry(91001)
+    event_cur = tournaments.tournament_entry(10002)
+    assert event_all and any(s.get("allseason") for s in event_all.get("card_sources") or [])
+    assert event_cur and not any(s.get("allseason") for s in event_cur.get("card_sources") or [])
+    cfg = {"_slots": slots, "defaults": {},
+           "teams": {"current": {"1337": {"formation": "4-4-2(1)"}},
+                     "allseason": {"1337": {"formation": "4-3-3(1)"}}},
+           "cups": {"91001": {"teams": {"1337": {"captain": "Neuer"}}}}}
+    def probe(data):
+        return _with_lineup_file(data, lambda: (
+            tournaments.lineup_entry(event_all, 1337),
+            tournaments.lineup_entry(event_cur, 1337),
+            tournaments.lineup_entry(None, 243)))
+    a, b, _ = probe(cfg)
+    assert a["formation"] == "4-3-3(1)" and a["captain"] == "Neuer", a
+    assert b["formation"] == "4-4-2(1)" and "captain" not in b, b
+    legacy = {"_slots": slots, "defaults": {}, "teams": {"1337": {"formation": "5-3-2"}}, "cups": {}}
+    a2, b2, _ = probe(legacy)
+    assert a2["formation"] == "5-3-2" and b2["formation"] == "5-3-2"
+
+
+def check_squads_delta():
+    """gamedata/squads.json is a minimal delta over config/squads.json: no _readme/_slots,
+    team entries replace wholesale, and null deletes a base entry."""
+    base = {"_readme": ["keep me"], "_slots": {"4-4-2(1)": ["GK"]},
+            "defaults": {"name": "base"},
+            "teams": {"current": {"243": {"name": "Madrid", "formation": "4-4-2(1)"},
+                                  "241": {"name": "Barca"}},
+                      "allseason": {}},
+            "cups": {"10002": {"teams": {"1370": {"name": "Brazil"}}}}}
+    delta = {"teams": {"current": {"243": {"name": "Madrid edited"},
+                                   "241": None}},
+             "cups": {"10002": {"teams": {"1370": {"name": "Brazil edited", "formation": "4-3-3(1)"}}}}}
+    merged = tournaments.merge_squads_delta(base, delta)
+    assert merged["_readme"] == ["keep me"] and merged["_slots"] == base["_slots"], merged
+    assert merged["defaults"] == {"name": "base"}
+    assert merged["teams"]["current"] == {"243": {"name": "Madrid edited"}}, merged["teams"]
+    assert "241" not in merged["teams"]["current"]
+    assert merged["cups"]["10002"]["teams"]["1370"] == delta["cups"]["10002"]["teams"]["1370"]
+    assert "formation" not in merged["teams"]["current"]["243"]  # replace, not field merge
+
+
 # --------------------------------------------------------------------------- #
 # 6. endpoints: the exact calls the cup screens make
 # --------------------------------------------------------------------------- #
@@ -1084,6 +1132,8 @@ def main():
     run("club cup", check_club_cup)
     run("lineup", check_lineup)
     run("squads", check_squads)
+    run("squads layers", check_squads_layers)
+    run("squads delta", check_squads_delta)
     tmp = tempfile.mkdtemp()
     run("endpoints", check_endpoints, tmp)
     run("club endpoints", check_club_endpoints, tempfile.mkdtemp())

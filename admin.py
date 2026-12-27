@@ -46,6 +46,9 @@ NOTICE_PAGE_DEFAULT = (b'<!doctype html><html><head><meta charset="utf-8"><style
 DEBUG_FILE = os.path.join(HERE, "gamedata", "debug.json")
 CHI_NAMES_FILE = os.path.join(HERE, "config", "chi_names.json")
 POS_NAMES = "GK SW RWB RB RCB CB LCB LB LWB RDM CDM LDM RM RCM CM LCM LM RAM CAM LAM RF CF LF RW RS ST LS LW".split()
+# Position filter dropdown in the squads editor: compact 16 positions only.
+SQ_POS_FILTER_OPTIONS = tuple(p for p in POS_NAMES if p not in
+    ("LCB", "RCB", "RDM", "LDM", "RCM", "LCM", "RAM", "LAM", "RF", "LF", "RS", "LS"))
 # The admin page has a language switch (X-FO3-Lang, LANG in index.html), but player names used to
 # come from nameseng no matter what was selected.  Chinese cards (Zidane, Cruyff, Garrincha, ...)
 # only exist in nameschi, so searching their Chinese names found nothing.  Keep the request
@@ -64,9 +67,15 @@ def name_col(table):
     return "COALESCE(full, short, full_eng)" if table == "nameschi" else "COALESCE(full_eng, full, short)"
 
 
+def squads_name_col(table):
+    """Lineup editor shows short Chinese names (e.g. 伊涅斯塔, not 安德雷斯·伊涅斯塔)."""
+    return "COALESCE(short, full)" if table == "nameschi" else name_col(table)
+
+
 API = {}
 READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "craft", "game_settings", "tournaments", "team_options",
-             "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "builtin_teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff"}  # the rest must be POST + header
+             "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "builtin_teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff",
+             "squads", "squads_players"}  # the rest must be POST + header
 hc = None  # the http_config module, set by start() (or by tests)
 
 
@@ -813,6 +822,340 @@ def tournaments_set(p):
         f.write("\n")
     os.replace(tmp, TOURNAMENTS_FILE)
     return {"file": rel(TOURNAMENTS_FILE), "saved": True}
+
+
+# --- Lineup editor (config/squads.json) ---------------------------------------------------------
+# Layered defaults -> teams.<current|allseason>.<teamid> -> cups.<metaid>.teams.<teamid>.
+# `current` is the old `teams` map (current-season card sources); `allseason` is shared by every
+# event whose card sources contain allseason. The editor writes one team entry at a time so the
+# other teams (e.g. 2014 World Cup's 22 lineups) are never touched by a round trip.
+SQUADS_FILE = os.path.join(HERE, "config", "squads.json")
+GAMEDATA_SQUADS_FILE = os.path.join(HERE, "gamedata", "squads.json")
+SQ_KICKERS = ("leftcorner", "rightcorner", "freekick", "penalty", "freekick2")
+
+
+def config_squads_editable():
+    """Editing config/squads.json in place is gated by gamedata/debug.json
+    {"edit_config_squads": true}, the same pattern as edit_builtin_teamcolors."""
+    return bool(debug_flags().get("edit_config_squads"))
+
+
+def active_squads_file():
+    """The file holding the current edits: gamedata/squads.json delta when present (overlaid
+    on config/squads.json at runtime), else config/squads.json."""
+    return GAMEDATA_SQUADS_FILE if os.path.isfile(GAMEDATA_SQUADS_FILE) else SQUADS_FILE
+
+
+def _sq_load_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _sq_normalize_teams(cfg):
+    """Present legacy bare `teams.<id>` entries under `teams.current` for the editor."""
+    teams = cfg.get("teams")
+    if not isinstance(teams, dict):
+        return cfg
+    legacy = {k: teams.pop(k) for k in list(teams) if str(k).isdigit()}
+    if not isinstance(teams.get("current"), dict):
+        teams["current"] = legacy
+    if not isinstance(teams.get("allseason"), dict):
+        teams["allseason"] = {}
+    return cfg
+
+
+def squads_read(path=None):
+    """Effective squads.json: config base overlaid by gamedata/squads.json's minimal delta."""
+    from modules import tournaments as _t
+    base = _sq_load_json(path or SQUADS_FILE)
+    delta_path = GAMEDATA_SQUADS_FILE if path is None else path
+    if (os.path.isfile(delta_path)
+            and os.path.abspath(delta_path) != os.path.abspath(path or SQUADS_FILE)):
+        base = _t.merge_squads_delta(base, _sq_load_json(delta_path))
+    return _sq_normalize_teams(base)
+
+
+def _sq_ref_ok(ref):
+    if isinstance(ref, str):
+        return True
+    if isinstance(ref, int) and not isinstance(ref, bool):
+        return True
+    return (isinstance(ref, dict) and isinstance(ref.get("playerid"), int)
+            and not isinstance(ref.get("playerid"), bool)
+            and (ref.get("season") is None or isinstance(ref.get("season"), int)))
+
+
+def _sq_validate(entry):
+    """Check the types the server's apply_lineup relies on; unknown keys are kept as-is."""
+    if not isinstance(entry, dict):
+        raise AdminError("e_sq_entry")
+    for k, v in entry.items():
+        if k in ("name", "_note"):
+            if not isinstance(v, str):
+                raise AdminError("e_sq_field", k)
+        elif k == "captain":
+            if v is not None and v != "" and not _sq_ref_ok(v):
+                raise AdminError("e_sq_field", k)
+        elif k in ("starters", "subs", "reserves", "candidates"):
+            if not isinstance(v, list) or not all(_sq_ref_ok(x) for x in v):
+                raise AdminError("e_sq_field", k)
+        elif k == "numbers":
+            if not isinstance(v, dict) or not all(
+                    isinstance(n, int) and not isinstance(n, bool) and 0 < n < 100
+                    for n in v.values()):
+                raise AdminError("e_sq_field", k)
+        elif k == "players":
+            if not isinstance(v, dict) or not all(
+                    isinstance(pid, int) and not isinstance(pid, bool) for pid in v.values()):
+                raise AdminError("e_sq_field", k)
+        elif k == "kickers":
+            if not isinstance(v, dict) or any(
+                    key not in SQ_KICKERS or not isinstance(val, str) for key, val in v.items()):
+                raise AdminError("e_sq_field", k)
+        elif k == "formation":
+            if v is not None and v != "" and not (isinstance(v, str) or isinstance(v, int) and not isinstance(v, bool)):
+                raise AdminError("e_sq_field", k)
+        elif k == "card_sources":
+            if not isinstance(v, list) or not all(isinstance(s, dict) for s in v):
+                raise AdminError("e_sq_field", k)
+        elif k in ("roster_quota", "roster_prefs", "roster_slots", "tactic"):
+            if not isinstance(v, dict):
+                raise AdminError("e_sq_field", k)
+
+
+def _nation_team_map():
+    """{teamid: players.nationality code} for the 58 national sides (config/nations.json)."""
+    try:
+        with open(os.path.join(HERE, "config", "nations.json"), encoding="utf-8") as f:
+            teams = (json.load(f).get("teams") or {})
+        return {str(k): int(v["nation"]) for k, v in teams.items()
+                if isinstance(v, dict) and v.get("nation") is not None}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _cup_scope(c, nation_ids, club_ids):
+    """Infer 'nation' / 'club' for an event: explicit scope first, else its pots/reserves."""
+    scope = c.get("scope")
+    if scope in ("nation", "club"):
+        return scope
+    ids = []
+    def collect(o):
+        if isinstance(o, dict):
+            for item in (o.get("teams") or []):
+                if isinstance(item, (list, tuple)) and item and str(item[0]).isdigit():
+                    ids.append(int(item[0]))
+                elif isinstance(item, dict) and item.get("teamid") is not None:
+                    try:
+                        ids.append(int(item["teamid"]))
+                    except (TypeError, ValueError):
+                        pass
+            for v in o.values():
+                collect(v)
+        elif isinstance(o, list):
+            for v in o:
+                collect(v)
+    for key in ("pots", "reserves", "team_overrides"):
+        collect(c.get(key))
+    n = sum(1 for i in ids if i in nation_ids)
+    cl = sum(1 for i in ids if i in club_ids)
+    if n and n > cl:
+        return "nation"
+    if cl and cl > n:
+        return "club"
+    return ""
+
+
+@api("squads")
+def squads(p):
+    """Read config/squads.json with everything the lineup editor needs in one call."""
+    cfg = squads_read()
+    from modules import tournaments as _t
+    tc = _t.tournament_config()
+    opts = team_options({})
+    team_nations = _nation_team_map()
+    nation_ids = {int(k) for k in team_nations}
+    club_ids = set(opts.get("clubs") or [])
+    cups = {}
+    for c in (tc or []):
+        if isinstance(c, dict) and c.get("metaid"):
+            cups[str(int(c["metaid"]))] = {
+                "metaid": int(c["metaid"]), "name": c.get("name") or "",
+                "allseason": any(isinstance(s, dict) and s.get("allseason")
+                                 for s in (c.get("card_sources") or [])),
+                "scope": _cup_scope(c, nation_ids, club_ids),
+            }
+    for mid, data in (cfg.get("cups") or {}).items():
+        if str(mid) not in cups:
+            cups[str(mid)] = {"metaid": int(mid) if str(mid).isdigit() else mid,
+                              "name": "", "allseason": False, "scope": ""}
+    # Placeholders for the position-count preferences and tactic board: what the server uses
+    # when a layer leaves the field blank (defaults in squads.json can override these).
+    base_defaults = _t.TOURNAMENT_DEFAULTS
+    file_defaults = cfg.get("defaults") or {}
+    structure_defaults = {
+        "roster_quota": {**base_defaults["roster_quota"], **(file_defaults.get("roster_quota") or {})},
+        "roster_prefs": {**{k: dict(v) for k, v in base_defaults["roster_prefs"].items()},
+                         **{k: dict(v) for k, v in (file_defaults.get("roster_prefs") or {}).items()}},
+    }
+    return {"file": rel(active_squads_file()), "config": cfg, "slots": cfg.get("_slots") or {},
+            "config_file": rel(SQUADS_FILE), "gamedata_file": rel(GAMEDATA_SQUADS_FILE),
+            "debug_enabled": config_squads_editable(),
+            "cups": [cups[k] for k in sorted(cups, key=lambda x: int(x) if x.isdigit() else 0)],
+            "tactic": hc.default_tactic(0), "structure_defaults": structure_defaults,
+            "nations": labeled_nations(), "team_nations": team_nations,
+            "positions": SQ_POS_FILTER_OPTIONS, "options": opts}
+
+
+@api("squads_players")
+def squads_players(p):
+    """Search the card DB for the lineup editor: one row per playerid with his season cards,
+    so a slot can be filled by name, playerid, or {"playerid": N, "season": S}."""
+    q = str(p.get("q") or "").strip()
+    nation = p.get("nation")
+    try:
+        nation = int(nation) if nation not in (None, "") else None
+    except (TypeError, ValueError):
+        nation = None
+    pos = str(p.get("pos") or "").strip()
+    if pos not in SQ_POS_FILTER_OPTIONS:
+        pos = ""
+    if not q and nation is None and not pos:
+        return {"rows": []}
+    needle, sid = f"%{q}%", int(q) if q.isdigit() else -1
+    table = name_table(p.get("_lang"))
+    col = squads_name_col(table)
+    where = """(n.full LIKE ?1 OR n.short LIKE ?1 OR n.full_eng LIKE ?1 OR n.short_eng LIKE ?1
+                OR p.playerid = ?2 OR p.spid = ?2)"""
+    params = [needle, sid]
+    if nation is not None:
+        params.append(nation)
+        where += f" AND p.nationality = ?{len(params)}"
+    if pos:
+        params.append(POS_NAMES.index(pos))
+        where += f" AND p.preferredposition1 = ?{len(params)}"
+    with closing(hc._db()) as c:
+        def query(t):
+            return c.execute(f"""SELECT p.playerid, p.spid, {col}, {hc.POSOVR}, p.preferredposition1
+                                 FROM players p JOIN {t} n ON n.playerid = p.playerid
+                                 WHERE {where}
+                                 ORDER BY 4 DESC LIMIT 400""", tuple(params)).fetchall()
+        rows = query(table)
+        if not rows and table == "nameschi":
+            rows = query("nameseng")
+    by_pid = {}
+    for pid, spid, name, ovr, pp in rows:
+        pos = POS_NAMES[pp] if 0 <= pp < 28 else "?"
+        r = by_pid.setdefault(pid, {"playerid": pid, "name": name,
+                                    "pos": pos, "ovr": ovr, "cards": []})
+        if len(r["cards"]) < 12:
+            r["cards"].append({"spid": spid, "season": spid // 1000000, "ovr": ovr, "pos": pos})
+    return {"rows": sorted(by_pid.values(), key=lambda r: -r["ovr"])[:60]}
+
+
+@api("squads_cards")
+def squads_cards(p):
+    """Season cards for a batch of playerids, used by the lineup editor's season dropdowns."""
+    ids = []
+    for x in (p.get("playerids") or []):
+        try:
+            ids.append(int(x))
+        except (TypeError, ValueError):
+            pass
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {"cards": {}}
+    table = name_table(p.get("_lang"))
+    with closing(hc._db()) as c:
+        def query(t, wanted):
+            col = squads_name_col(t)
+            wq = ",".join("?" * len(wanted))
+            return c.execute(f"""SELECT p.playerid, p.spid, {hc.POSOVR}, p.preferredposition1, {col}
+                                 FROM players p JOIN {t} n ON n.playerid = p.playerid
+                                 WHERE p.playerid IN ({wq})
+                                 ORDER BY p.spid / 1000000 DESC, {hc.POSOVR} DESC""", wanted).fetchall()
+        rows = query(table, ids)
+        if table == "nameschi":
+            # Chinese short names first; players without a nameschi row still need their cards
+            # and an English fallback name rather than being dropped from the batch.
+            seen = {int(r[0]) for r in rows}
+            rest = [i for i in ids if i not in seen]
+            if rest:
+                rows += query("nameseng", rest)
+    out, names = {}, {}
+    for pid, spid, ovr, pp, name in rows:
+        names.setdefault(str(pid), name)
+        out.setdefault(str(pid), []).append({"spid": spid, "season": spid // 1000000,
+                                             "ovr": ovr, "pos": POS_NAMES[pp] if 0 <= pp < 28 else "?"})
+    return {"cards": out, "names": names}
+
+
+@api("squads_set")
+def squads_set(p):
+    """Write (or delete) one team entry under teams.current / teams.allseason / cups.<metaid>.teams."""
+    layer = p.get("layer")
+    if layer not in ("current", "allseason", "cups"):
+        raise AdminError("e_sq_layer")
+    try:
+        teamid = str(int(str(p.get("teamid") or "").strip()))
+    except (TypeError, ValueError):
+        raise AdminError("e_sq_teamid")
+    metaid = None
+    if layer == "cups":
+        try:
+            metaid = str(int(str(p.get("metaid") or "").strip()))
+        except (TypeError, ValueError):
+            raise AdminError("e_sq_metaid")
+    direct = config_squads_editable()
+    target = SQUADS_FILE if direct else GAMEDATA_SQUADS_FILE
+    delete = bool(p.get("delete"))
+    entry = None if delete else p.get("entry")
+    if not delete:
+        _sq_validate(entry)
+        entry = {k: v for k, v in entry.items() if v is not None and v != ""}
+    if direct:
+        # Migrate an old bare `teams.<teamid>` file on the first write to config/squads.json.
+        payload = _sq_normalize_teams(_sq_load_json(SQUADS_FILE))
+        teams = payload.setdefault("teams", {})
+        if not isinstance(teams, dict):
+            raise AdminError("e_sq_entry")
+        bucket = teams[layer]
+        if delete:
+            bucket.pop(teamid, None)
+        else:
+            bucket[teamid] = entry
+    else:
+        # gamedata/squads.json holds only edited entries (null = delete); no _readme or _slots.
+        payload = _sq_load_json(target) if os.path.isfile(target) else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if layer == "cups":
+            bucket = (payload.setdefault("cups", {}).setdefault(metaid, {})
+                      .setdefault("teams", {}))
+        else:
+            bucket = payload.setdefault("teams", {}).setdefault(layer, {})
+        if delete:
+            bucket[teamid] = None
+            if layer == "current" and str(teamid) in (_sq_load_json(SQUADS_FILE).get("teams") or {}):
+                payload.setdefault("teams", {})[teamid] = None  # clear legacy teams.<id> too
+        else:
+            bucket[teamid] = entry
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    bdir = os.path.join(HERE, "backup")
+    os.makedirs(bdir, exist_ok=True)
+    if os.path.isfile(target):
+        tag = "squads" if direct else "gamedata_squads"
+        shutil.copy2(target, os.path.join(bdir, f"{tag}.json.{stamp}.bak"))
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, target)
+    from modules import tournaments as _t
+    _t._LINEUP_CACHE["mtime"] = None
+    _t._TOUR_SQUADS.clear()
+    return {"file": rel(target), "active": rel(active_squads_file()), "saved": True,
+            "layer": layer, "teamid": teamid, "metaid": metaid, "deleted": delete}
 
 
 def game_settings_module():
@@ -3115,6 +3458,107 @@ I18N = {
         st_title='Staff', st_lead='Staff di akun: {0} dari {1}. Staff baru tampil di Tim > Manajemen Staff saat layar berganti.', st_staff='Staff', st_grade='Bintang', st_life='Kontrak', st_status='Status', st_add='Tambah staff', st_added='{0} × {1} ditambahkan.', st_removed='{0} dihapus.', st_remove='Hapus', st_confirm='Hapus staff {0} dari akun?', st_none='Belum ada staff.', st_helper='pembantu', st_appointed='Bertugas', st_studying='Pembinaan', e_unknown_staff='staff tidak dikenal', e_staff_full='staff penuh: sisa tempat {0}', e_no_staff='staff tidak ada',
         phd_redo='Buat ulang semua wajah 3D dari ikon', phd_redo_confirm='Buat ulang semua wajah 3D yang sudah ada dari ikon pemainnya? Donor dipilih ulang (warna kulit dibandingkan dengan foto donor). Wajah yang dibuat dari foto unggahan ikut diganti ikon.',
         t_PLAYER_GROWTH_RESET='Reset poin taktik (Perkembangan pemain)',
+        nav_squads="Daftar Pemain",
+        sq_title="Daftar Pemain",
+        sq_lead="Atur daftar pemain tiap tim: formasi, starter, cadangan, nomor punggung, kapten, eksekutor bola mati, taktik dan preferensi jumlah posisi. Disimpan di {0}; tab Musim saat ini dan Semua Musim adalah bawaan, tab Turnamen tertentu menimpa bawaan.",
+        sq_tab_current="Bawaan musim saat ini",
+        sq_tab_allseason="Bawaan semua musim",
+        sq_tab_cups="Turnamen",
+        sq_hint_current="Daftar bawaan untuk sumber kartu musim saat ini, disimpan di teams.current.<teamid>.",
+        sq_hint_allseason="Daftar bawaan bersama untuk semua sumber kartu allseason, disimpan di teams.allseason.<teamid>.",
+        sq_hint_cups="Overrides only this event, highest priority, saved in cups.<metaid>.teams.<teamid>.",
+        sq_team="Team",
+        sq_cup="Event",
+        sq_new="New entry",
+        sq_delete="Delete entry",
+        sq_save="Simpan daftar pemain",
+        sq_reload="Reload",
+        sq_saved="Player lineup saved.",
+        sq_deleted="Lineup entry deleted.",
+        sq_confirm_delete="Delete this lineup for {0}?",
+        sq_no_entry="No entry at this layer yet; create one and save.",
+        sq_effective="Effective (merged preview)",
+        sq_search="Cari pemain",
+        sq_search_ph="Player name / playerid / spid",
+        sq_lineup="Susunan tim",
+        sq_candidates="Kandidat (mengisi di atas 23, tanpa batas)",
+        sq_candidates_hint="Hanya mengisi kursi di atas 23 pemain (mis. liga); tidak dipakai pada skuad 23.",
+        sq_debug_on="edit_config_squads aktif di debug.json: simpan ke config/squads.json",
+        sq_debug_off="edit_config_squads nonaktif: hanya simpan entri yang diubah sebagai delta di gamedata/squads.json (menimpa config/squads.json saat berjalan)",
+        sq_search_hint="Pilih musim lalu klik tambahkan ke Starting XI / Cadangan / Reserve / Kandidat; seret baris untuk mengurutkan.",
+        sq_team_ph="Nama tim (ID)",
+        sq_add_starters="+ Starting XI",
+        sq_add_subs="+ Cadangan",
+        sq_add_reserves="+ Reserve",
+        sq_add_candidates="+ Kandidat",
+        sq_allseason_best="Terbaik semua musim",
+        sq_season="Musim kartu",
+        sq_num_ph="Tidak ditentukan",
+        sq_drag="Seret untuk mengurutkan atau memindah",
+        sq_list_empty="Belum ada pemain; cari di kanan lalu tambahkan.",
+        sq_use_default="Gunakan bawaan",
+        sq_pos_prefs="Preferensi jumlah posisi saat mengisi daftar otomatis",
+        sq_basic="Informasi dasar",
+        sq_roles="Pengaturan peran (harus starter)",
+        sq_nation="Filter kewarganegaraan",
+        sq_pos_filter="Filter posisi",
+        sq_all_positions="Semua posisi",
+        sq_all_nations="Semua kewarganegaraan",
+        sq_warn_nation_event="Event ini bertipe tim nasional: pilih tim nasional, bukan klub.",
+        sq_warn_club_event="Event ini bertipe klub: pilih klub, bukan tim nasional.",
+        sq_autofill="Isi daftar otomatis",
+        sq_col_pos="Posisi",
+        sq_col_name="Pemain",
+        sq_col_id="ID",
+        sq_col_season="Musim",
+        sq_col_num="No.",
+        sq_col_act="Aksi",
+        sq_col_slot="Slot",
+        sq_col_ovr="OVR",
+        sq_pick="Pilih",
+        sq_pick_season="Pick season",
+        sq_no_results="No players found",
+        sq_formation="Formation",
+        sq_starters="Starting XI (formation slot order)",
+        sq_subs="Substitutes (up to 7)",
+        sq_reserves="Reserves (up to 5)",
+        sq_numbers="Shirt numbers",
+        sq_captain="Captain (must start)",
+        sq_kickers="Set-piece takers (must start)",
+        sq_kick_leftcorner="Left corner",
+        sq_kick_rightcorner="Right corner",
+        sq_kick_freekick="Free kick",
+        sq_kick_penalty="Penalty",
+        sq_kick_freekick2="Free kick 2",
+        sq_tactic="Tactic board (only sliders to override)",
+        sq_card_sources="Card sources (override event default)",
+        sq_roster_quota="Roster quota",
+        sq_roster_prefs="Position preferences",
+        sq_players="Team roster (name -> playerid)",
+        sq_name="Display name",
+        sq_note="Note",
+        sq_add_row="Add row",
+        sq_del="Delete",
+        sq_ref_ph="Name / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="All-season cards",
+        sq_inherit="Blank = inherit",
+        sq_slot="Slot",
+        sq_empty_val="(empty)",
+        sq_source_current="Current season",
+        sq_source_allseason="All seasons",
+        sq_source_season="Season",
+        sq_source_season_team="Season + team",
+        sq_tactic_mentality="Mentality (1-5)",
+        sq_tactic_bus="Build-up",
+        sq_tactic_cc="Chance creation",
+        sq_tactic_def="Defence",
+        sq_tactic_positioning="Positioning (1/2)",
+        sq_tactic_defenderline="Defender line (1/2)",
+        e_sq_layer="Invalid lineup layer",
+        e_sq_teamid="Invalid team id",
+        e_sq_metaid="Invalid event id",
+        e_sq_entry="Invalid lineup data",
+        e_sq_field="Invalid field {0}",
     ),
     "en": dict(
         tn_add_random="Add random rule",
@@ -3330,6 +3774,107 @@ I18N = {
         st_title='Staff', st_lead='Staff on the account: {0} of {1}. New staff show in Tim > Manajemen Staff once the screen changes.', st_staff='Staff', st_grade='Stars', st_life='Contract', st_status='Status', st_add='Add staff', st_added='{0} × {1} added.', st_removed='{0} removed.', st_remove='Remove', st_confirm='Remove staff {0} from the account?', st_none='No staff yet.', st_helper='helper', st_appointed='Appointed', st_studying='Studying', e_unknown_staff='unknown staff', e_staff_full='staff full: room for {0}', e_no_staff='no such staff',
         phd_redo='Make every 3D face again from the pictures', phd_redo_confirm="Make every existing 3D face again from its player's picture? The donor is picked again (skin compared with the donor's own picture). A face made from an uploaded photo becomes the picture's too.",
         t_PLAYER_GROWTH_RESET='Tactic point reset (Player Growth)',
+        nav_squads="Preset Lineups",
+        sq_title="Preset player lineups",
+        sq_lead="Preset each team's player list: formation, starting XI, substitutes, reserves, shirt numbers, captain, set-piece takers, tactic board and position-count preferences when auto-filling the lineup. Saved in {0}; Current season and All seasons are defaults, Specific event overrides them.",
+        sq_tab_current="Current season default",
+        sq_tab_allseason="All seasons default",
+        sq_tab_cups="Specific event",
+        sq_hint_current="Default lineup for current-season card sources, saved in teams.current.<teamid>.",
+        sq_hint_allseason="Shared default lineup for all all-season card sources, saved in teams.allseason.<teamid>.",
+        sq_hint_cups="Overrides only this event, highest priority, saved in cups.<metaid>.teams.<teamid>.",
+        sq_team="Team",
+        sq_cup="Event",
+        sq_new="New entry",
+        sq_delete="Delete entry",
+        sq_save="Save lineup",
+        sq_reload="Reload",
+        sq_saved="Player lineup saved.",
+        sq_deleted="Lineup entry deleted.",
+        sq_confirm_delete="Delete this lineup for {0}?",
+        sq_no_entry="No entry at this layer yet; create one and save.",
+        sq_effective="Effective (merged preview)",
+        sq_search="Search players",
+        sq_search_ph="Player name / playerid / spid",
+        sq_lineup="Lineup",
+        sq_candidates="Candidates (fill beyond 23, unlimited)",
+        sq_candidates_hint="Only fills roster seats above 23 (e.g. leagues); ignored for 23-man squads.",
+        sq_debug_on="edit_config_squads enabled in debug.json: saves to config/squads.json",
+        sq_debug_off="edit_config_squads off: saves only edited entries as a delta in gamedata/squads.json, overlaid on config/squads.json at runtime",
+        sq_search_hint="Pick a season, then click Add to starters / subs / reserves / candidates; drag rows to reorder or move between lists.",
+        sq_team_ph="Team name (ID)",
+        sq_add_starters="+ Starters",
+        sq_add_subs="+ Subs",
+        sq_add_reserves="+ Reserves",
+        sq_add_candidates="+ Candidates",
+        sq_allseason_best="Best of all seasons",
+        sq_season="Card season",
+        sq_num_ph="Unspecified",
+        sq_drag="Drag to reorder or move between lists",
+        sq_list_empty="No players yet; search on the right to add.",
+        sq_use_default="Use default",
+        sq_pos_prefs="Position-count preferences when auto-filling the lineup",
+        sq_basic="Basic info",
+        sq_roles="Role settings (must start)",
+        sq_nation="Nationality filter",
+        sq_pos_filter="Position filter",
+        sq_all_positions="All positions",
+        sq_all_nations="All nationalities",
+        sq_warn_nation_event="This event is for national teams; pick a national side, not a club.",
+        sq_warn_club_event="This event is for clubs; pick a club, not a national side.",
+        sq_autofill="Auto-fill lineup",
+        sq_col_pos="Pos",
+        sq_col_name="Player",
+        sq_col_id="ID",
+        sq_col_season="Season",
+        sq_col_num="No.",
+        sq_col_act="Actions",
+        sq_col_slot="Slot",
+        sq_col_ovr="OVR",
+        sq_pick="Pick",
+        sq_pick_season="Pick season",
+        sq_no_results="No players found",
+        sq_formation="Formation",
+        sq_starters="Starting XI (formation slot order)",
+        sq_subs="Substitutes (up to 7)",
+        sq_reserves="Reserves (up to 5)",
+        sq_numbers="Shirt numbers",
+        sq_captain="Captain (must start)",
+        sq_kickers="Set-piece takers (must start)",
+        sq_kick_leftcorner="Left corner",
+        sq_kick_rightcorner="Right corner",
+        sq_kick_freekick="Free kick",
+        sq_kick_penalty="Penalty",
+        sq_kick_freekick2="Free kick 2",
+        sq_tactic="Tactic board (only sliders to override)",
+        sq_card_sources="Card sources (override event default)",
+        sq_roster_quota="Roster quota",
+        sq_roster_prefs="Position preferences",
+        sq_players="Team roster (name -> playerid)",
+        sq_name="Display name",
+        sq_note="Note",
+        sq_add_row="Add row",
+        sq_del="Delete",
+        sq_ref_ph="Name / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="All-season cards",
+        sq_inherit="Blank = inherit",
+        sq_slot="Slot",
+        sq_empty_val="(empty)",
+        sq_source_current="Current season",
+        sq_source_allseason="All seasons",
+        sq_source_season="Season",
+        sq_source_season_team="Season + team",
+        sq_tactic_mentality="Mentality (1-5)",
+        sq_tactic_bus="Build-up",
+        sq_tactic_cc="Chance creation",
+        sq_tactic_def="Defence",
+        sq_tactic_positioning="Positioning (1/2)",
+        sq_tactic_defenderline="Defender line (1/2)",
+        e_sq_layer="Invalid lineup layer",
+        e_sq_teamid="Invalid team id",
+        e_sq_metaid="Invalid event id",
+        e_sq_entry="Invalid lineup data",
+        e_sq_field="Invalid field {0}",
     ),
     "zh": dict(
         tn_add_random="添加随机规则",
@@ -3546,6 +4091,107 @@ I18N = {
         st_title='职员', st_lead='账号上的职员：{0} / {1}。新职员在画面切换后显示于 Tim > Manajemen Staff。', st_staff='职员', st_grade='星级', st_life='合同', st_status='状态', st_add='添加职员', st_added='已添加 {0} × {1}。', st_removed='已删除 {0}。', st_remove='删除', st_confirm='从账号删除职员 {0}？', st_none='还没有职员。', st_helper='助手', st_appointed='在岗', st_studying='培训中', e_unknown_staff='未知的职员', e_staff_full='职员已满：还能放 {0} 个', e_no_staff='没有这个职员',
         phd_redo='用头像重新生成全部 3D 脸', phd_redo_confirm='用球员头像重新生成所有已有的 3D 脸？会重新挑选模板头（肤色与模板球员的照片比较）。用上传照片做的脸也会换成头像生成的。',
         t_PLAYER_GROWTH_RESET='战术点重置（球员成长）',
+        nav_squads="预设球员名单",
+        sq_title="预设球员名单",
+        sq_lead="预设各支球队的球员名单：阵型、首发、替补、后备、球衣号码、队长、定位球主罚、战术板与自动补齐名单时位置数量偏好。保存至 {0}；当前赛季与全赛季为默认名单，指定赛事子标签覆盖默认。",
+        sq_tab_current="当前赛季默认",
+        sq_tab_allseason="全赛季默认",
+        sq_tab_cups="指定赛事",
+        sq_hint_current="当前赛季卡源的默认名单，保存至 teams.current.<球队ID>。",
+        sq_hint_allseason="所有全赛季卡源共用的默认名单，保存至 teams.allseason.<球队ID>。",
+        sq_hint_cups="只覆盖这一个赛事的名单，优先级最高，保存至 cups.<赛事ID>.teams.<球队ID>。",
+        sq_team="球队",
+        sq_cup="赛事",
+        sq_new="新建条目",
+        sq_delete="删除条目",
+        sq_save="保存名单",
+        sq_reload="重新载入",
+        sq_saved="球员名单已保存。",
+        sq_deleted="该条名单已删除。",
+        sq_confirm_delete="删除 {0} 的这份名单？",
+        sq_no_entry="这一层还没有这支球队的名单；可直接新建并保存。",
+        sq_effective="最终生效（合并预览）",
+        sq_search="搜索球员",
+        sq_search_ph="球员名字 / playerid / spid",
+        sq_lineup="阵容",
+        sq_candidates="候补（超过 23 人时补齐，不限人数）",
+        sq_candidates_hint="仅在名单上限超过 23 人时（例如联赛）按列表顺序补齐，23 人赛事不生效。",
+        sq_debug_on="debug.json 已开启 edit_config_squads：保存写入 config/squads.json",
+        sq_debug_off="未开启 edit_config_squads：仅保存修改过的条目至 gamedata/squads.json，运行时覆盖 config/squads.json",
+        sq_search_hint="可选择球员赛季，再点击「加入首发 / 替补 / 后备 / 候补」；拖动条目可排序或跨列表移动。",
+        sq_team_ph="球队名 (数字ID)",
+        sq_add_starters="加入首发",
+        sq_add_subs="加入替补",
+        sq_add_reserves="加入后备",
+        sq_add_candidates="加入候补",
+        sq_allseason_best="全赛季最高",
+        sq_season="球员赛季",
+        sq_num_ph="不指定",
+        sq_drag="拖动排序或跨列表移动",
+        sq_list_empty="暂无球员，请从右侧搜索加入",
+        sq_use_default="使用默认",
+        sq_pos_prefs="自动补齐名单时位置数量偏好",
+        sq_basic="基本信息",
+        sq_roles="角色设置（须为首发）",
+        sq_nation="国籍筛选",
+        sq_pos_filter="位置筛选",
+        sq_all_positions="全部位置",
+        sq_all_nations="全部国籍",
+        sq_warn_nation_event="当前赛事为国家类型赛事，请选择国家队球队（而非俱乐部）。",
+        sq_warn_club_event="当前赛事为俱乐部赛事，请选择俱乐部球队（而非国家队）。",
+        sq_autofill="自动补齐名单",
+        sq_col_pos="位置",
+        sq_col_name="球员",
+        sq_col_id="球员ID",
+        sq_col_season="赛季",
+        sq_col_num="号码",
+        sq_col_act="操作",
+        sq_col_slot="槽位",
+        sq_col_ovr="总评",
+        sq_pick="选用",
+        sq_pick_season="指定赛季",
+        sq_no_results="没有找到球员",
+        sq_formation="阵型",
+        sq_starters="首发 11 人（按阵型槽位顺序）",
+        sq_subs="替补（最多 7 人）",
+        sq_reserves="后备（最多 5 人）",
+        sq_numbers="球衣号码",
+        sq_captain="队长（须为首发）",
+        sq_kickers="定位球主罚（须为首发）",
+        sq_kick_leftcorner="左角球",
+        sq_kick_rightcorner="右角球",
+        sq_kick_freekick="任意球",
+        sq_kick_penalty="点球",
+        sq_kick_freekick2="任意球 2",
+        sq_tactic="战术板（仅填写需要覆盖的滑块）",
+        sq_card_sources="卡源（覆盖赛事默认）",
+        sq_roster_quota="结构名额",
+        sq_roster_prefs="位置偏好",
+        sq_players="本队花名册（名字 → playerid）",
+        sq_name="显示名称",
+        sq_note="备注",
+        sq_add_row="添加一行",
+        sq_del="删除",
+        sq_ref_ph="名字 / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="全赛季卡源",
+        sq_inherit="留空继承默认",
+        sq_slot="槽位",
+        sq_empty_val="（空）",
+        sq_source_current="当前赛季",
+        sq_source_allseason="全赛季",
+        sq_source_season="指定赛季",
+        sq_source_season_team="指定赛季 + 球队",
+        sq_tactic_mentality="心态 (1-5)",
+        sq_tactic_bus="进攻构建",
+        sq_tactic_cc="传中/射门",
+        sq_tactic_def="防守",
+        sq_tactic_positioning="站位 (1/2)",
+        sq_tactic_defenderline="防线 (1/2)",
+        e_sq_layer="阵容层级无效",
+        e_sq_teamid="球队 ID 无效",
+        e_sq_metaid="赛事 ID 无效",
+        e_sq_entry="名单数据无效",
+        e_sq_field="字段 {0} 无效",
     ),
     "th": dict(
         tn_add_random="เพิ่มกฎสุ่ม",
@@ -3762,6 +4408,107 @@ I18N = {
         st_title='สตาฟ', st_lead='สตาฟในบัญชี: {0} จาก {1} สตาฟใหม่จะแสดงใน Tim > Manajemen Staff เมื่อเปลี่ยนหน้าจอ', st_staff='สตาฟ', st_grade='ดาว', st_life='สัญญา', st_status='สถานะ', st_add='เพิ่มสตาฟ', st_added='เพิ่ม {0} × {1} แล้ว', st_removed='ลบ {0} แล้ว', st_remove='ลบ', st_confirm='ลบสตาฟ {0} ออกจากบัญชี?', st_none='ยังไม่มีสตาฟ', st_helper='ผู้ช่วย', st_appointed='ประจำตำแหน่ง', st_studying='กำลังฝึก', e_unknown_staff='ไม่รู้จักสตาฟนี้', e_staff_full='สตาฟเต็ม: เหลือที่ {0}', e_no_staff='ไม่มีสตาฟนี้',
         phd_redo='สร้างหน้า 3D ทั้งหมดใหม่จากรูปไอคอน', phd_redo_confirm='สร้างหน้า 3D ที่มีอยู่ทั้งหมดใหม่จากรูปไอคอนของนักเตะ? จะเลือกหัวต้นแบบใหม่ (เทียบสีผิวกับรูปของนักเตะต้นแบบ) หน้าที่สร้างจากรูปที่อัปโหลดก็จะถูกแทนด้วยรูปไอคอน',
         t_PLAYER_GROWTH_RESET='รีเซ็ตแต้มแท็กติก (พัฒนานักเตะ)',
+        nav_squads="รายชื่อผู้เล่นที่กำหนดไว้",
+        sq_title="รายชื่อผู้เล่นที่กำหนดไว้",
+        sq_lead="กำหนดรายชื่อผู้เล่นของแต่ละทีม: รูปแบบ ผู้เล่นตัวจริง ตัวสำรอง หมายเลขเสื้อ กัปตัน ผู้เตะลูกตาย แท็กติก และค่ากำหนดจำนวนตำแหน่ง บันทึกที่ {0}",
+        sq_tab_current="ค่าเริ่มต้นฤดูกาลปัจจุบัน",
+        sq_tab_allseason="ค่าเริ่มต้นทุกฤดูกาล",
+        sq_tab_cups="รายการเฉพาะ",
+        sq_hint_current="Default lineup for current-season card sources, saved in teams.current.<teamid>.",
+        sq_hint_allseason="Shared default lineup for all all-season card sources, saved in teams.allseason.<teamid>.",
+        sq_hint_cups="Overrides only this event, highest priority, saved in cups.<metaid>.teams.<teamid>.",
+        sq_team="Team",
+        sq_cup="Event",
+        sq_new="New entry",
+        sq_delete="Delete entry",
+        sq_save="บันทึกรายชื่อผู้เล่น",
+        sq_reload="Reload",
+        sq_saved="Player lineup saved.",
+        sq_deleted="Lineup entry deleted.",
+        sq_confirm_delete="Delete this lineup for {0}?",
+        sq_no_entry="No entry at this layer yet; create one and save.",
+        sq_effective="Effective (merged preview)",
+        sq_search="ค้นหาผู้เล่น",
+        sq_search_ph="Player name / playerid / spid",
+        sq_lineup="Lineup",
+        sq_candidates="Candidates (fill beyond 23, unlimited)",
+        sq_candidates_hint="Only fills roster seats above 23 (e.g. leagues); ignored for 23-man squads.",
+        sq_debug_on="edit_config_squads enabled in debug.json: saves to config/squads.json",
+        sq_debug_off="edit_config_squads off: saves only edited entries as a delta in gamedata/squads.json, overlaid on config/squads.json at runtime",
+        sq_search_hint="Choose a season, then click Add to starters / subs / reserves / candidates; drag rows to reorder.",
+        sq_team_ph="Team name (ID)",
+        sq_add_starters="+ Starters",
+        sq_add_subs="+ Subs",
+        sq_add_reserves="+ Reserves",
+        sq_add_candidates="+ Candidates",
+        sq_allseason_best="Best of all seasons",
+        sq_season="Card season",
+        sq_num_ph="Unspecified",
+        sq_drag="Drag to reorder or move between lists",
+        sq_list_empty="No players yet; search on the right to add.",
+        sq_use_default="Use default",
+        sq_pos_prefs="ค่ากำหนดจำนวนตำแหน่งเมื่อเติมรายชื่ออัตโนมัติ",
+        sq_basic="ข้อมูลพื้นฐาน",
+        sq_roles="ตั้งค่าบทบาท (ต้องเป็นตัวจริง)",
+        sq_nation="กรองสัญชาติ",
+        sq_pos_filter="กรองตำแหน่ง",
+        sq_all_positions="ทุกตำแหน่ง",
+        sq_all_nations="ทุกสัญชาติ",
+        sq_warn_nation_event="รายการนี้เป็นประเภททีมชาติ กรุณาเลือกทีมชาติ ไม่ใช่สโมสร",
+        sq_warn_club_event="รายการนี้เป็นประเภทสโมสร กรุณาเลือกสโมสร ไม่ใช่ทีมชาติ",
+        sq_autofill="เติมรายชื่ออัตโนมัติ",
+        sq_col_pos="ตำแหน่ง",
+        sq_col_name="ผู้เล่น",
+        sq_col_id="ID",
+        sq_col_season="ฤดูกาล",
+        sq_col_num="หมายเลข",
+        sq_col_act="การดำเนินการ",
+        sq_col_slot="ช่องตำแหน่ง",
+        sq_col_ovr="เรตติ้ง",
+        sq_pick="เลือก",
+        sq_pick_season="Pick season",
+        sq_no_results="No players found",
+        sq_formation="Formation",
+        sq_starters="Starting XI (formation slot order)",
+        sq_subs="Substitutes (up to 7)",
+        sq_reserves="Reserves (up to 5)",
+        sq_numbers="Shirt numbers",
+        sq_captain="Captain (must start)",
+        sq_kickers="Set-piece takers (must start)",
+        sq_kick_leftcorner="Left corner",
+        sq_kick_rightcorner="Right corner",
+        sq_kick_freekick="Free kick",
+        sq_kick_penalty="Penalty",
+        sq_kick_freekick2="Free kick 2",
+        sq_tactic="Tactic board (only sliders to override)",
+        sq_card_sources="Card sources (override event default)",
+        sq_roster_quota="Roster quota",
+        sq_roster_prefs="Position preferences",
+        sq_players="Team roster (name -> playerid)",
+        sq_name="Display name",
+        sq_note="Note",
+        sq_add_row="Add row",
+        sq_del="Delete",
+        sq_ref_ph="Name / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="All-season cards",
+        sq_inherit="Blank = inherit",
+        sq_slot="Slot",
+        sq_empty_val="(empty)",
+        sq_source_current="Current season",
+        sq_source_allseason="All seasons",
+        sq_source_season="Season",
+        sq_source_season_team="Season + team",
+        sq_tactic_mentality="Mentality (1-5)",
+        sq_tactic_bus="Build-up",
+        sq_tactic_cc="Chance creation",
+        sq_tactic_def="Defence",
+        sq_tactic_positioning="Positioning (1/2)",
+        sq_tactic_defenderline="Defender line (1/2)",
+        e_sq_layer="Invalid lineup layer",
+        e_sq_teamid="Invalid team id",
+        e_sq_metaid="Invalid event id",
+        e_sq_entry="Invalid lineup data",
+        e_sq_field="Invalid field {0}",
     ),
     "vi": dict(
         tn_add_random="Thêm quy tắc ngẫu nhiên",
@@ -3978,6 +4725,107 @@ I18N = {
         st_title='Nhân viên', st_lead='Nhân viên trong tài khoản: {0} / {1}. Nhân viên mới hiện ở Tim > Manajemen Staff khi đổi màn hình.', st_staff='Nhân viên', st_grade='Sao', st_life='Hợp đồng', st_status='Trạng thái', st_add='Thêm nhân viên', st_added='Đã thêm {0} × {1}.', st_removed='Đã xóa {0}.', st_remove='Xóa', st_confirm='Xóa nhân viên {0} khỏi tài khoản?', st_none='Chưa có nhân viên.', st_helper='trợ lý', st_appointed='Đang làm việc', st_studying='Đang đào tạo', e_unknown_staff='nhân viên không xác định', e_staff_full='đã đủ nhân viên: còn {0} chỗ', e_no_staff='không có nhân viên này',
         phd_redo='Tạo lại mọi mặt 3D từ ảnh đại diện', phd_redo_confirm='Tạo lại mọi mặt 3D đã có từ ảnh đại diện của cầu thủ? Đầu mẫu được chọn lại (so màu da với ảnh của cầu thủ mẫu). Mặt làm từ ảnh tải lên cũng bị thay bằng ảnh đại diện.',
         t_PLAYER_GROWTH_RESET='Đặt lại điểm chiến thuật (Phát triển cầu thủ)',
+        nav_squads="Danh sách cầu thủ thiết lập sẵn",
+        sq_title="Danh sách cầu thủ thiết lập sẵn",
+        sq_lead="Thiết lập danh sách cầu thủ từng đội: đội hình, xuất phát, dự bị, số áo, đội trưởng, người đá phạt, chiến thuật và tùy chọn số lượng vị trí. Lưu tại {0}",
+        sq_tab_current="Mặc định mùa hiện tại",
+        sq_tab_allseason="Mặc định tất cả mùa",
+        sq_tab_cups="Giải đấu cụ thể",
+        sq_hint_current="Default lineup for current-season card sources, saved in teams.current.<teamid>.",
+        sq_hint_allseason="Shared default lineup for all all-season card sources, saved in teams.allseason.<teamid>.",
+        sq_hint_cups="Overrides only this event, highest priority, saved in cups.<metaid>.teams.<teamid>.",
+        sq_team="Team",
+        sq_cup="Event",
+        sq_new="New entry",
+        sq_delete="Delete entry",
+        sq_save="Lưu danh sách cầu thủ",
+        sq_reload="Reload",
+        sq_saved="Player lineup saved.",
+        sq_deleted="Lineup entry deleted.",
+        sq_confirm_delete="Delete this lineup for {0}?",
+        sq_no_entry="No entry at this layer yet; create one and save.",
+        sq_effective="Effective (merged preview)",
+        sq_search="Tìm cầu thủ",
+        sq_search_ph="Player name / playerid / spid",
+        sq_lineup="Lineup",
+        sq_candidates="Candidates (fill beyond 23, unlimited)",
+        sq_candidates_hint="Only fills roster seats above 23 (e.g. leagues); ignored for 23-man squads.",
+        sq_debug_on="edit_config_squads enabled in debug.json: saves to config/squads.json",
+        sq_debug_off="edit_config_squads off: saves only edited entries as a delta in gamedata/squads.json, overlaid on config/squads.json at runtime",
+        sq_search_hint="Choose a season, then click Add to starters / subs / reserves / candidates; drag rows to reorder.",
+        sq_team_ph="Team name (ID)",
+        sq_add_starters="+ Starters",
+        sq_add_subs="+ Subs",
+        sq_add_reserves="+ Reserves",
+        sq_add_candidates="+ Candidates",
+        sq_allseason_best="Best of all seasons",
+        sq_season="Card season",
+        sq_num_ph="Unspecified",
+        sq_drag="Drag to reorder or move between lists",
+        sq_list_empty="No players yet; search on the right to add.",
+        sq_use_default="Use default",
+        sq_pos_prefs="Tùy chọn số lượng vị trí khi tự động điền danh sách",
+        sq_basic="Thông tin cơ bản",
+        sq_roles="Thiết lập vai trò (phải xuất phát)",
+        sq_nation="Lọc quốc tịch",
+        sq_pos_filter="Lọc vị trí",
+        sq_all_positions="Tất cả vị trí",
+        sq_all_nations="Tất cả quốc tịch",
+        sq_warn_nation_event="Giải đấu này dành cho đội tuyển quốc gia; hãy chọn đội tuyển, không phải câu lạc bộ.",
+        sq_warn_club_event="Giải đấu này dành cho câu lạc bộ; hãy chọn câu lạc bộ, không phải đội tuyển.",
+        sq_autofill="Tự động điền danh sách",
+        sq_col_pos="Vị trí",
+        sq_col_name="Cầu thủ",
+        sq_col_id="ID",
+        sq_col_season="Mùa",
+        sq_col_num="Số áo",
+        sq_col_act="Thao tác",
+        sq_col_slot="Vị trí đội hình",
+        sq_col_ovr="OVR",
+        sq_pick="Chọn",
+        sq_pick_season="Pick season",
+        sq_no_results="No players found",
+        sq_formation="Formation",
+        sq_starters="Starting XI (formation slot order)",
+        sq_subs="Substitutes (up to 7)",
+        sq_reserves="Reserves (up to 5)",
+        sq_numbers="Shirt numbers",
+        sq_captain="Captain (must start)",
+        sq_kickers="Set-piece takers (must start)",
+        sq_kick_leftcorner="Left corner",
+        sq_kick_rightcorner="Right corner",
+        sq_kick_freekick="Free kick",
+        sq_kick_penalty="Penalty",
+        sq_kick_freekick2="Free kick 2",
+        sq_tactic="Tactic board (only sliders to override)",
+        sq_card_sources="Card sources (override event default)",
+        sq_roster_quota="Roster quota",
+        sq_roster_prefs="Position preferences",
+        sq_players="Team roster (name -> playerid)",
+        sq_name="Display name",
+        sq_note="Note",
+        sq_add_row="Add row",
+        sq_del="Delete",
+        sq_ref_ph="Name / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="All-season cards",
+        sq_inherit="Blank = inherit",
+        sq_slot="Slot",
+        sq_empty_val="(empty)",
+        sq_source_current="Current season",
+        sq_source_allseason="All seasons",
+        sq_source_season="Season",
+        sq_source_season_team="Season + team",
+        sq_tactic_mentality="Mentality (1-5)",
+        sq_tactic_bus="Build-up",
+        sq_tactic_cc="Chance creation",
+        sq_tactic_def="Defence",
+        sq_tactic_positioning="Positioning (1/2)",
+        sq_tactic_defenderline="Defender line (1/2)",
+        e_sq_layer="Invalid lineup layer",
+        e_sq_teamid="Invalid team id",
+        e_sq_metaid="Invalid event id",
+        e_sq_entry="Invalid lineup data",
+        e_sq_field="Invalid field {0}",
     ),
     "ko": dict(
         tn_add_random="무작위 규칙 추가",
@@ -4194,6 +5042,107 @@ I18N = {
         st_title='스태프', st_lead='계정의 스태프: {0} / {1}. 새 스태프는 화면이 바뀌면 Tim > Manajemen Staff에 나옵니다.', st_staff='스태프', st_grade='별', st_life='계약', st_status='상태', st_add='스태프 추가', st_added='{0} × {1} 추가함.', st_removed='{0} 삭제함.', st_remove='삭제', st_confirm='스태프 {0}을(를) 계정에서 삭제할까요?', st_none='스태프가 없습니다.', st_helper='보조', st_appointed='배치됨', st_studying='연수 중', e_unknown_staff='알 수 없는 스태프', e_staff_full='스태프가 가득 참: {0}자리 남음', e_no_staff='없는 스태프',
         phd_redo='모든 3D 얼굴을 사진으로 다시 만들기', phd_redo_confirm='기존 3D 얼굴을 모두 선수 사진으로 다시 만들까요? 기증 머리를 다시 고릅니다(피부색은 기증 선수의 사진과 비교). 업로드한 사진으로 만든 얼굴도 선수 사진 것으로 바뀝니다.',
         t_PLAYER_GROWTH_RESET='전술 포인트 초기화(선수 성장)',
+        nav_squads="사전 설정 선수 명단",
+        sq_title="사전 설정 선수 명단",
+        sq_lead="팀별 선수 명단을 설정합니다: 포메이션, 선발, 교체, 후보, 등번호, 주장, 세트피스 키커, 전술 및 명단 자동 보완 시 포지션 수량 선호. {0}에 저장됩니다.",
+        sq_tab_current="현재 시즌 기본",
+        sq_tab_allseason="모든 시즌 기본",
+        sq_tab_cups="특정 대회",
+        sq_hint_current="Default lineup for current-season card sources, saved in teams.current.<teamid>.",
+        sq_hint_allseason="Shared default lineup for all all-season card sources, saved in teams.allseason.<teamid>.",
+        sq_hint_cups="Overrides only this event, highest priority, saved in cups.<metaid>.teams.<teamid>.",
+        sq_team="Team",
+        sq_cup="Event",
+        sq_new="New entry",
+        sq_delete="Delete entry",
+        sq_save="선수 명단 저장",
+        sq_reload="Reload",
+        sq_saved="Player lineup saved.",
+        sq_deleted="Lineup entry deleted.",
+        sq_confirm_delete="Delete this lineup for {0}?",
+        sq_no_entry="No entry at this layer yet; create one and save.",
+        sq_effective="Effective (merged preview)",
+        sq_search="선수 검색",
+        sq_search_ph="Player name / playerid / spid",
+        sq_lineup="라인업",
+        sq_candidates="예비 명단 (23명 초과 시 보충, 인원 제한 없음)",
+        sq_candidates_hint="23명을 초과하는 명단(예: 리그)만 순서대로 보충하며, 23명 대회에는 적용되지 않습니다.",
+        sq_debug_on="debug.json에서 edit_config_squads 활성화: config/squads.json에 저장",
+        sq_debug_off="edit_config_squads 비활성화: 수정한 항목만 gamedata/squads.json에 저장(실행 시 config/squads.json 위에 적용)",
+        sq_search_hint="시즌을 선택한 뒤 선발 / 교체 / 후보 / 예비에 추가를 누르세요. 항목을 끌어 순서를 바꿀 수 있습니다.",
+        sq_team_ph="Team name (ID)",
+        sq_add_starters="+ 선발",
+        sq_add_subs="+ 교체",
+        sq_add_reserves="+ 후보",
+        sq_add_candidates="+ 예비",
+        sq_allseason_best="모든 시즌 최고",
+        sq_season="카드 시즌",
+        sq_num_ph="미지정",
+        sq_drag="드래그하여 정렬 또는 목록 간 이동",
+        sq_list_empty="선수가 없습니다. 오른쪽에서 검색해 추가하세요.",
+        sq_use_default="기본값 사용",
+        sq_pos_prefs="명단 자동 보완 시 포지션 수량 선호",
+        sq_basic="기본 정보",
+        sq_roles="역할 설정 (선발만 가능)",
+        sq_nation="국적 필터",
+        sq_pos_filter="포지션 필터",
+        sq_all_positions="모든 포지션",
+        sq_all_nations="모든 국적",
+        sq_warn_nation_event="이 대회는 국가대표팀 대회입니다. 클럽이 아닌 국가대표팀을 선택하세요.",
+        sq_warn_club_event="이 대회는 클럽 대회입니다. 국가대표팀이 아닌 클럽을 선택하세요.",
+        sq_autofill="명단 자동 보완",
+        sq_col_pos="포지션",
+        sq_col_name="선수",
+        sq_col_id="ID",
+        sq_col_season="시즌",
+        sq_col_num="등번호",
+        sq_col_act="작업",
+        sq_col_slot="포지션 슬롯",
+        sq_col_ovr="평점",
+        sq_pick="선택",
+        sq_pick_season="Pick season",
+        sq_no_results="No players found",
+        sq_formation="Formation",
+        sq_starters="Starting XI (formation slot order)",
+        sq_subs="Substitutes (up to 7)",
+        sq_reserves="Reserves (up to 5)",
+        sq_numbers="Shirt numbers",
+        sq_captain="Captain (must start)",
+        sq_kickers="Set-piece takers (must start)",
+        sq_kick_leftcorner="Left corner",
+        sq_kick_rightcorner="Right corner",
+        sq_kick_freekick="Free kick",
+        sq_kick_penalty="Penalty",
+        sq_kick_freekick2="Free kick 2",
+        sq_tactic="Tactic board (only sliders to override)",
+        sq_card_sources="Card sources (override event default)",
+        sq_roster_quota="Roster quota",
+        sq_roster_prefs="Position preferences",
+        sq_players="Team roster (name -> playerid)",
+        sq_name="Display name",
+        sq_note="Note",
+        sq_add_row="Add row",
+        sq_del="Delete",
+        sq_ref_ph="Name / playerid / {\"playerid\":N,\"season\":S}",
+        sq_allseason_tag="All-season cards",
+        sq_inherit="Blank = inherit",
+        sq_slot="Slot",
+        sq_empty_val="(empty)",
+        sq_source_current="Current season",
+        sq_source_allseason="All seasons",
+        sq_source_season="Season",
+        sq_source_season_team="Season + team",
+        sq_tactic_mentality="Mentality (1-5)",
+        sq_tactic_bus="Build-up",
+        sq_tactic_cc="Chance creation",
+        sq_tactic_def="Defence",
+        sq_tactic_positioning="Positioning (1/2)",
+        sq_tactic_defenderline="Defender line (1/2)",
+        e_sq_layer="Invalid lineup layer",
+        e_sq_teamid="Invalid team id",
+        e_sq_metaid="Invalid event id",
+        e_sq_entry="Invalid lineup data",
+        e_sq_field="Invalid field {0}",
     ),
 }
 
