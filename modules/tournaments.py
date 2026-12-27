@@ -910,6 +910,17 @@ def apply_lineup(team, entry, teamid):
         kick = [k for k in kick if k in xi_ids]  # owned_team drops a taker who is not in the XI
         if kick:
             sq["kickers"] = (kick + [""] * hc.KICKERS)[:hc.KICKERS]
+        # A configured XI with no valid captain / kickers must not keep the generated defaults
+        # from a different XI (the client only shows a captain inside the eleven).
+        if str(sq.get("captain")) not in xi_ids or not (cfg.get("kickers") or {}):
+            xi = [(rows[str(p["spid"])], p["pos"]) for p in sq.get("positions") or ()
+                  if p.get("pos", hc.POS_SUB) < hc.POS_SUB and str(p["spid"]) in rows]
+            if len(xi) == 11:
+                cap, kick = gen_teams.set_piece_roles(xi)
+                if str(sq.get("captain")) not in xi_ids:
+                    sq["captain"] = cap
+                if not (cfg.get("kickers") or {}):
+                    sq["kickers"] = kick
     # spids travel as ints everywhere else (gen_teams.py and the responses files the client has
     # always read), while every lookup above keys them as text. Hand them out as ints so a caller
     # comparing `p["spid"] in <ints>` (http_config.ep_new_team's quick-creation cut) keeps them.

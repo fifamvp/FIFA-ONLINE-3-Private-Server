@@ -699,6 +699,77 @@ def slot_rating(row, pos):
     return sum(row[k] * w for k, w in hc.ROLE_WEIGHTS[hc.POS_ROLE[pos]].items()) // 100
 
 
+# trait1 bit order = PlayerListUtil.PLAYER_TRAITS (see tools/fo4_season.FO3_TRAITS[10]);
+# FO3 has no separate leadership stat, the "leadership" characteristic is this bit.
+LEADERSHIP_BIT = 1 << 10
+# Enums.PLAYERPOSITION flanks, for corner-taker side preference: full-backs (RB/RWB, LB/LWB)
+# and wide midfielders/wingers (RM/RW, LM/LW).
+RIGHT_FB, RIGHT_WIDE = {2, 3}, {12, 23}
+LEFT_FB, LEFT_WIDE = {7, 8}, {16, 27}
+
+
+def _corner_side_bonus(pos, corner):
+    """Keep a right-sided player off the left corner and vice versa. A wrong-sided full-back
+    is penalised hardest ("avoid a right back taking the left corner"), a wrong-sided winger
+    less; a natural flank gets a small bonus so crossing alone rarely picks the wrong side."""
+    if corner == "leftcorner":
+        if pos in RIGHT_FB:
+            return -30
+        if pos in RIGHT_WIDE:
+            return -15
+        if pos in LEFT_FB or pos in LEFT_WIDE:
+            return 8
+    elif corner == "rightcorner":
+        if pos in LEFT_FB:
+            return -30
+        if pos in LEFT_WIDE:
+            return -15
+        if pos in RIGHT_FB or pos in RIGHT_WIDE:
+            return 8
+    return 0
+
+
+def set_piece_roles(xi):
+    """Captain and the five Enums.KICKER_TYPES takers of a generated side, from its 11 starters
+    `xi` = [(row, pos), ...]. Everything is picked from the XI because the client's Formasi and
+    Peran panels only show a captain / taker who is in the starting eleven.
+
+    Captain (including the keeper): the "leadership" trait1 bit wins first, then the slot rating
+    and overall rating. Kickers (leftcorner, rightcorner, freekick, penalty, freekick2):
+      leftcorner / rightcorner : crossing + own-flank bonus / wrong-flank penalty
+      freekick                 : freekickaccuracy
+      penalty                  : penalties + finishing
+      freekick2                : freekickaccuracy + longpassing, excluding the freekick taker
+    Keepers are excluded from set pieces. Equal scores break by slot rating, then overall rating,
+    then position index, so the choice is deterministic. Manually configured squads.json entries
+    still override these defaults (modules/tournaments.apply_lineup)."""
+    if not xi:
+        return "", [""] * 5
+
+    def stat(row, name):
+        return int(row[name] or 0)
+
+    def rank(item):
+        row, pos = item
+        return (slot_rating(row, pos), stat(row, "overallrating"), -pos)
+
+    captain = max(xi, key=lambda it: (bool(stat(it[0], "trait1") & LEADERSHIP_BIT), *rank(it)))[0]["spid"]
+    outfield = [it for it in xi if it[1] != 0]
+    if not outfield:
+        return captain, [""] * 5
+
+    def best(score, pool=outfield):
+        return max(pool, key=lambda it: (score(it), *rank(it)))[0]["spid"] if pool else ""
+
+    fk = best(lambda it: stat(it[0], "freekickaccuracy"))
+    fk2 = best(lambda it: stat(it[0], "freekickaccuracy") + stat(it[0], "longpassing"),
+               [it for it in outfield if it[0]["spid"] != fk])
+    lc = best(lambda it: stat(it[0], "crossing") + _corner_side_bonus(it[1], "leftcorner"))
+    rc = best(lambda it: stat(it[0], "crossing") + _corner_side_bonus(it[1], "rightcorner"))
+    pen = best(lambda it: stat(it[0], "penalties") + stat(it[0], "finishing"))
+    return captain, [lc, rc, fk, pen, fk2]
+
+
 def fill_lines(c, teamid, sources, rows, mins, nation=None):
     """Append players until the squad meets the per-line minimums ({"GK": 1, "DF": 4, "MF": 5,
     "FW": 1}), taking the best ones still available. Picking 18 cards by rating does not give that
@@ -999,9 +1070,11 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
                 "jerseyname": jersey_name(c, r["playerid"], r["spid"])}
                for r in rows]
     # kickers is an Array indexed by Enums.KICKER_TYPES (leftcorner, rightcorner, freekick,
-    # penalty, freekick2); an Object here fails "Type Coercion ... to Array"
-    starters = [p["spid"] for p in positions if p["pos"]]
-    squad = {"positions": positions, "captain": rows[0]["spid"], "kickers": starters[-5:], "formation": formationid}
+    # penalty, freekick2); an Object here fails "Type Coercion ... to Array". Captain and the
+    # five takers are picked from the XI by set_piece_roles (leadership / set-piece attributes /
+    # corner flank), not by roster order or the last five formation slots.
+    captain, kickers = set_piece_roles([(rows[pick[pos]], pos) for pos, _, _ in slots])
+    squad = {"positions": positions, "captain": captain, "kickers": kickers, "formation": formationid}
     formations = [{"formationid": formationid,
                    "formationname": (formation or {}).get("formationname") or "4-4-2",
                    "positions": [f[0] for f in slots], "offsets": [{"x": f[1], "y": f[2]} for f in slots]}]

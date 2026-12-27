@@ -447,6 +447,36 @@ def check_engine():
 # 4. lineup: the pre-match screen's XI survives, at the event's grade
 # --------------------------------------------------------------------------- #
 
+def check_set_pieces():
+    """Default captain / kickers of a generated side: leadership, set-piece attributes and flanks."""
+    base = {k: 60 for k in set().union(*(w.keys() for w in hc.ROLE_WEIGHTS.values()))}
+    slots = [0, 7, 6, 4, 3, 16, 15, 13, 12, 26, 24]
+    def row(spid, **kw):
+        r = dict(base)
+        r.update(spid=spid, trait1=0, overallrating=60, crossing=60,
+                 freekickaccuracy=50, longpassing=50, penalties=50, finishing=50)
+        r.update(kw)
+        return r
+    assert gen_teams.set_piece_roles([]) == ("", [""] * hc.KICKERS)
+    xi = [(row(1000 + i), p) for i, p in enumerate(slots)]
+    xi[5] = (row(1005, trait1=gen_teams.LEADERSHIP_BIT), slots[5])
+    cap, kick = gen_teams.set_piece_roles(xi)
+    assert cap == 1005 and len(kick) == hc.KICKERS and all(kick)
+    # A right back with better crossing must not take the left corner, nor a left back the right.
+    xi[4] = (row(1004, crossing=99), 3)
+    xi[1] = (row(1001, crossing=98), 7)
+    _, kick = gen_teams.set_piece_roles(xi)
+    assert (kick[0], kick[1]) == (1001, 1004), kick
+    # freekick / freekick2 / penalty use their own attribute mixes.
+    xi[4] = (row(1004, crossing=60), 3)
+    xi[1] = (row(1001, crossing=60), 7)
+    xi[6] = (row(1006, freekickaccuracy=99, longpassing=40), 15)
+    xi[8] = (row(1008, freekickaccuracy=88, longpassing=98), 12)
+    xi[10] = (row(1010, penalties=99, finishing=98), 24)
+    _, kick = gen_teams.set_piece_roles(xi)
+    assert (kick[2], kick[4], kick[3]) == (1006, 1008, 1010), kick
+
+
 def check_lineup():
     entry = tournaments.tournament_config()[0]
     mine = tournaments.tournament_teamids(entry)[0]
@@ -1131,6 +1161,7 @@ def main():
     run("engine", check_engine)
     run("club cup", check_club_cup)
     run("lineup", check_lineup)
+    run("captain & kickers", check_set_pieces)
     run("squads", check_squads)
     run("squads layers", check_squads_layers)
     run("squads delta", check_squads_delta)
