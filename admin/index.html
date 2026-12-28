@@ -90,6 +90,66 @@
   .bt-toolbar { gap: 8px; background: var(--panel); padding: 4px 0; }
   .bt-toolbar #btSearch { flex: 1 1 180px; }
   .bt-toolbar #btPageInfo { white-space: nowrap; font-size: 13px; }
+  .pd-filters { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px 4px; margin: 8px 0 10px; }
+  .pd-filters .row { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 8px;
+                     align-items: end; margin: 4px 0 6px; }
+  .pd-filters label.f { min-width: 0; }
+  .pd-filters label.f > select, .pd-filters label.f > input { width: 100%; }
+  .pd-filters .row > button.b { justify-self: start; }
+  .pd-table { table-layout: fixed; min-width: 760px; }
+  .pd-table th, .pd-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pd-table th:nth-child(1), .pd-table td:nth-child(1) { width: 15%; }
+  .pd-table th:nth-child(2), .pd-table td:nth-child(2) { width: 35%; }
+  .pd-table th:nth-child(3), .pd-table td:nth-child(3) { width: 12%; }
+  .pd-table th:nth-child(4), .pd-table td:nth-child(4) { width: 10%; }
+  .pd-table th:nth-child(5), .pd-table td:nth-child(5) { width: 13%; }
+  .pd-table th:nth-child(6), .pd-table td:nth-child(6) { width: 15%; }
+  .pd-pager { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .pd-name { background: none; border: 0; padding: 0; color: var(--gold); font: inherit; text-align: left; cursor: pointer; }
+  .pd-name:hover { text-decoration: underline; }
+  .pos-tag { display: inline-block; min-width: 44px; padding: 2px 8px; border-radius: 4px; color: #fff;
+             font-size: 12px; font-weight: 700; line-height: 1.4; text-align: center; letter-spacing: .3px; }
+  .pos-tag.pos-fw { background: #d6362f; }
+  .pos-tag.pos-mf { background: #2e9e4f; }
+  .pos-tag.pos-df { background: #2a6fdb; }
+  .pos-tag.pos-gk { background: #d9a100; }
+  .pd-modal-mask { position: fixed; inset: 0; z-index: 40; background: #0008; display: flex;
+                   align-items: center; justify-content: center; padding: 18px; }
+  .pd-modal-mask[hidden] { display: none; }
+  .pd-modal { display: flex; flex-direction: column; width: min(1000px, 96vw); height: min(840px, 94vh); max-height: 94vh;
+              background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+              box-shadow: 0 18px 48px #000c; overflow: hidden; }
+  .pd-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+                   padding: 14px 18px 10px; border-bottom: 1px solid var(--line); }
+  .pd-modal-head h3 { margin: 0 0 2px; font-size: 20px; }
+  .pd-modal-body { flex: 1 1 auto; overflow-y: auto; padding: 10px 18px 18px; }
+  .pd-modal-body h4 { margin: 10px 0 4px; font-size: 14px; }
+  .pd-info { display: grid; grid-template-columns: 92px 1fr 92px 1fr; gap: 3px 10px; margin: 2px 0 0; font-size: 14px; }
+  .pd-info dt { color: var(--mute); }
+  .pd-info dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .pd-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 8px; }
+  .pd-stat-grid fieldset { margin: 0; padding: 4px 9px 6px; border: 1px solid var(--line); border-radius: var(--radius); }
+  .pd-stat-grid legend { padding: 0 4px; color: var(--mute); font-size: 12px; }
+  .pd-stat-row { display: flex; justify-content: space-between; gap: 8px; padding: 0; font-size: 13px; line-height: 1.55; }
+  .pd-stat-row b { font-weight: 600; }
+  .pd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 0; }
+  .pd-chip { display: inline-block; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line);
+             background: #ffffff0d; font-size: 13px; }
+  .pd-tabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--line); }
+  .pd-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--mute);
+            padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; margin-bottom: -1px; }
+  .pd-tab:hover { color: inherit; }
+  .pd-tab.active { color: var(--gold); border-bottom-color: var(--gold); font-weight: 600; }
+  .pd-pane[hidden] { display: none; }
+  .pd-hist { list-style: none; margin: 0; padding: 0; }
+  .pd-hist li { display: flex; align-items: center; gap: 12px; padding: 7px 2px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .pd-hist-years { width: 120px; flex: 0 0 auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+  .pd-hist-team { flex: 1 1 auto; }
+  .pd-loan { font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--mute); }
+  @media (max-width: 900px) {
+    .pd-info { grid-template-columns: 92px 1fr; }
+    .pd-stat-grid { grid-template-columns: 1fr 1fr; }
+  }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th { text-align: left; font-weight: 500; color: var(--mute); background: #1d2a36; padding: 8px 10px; white-space: nowrap; }
   td { padding: 6px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
@@ -335,6 +395,7 @@
     <button role="tab" data-tab="ringkasan" aria-selected="true" data-i18n="nav_ringkasan"></button>
     <button role="tab" data-tab="gamesettings" data-i18n="nav_settings"></button>
     <button role="tab" data-tab="pemain" data-i18n="nav_pemain"></button>
+    <button role="tab" data-tab="pdata" data-i18n="nav_pdata"></button>
     <button role="tab" data-tab="tambah" data-i18n="nav_tambah"></button>
     <button role="tab" data-tab="item" data-i18n="nav_item"></button>
     <button role="tab" data-tab="shop" data-i18n="nav_shop"></button>
@@ -393,6 +454,39 @@
         <thead><tr><th data-i18n="th_role"></th><th data-i18n="th_name"></th><th class="num" data-i18n="th_season"></th><th class="num">OVR</th><th data-i18n="grade"></th><th class="num" data-i18n="th_value"></th><th data-i18n="th_team"></th><th></th></tr></thead>
         <tbody id="playerRows"></tbody>
       </table></div>
+    </section>
+
+    <section id="pdata" hidden>
+      <h2 data-i18n="nav_pdata"></h2>
+      <p class="lead" data-i18n="pd_lead"></p>
+      <form class="pd-filters" id="pdFilters">
+        <div class="row">
+          <label class="f"><span data-i18n="pd_q"></span><input class="wide" id="pdQ" data-i18n-ph="pd_q_ph"></label>
+          <label class="f"><span data-i18n="pd_season"></span><select id="pdSeason"></select></label>
+          <label class="f"><span data-i18n="pd_pos"></span><select id="pdPos"></select></label>
+          <label class="f"><span data-i18n="pd_nation"></span><select id="pdNation"></select></label>
+        </div>
+        <div class="row">
+          <label class="f"><span data-i18n="pd_skill"></span><select id="pdSkill"></select></label>
+          <label class="f"><span data-i18n="pd_league"></span><select id="pdLeague"></select></label>
+          <label class="f"><span data-i18n="pd_team"></span><select id="pdTeam"></select></label>
+          <label class="f"><span data-i18n="pd_ovr_min"></span><input type="number" id="pdOvrMin" min="0" max="199" placeholder="0"></label>
+          <label class="f"><span data-i18n="pd_ovr_max"></span><input type="number" id="pdOvrMax" min="0" max="199" placeholder="199"></label>
+          <label class="f"><span data-i18n="pd_sort"></span><select id="pdSort"></select></label>
+          <button class="b primary" type="submit" data-i18n="search"></button>
+          <button class="b" type="button" id="pdReset" data-i18n="pd_reset"></button>
+        </div>
+      </form>
+      <p class="muted" id="pdCount"></p>
+      <div class="table-wrap"><table class="pd-table">
+        <thead><tr><th data-i18n="th_season"></th><th data-i18n="pd_col_name"></th><th data-i18n="th_pos"></th><th class="num" data-i18n="sq_col_ovr"></th><th data-i18n="pd_skill"></th><th data-i18n="pd_nation"></th></tr></thead>
+        <tbody id="pdRows"><tr><td colspan="6" class="muted"></td></tr></tbody>
+      </table></div>
+      <div class="pd-pager">
+        <button class="b" type="button" id="pdPrev" data-i18n="pd_prev"></button>
+        <span class="muted" id="pdPage"></span>
+        <button class="b" type="button" id="pdNext" data-i18n="pd_next"></button>
+      </div>
     </section>
 
     <section id="tambah" hidden>
@@ -1009,6 +1103,16 @@
   </main>
 </div>
 
+<div class="pd-modal-mask" id="pdDrawerMask" hidden>
+  <div class="pd-modal" id="pdDrawer" role="dialog" aria-modal="true" aria-labelledby="pdDrawerTitle">
+    <div class="pd-modal-head">
+      <div><h3 id="pdDrawerTitle"></h3><span class="muted" id="pdDrawerSub"></span></div>
+      <button class="b small" type="button" id="pdDrawerClose" data-i18n="pd_close"></button>
+    </div>
+    <div class="pd-modal-body" id="pdDrawerBody"></div>
+  </div>
+</div>
+
 <dialog id="editor" aria-labelledby="editorTitle">
   <form method="dialog" id="editorForm">
     <div class="head"><h3 id="editorTitle"></h3><span class="muted" id="editorId"></span></div>
@@ -1408,6 +1512,7 @@ const loaders = {
       <td>${p.role === "RES" ? `<button class="b small danger" data-remove="${p.id}" data-name="${esc(p.name)}">${esc(t("release"))}</button>` : ""}</td>
     </tr>`).join("") || `<tr><td colspan="8" class="muted">${esc(t("no_player"))}</td></tr>`;
   },
+  async pdata() { await pdInit(); },
   async tambah() { if (found) renderSearch(); },
   async item() { await packsReady; await loadStaff(); },
   async shop() { await loadShop(); await loadCraft(); },
@@ -1957,6 +2062,7 @@ function syncBtWide() {
 }
 function show(tab) {
   current = tab;
+  if (tab !== "pdata") pdClose();
   $$("nav [role=tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   $$("main > section").forEach(s => s.hidden = s.id !== tab);
   syncBtWide();
@@ -1988,6 +2094,201 @@ $("#playerRows").addEventListener("click", e => {
                            t(tg.dataset.to === "second" ? "moved_second" : "moved_first"));
   if (tg.dataset.remove && confirm(t("confirm_release", tg.dataset.name)))
     act(async () => { await api("player_remove", {id: tg.dataset.remove}); await loaders.pemain(); }, t("released", tg.dataset.name));
+});
+
+/* ---------- player data browser (player_data / player_data_meta) ---------- */
+let PD_META = null, PD_PAGE = 1, PD_PAGES = 1, PD_SPID = null, pdTimer = 0;
+function pdSeasonLabel(code) {
+  if (PD_META?.current_season != null && Number(code) === Number(PD_META.current_season))
+    return `${t("pd_current")} (${code})`;
+  const hit = (PD_META?.seasons || []).find(x => Number(x[0]) === Number(code));
+  return hit ? `${hit[1]} (${code})` : String(code);
+}
+function pdFillTeams(keepTeam) {
+  const opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
+  const lid = $("#pdLeague").value, lgs = PD_META.leagues || [];
+  let teams = [], seen = new Set();
+  if (lid !== "") {
+    const lg = lgs.find(x => String(x.id) === lid);
+    teams = lg ? lg.teams : [];
+  } else {
+    for (const lg of lgs) for (const [tid, nm] of lg.teams) if (!seen.has(tid)) { seen.add(tid); teams.push([tid, nm]); }
+    teams.sort((a, b) => a[1].localeCompare(b[1], "zh"));
+  }
+  $("#pdTeam").innerHTML = opt("", t("any")) + teams.map(([id, nm]) => opt(id, nm)).join("");
+  if (keepTeam && [...$("#pdTeam").options].some(o => o.value === keepTeam)) $("#pdTeam").value = keepTeam;
+}
+function pdFillOptions() {
+  const keep = id => $(id).value;
+  const cur = {season: keep("#pdSeason"), pos: keep("#pdPos"), nation: keep("#pdNation"), skill: keep("#pdSkill"),
+               league: keep("#pdLeague"), team: keep("#pdTeam"), sort: keep("#pdSort")};
+  const opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
+  $("#pdSeason").innerHTML = opt("", t("any")) + PD_META.seasons.map(([c]) => opt(c, pdSeasonLabel(c))).join("");
+  $("#pdPos").innerHTML = opt("", t("any")) + PD_META.positions.map(([i, n]) => opt(i, n)).join("");
+  $("#pdNation").innerHTML = opt("", t("any")) + PD_META.nations.map(([i, n]) => opt(i, n)).join("");
+  $("#pdSkill").innerHTML = opt("", t("any")) + PD_META.skills.map(v => opt(v, "★".repeat(Number(v) + 1) + ` (${Number(v) + 1})`)).join("");
+  $("#pdLeague").innerHTML = opt("", t("any")) + (PD_META.leagues || []).map(lg => opt(lg.id, lg.name)).join("");
+  $("#pdSort").innerHTML = ["ovr", "season", "skill", "name"].map(k => opt(k, t("pd_sort_" + k))).join("");
+  for (const [id, v] of [["#pdSeason", cur.season], ["#pdPos", cur.pos], ["#pdNation", cur.nation], ["#pdSkill", cur.skill],
+                         ["#pdLeague", cur.league], ["#pdSort", cur.sort]]) {
+    if (v && [...$(id).options].some(o => o.value === v)) $(id).value = v;
+  }
+  pdFillTeams(cur.team);
+}
+async function pdInit() {
+  if (!PD_META) PD_META = await api("player_data_meta");
+  const z = PD_META && PD_META.labels_zh;
+  if (z) {
+    Object.assign(PD_ZH_GROUPS, z.groups || {});
+    Object.assign(PD_ZH_STATS, z.stats || {});
+    Object.assign(PD_ZH_TRAITS, z.traits || {});
+    Object.assign(PD_ZH_BADGES, z.badges || {});
+  }
+  pdFillOptions();
+  await pdFetch();
+  if (PD_SPID != null) await pdOpen(PD_SPID);
+}
+async function pdFetch() {
+  const d = await api("player_data", {
+    q: $("#pdQ").value.trim(), season: $("#pdSeason").value, pos: $("#pdPos").value,
+    nation: $("#pdNation").value, skill: $("#pdSkill").value, league: $("#pdLeague").value, team: $("#pdTeam").value,
+    ovr_min: $("#pdOvrMin").value.trim(), ovr_max: $("#pdOvrMax").value.trim(),
+    sort: $("#pdSort").value, page: PD_PAGE,
+  });
+  PD_PAGE = d.page; PD_PAGES = d.pages;
+  $("#pdCount").textContent = t("pd_count", fmt(d.total));
+  $("#pdPage").textContent = t("pd_page", d.page, fmt(d.pages));
+  $("#pdPrev").disabled = d.page <= 1;
+  $("#pdNext").disabled = d.page >= d.pages;
+  $("#pdRows").innerHTML = d.rows.map(r => `<tr>
+    <td>${esc(pdSeasonLabel(r.season))}</td>
+    <td><button class="pd-name" type="button" data-pd-spid="${r.spid}">${esc(r.name)}</button> <span class="muted">${r.spid}</span></td>
+    <td>${pdPosTag(r.pos, r.pos_group)}</td><td class="num">${r.ovr}</td>
+    <td title="${Number(r.skill) + 1}">${"★".repeat(Number(r.skill) + 1)}</td>
+    <td>${esc(r.nation_name)}</td>
+  </tr>`).join("") || `<tr><td colspan="6" class="muted">${esc(t("pd_no_results"))}</td></tr>`;
+}
+function pdRun(reset) {
+  if (reset) PD_PAGE = 1;
+  pdFetch().catch(e => say(t("load_failed") + e.message, "err"));
+}
+$("#pdFilters").addEventListener("submit", e => { e.preventDefault(); clearTimeout(pdTimer); pdRun(true); });
+$("#pdFilters").addEventListener("change", e => {
+  if (e.target.id === "pdQ") return;
+  if (e.target.id === "pdLeague") pdFillTeams("");
+  clearTimeout(pdTimer); pdRun(true);
+});
+$("#pdQ").addEventListener("input", () => { clearTimeout(pdTimer); pdTimer = setTimeout(() => pdRun(true), 300); });
+$("#pdReset").addEventListener("click", () => {
+  $("#pdFilters").reset();
+  $("#pdQ").value = ""; $("#pdOvrMin").value = ""; $("#pdOvrMax").value = "";
+  pdFillTeams("");
+  clearTimeout(pdTimer); pdRun(true);
+});
+$("#pdPrev").addEventListener("click", () => { if (PD_PAGE > 1) { PD_PAGE -= 1; pdRun(false); } });
+$("#pdNext").addEventListener("click", () => { if (PD_PAGE < PD_PAGES) { PD_PAGE += 1; pdRun(false); } });
+
+/* ---------- player detail drawer ---------- */
+const PD_FOOT = {1: "foot_right", 2: "foot_left"}, PD_WR = {1: "wr_low", 0: "wr_med", 2: "wr_high"};
+const PD_ZH_GROUPS = {Pace: "速度", Shooting: "射门", Passing: "传球", Dribbling: "盘带",
+                      Defending: "防守", Physical: "身体", Goalkeeping: "门将"};
+const PD_ZH_STATS = {acceleration: "加速度", sprintspeed: "冲刺速度", finishing: "射门", shotpower: "射门力量",
+  longshots: "远射", volleys: "凌空抽射", penalties: "点球", positioning: "跑位", vision: "视野", crossing: "传中",
+  freekickaccuracy: "任意球精度", shortpassing: "短传", longpassing: "长传", curve: "弧线", agility: "灵活性",
+  balance: "平衡", reactions: "反应", ballcontrol: "控球", dribbling: "盘带", interceptions: "拦截",
+  headingaccuracy: "头球精度", marking: "盯人", standingtackle: "抢断", slidingtackle: "铲断", jumping: "弹跳",
+  stamina: "体力", strength: "强壮", aggression: "侵略性", gkdiving: "门将扑救", gkhandling: "门将手控球",
+  gkkicking: "门将开球", gkreflexes: "门将反应", gkpositioning: "门将站位"};
+const PD_ZH_BADGES = {poacher: "终结者", speedster: "飞翼", "aerial-threat": "高空制空权", dribbler: "控球大师",
+  playmaker: "节奏大师", "box-to-box": "跑不死", "distance-shooter": "远射高手", crosser: "传中高手",
+  "fk-specialist": "任意球大师", tackling: "抢断高手", tactician: "清道夫", agile: "杂耍高手",
+  strength: "重量级球员", "clinical-finisher": "进球机器", "complete-defender": "防守大师",
+  "complete-midfielder": "中场大师", "complete-forward": "进球大师"};
+const PD_ZH_TRAITS = {inflexibility: "固定站位", "long-throw-in": "大力手抛球",
+  "takes-powerful-driven-free-kicks": "大力任意球", diver: "假摔", "injury-prone": "玻璃人", "solid-player": "不易受伤",
+  "avoids-using-weaker-foot": "善用惯用脚", "dives-into-tackles": "铲断高手", "tries-to-beat-offside-trap": "反越位",
+  selfish: "独狼", leadership: "领导力", "argues-with-officials": "与裁判争论", "early-crosser": "斜传好手",
+  "finesse-shot": "搓射高手", flair: "花式大师", "long-passer": "善于长传", "long-shot-taker": "重炮手",
+  "speed-dribbler": "高速带球", "play-maker": "组织型球员", "pushes-up-for-corners": "GK参与进攻",
+  puncher: "GK拳击球", "gk-long-thrower": "GK大力手抛球", "power-header": "强力头球",
+  "gk-one-on-ones": "GK 1对1", "giant-throw-in": "特大力手抛球", "outside-foot-shot": "外脚背射门",
+  "crowd-favourite": "明星球员", swerve: "传球大师", "second-wind": "铁人", "acrobatic-clearance": "解围"};
+const pdSlugName = s => String(s).replace(/-/g, " ").replace(/\b\w/g, ch => ch.toUpperCase());
+const pdStatName = k => LANG === "zh" && PD_ZH_STATS[k] ? PD_ZH_STATS[k] : (STAT_NAME[k] || k);
+const pdGroupName = g => LANG === "zh" && PD_ZH_GROUPS[g] ? PD_ZH_GROUPS[g] : g;
+const pdBadgeName = s => LANG === "zh" && PD_ZH_BADGES[s] ? PD_ZH_BADGES[s] : pdSlugName(s);
+const pdTraitName = s => LANG === "zh" && PD_ZH_TRAITS[s] ? PD_ZH_TRAITS[s] : pdSlugName(s);
+function pdStars(n) { const v = Math.max(0, Number(n) || 0); return v ? "★".repeat(v) : "-"; }
+function pdChips(names) {
+  return names.length ? `<div class="pd-chips">${names.map(x => `<span class="pd-chip">${esc(x)}</span>`).join("")}</div>`
+                      : `<span class="muted">-</span>`;
+}
+function pdPosTag(name, group) {
+  const g = /^(gk|df|mf|fw)$/i.test(String(group || "")) ? String(group).toLowerCase() : "";
+  return `<span class="pos-tag${g ? " pos-" + g : ""}">${esc(name)}</span>`;
+}
+function pdClose() {
+  PD_SPID = null;
+  $("#pdDrawerMask").hidden = true;
+}
+async function pdOpen(spid) {
+  const c = await api("player_card", {spid});
+  PD_SPID = spid;
+  $("#pdDrawerTitle").textContent = c.name;
+  $("#pdDrawerSub").textContent = `spid ${c.spid} · player id ${c.playerid} · OVR ${c.ovr}`;
+  const posTags = c.positions.length
+    ? c.positions.map((p, i) => pdPosTag(p, (c.pos_groups || [])[i])).join("") : pdPosTag(c.pos, "");
+  const info = [
+    [t("th_season"), esc(pdSeasonLabel(c.season))],
+    [t("th_pos"), posTags],
+    [t("sq_col_ovr"), `<b>${c.ovr}</b>`],
+    [t("pd_skill"), esc(pdStars(Number(c.skill) + 1))],
+    [t("f_weak"), esc(pdStars(c.weakfoot))],
+    [t("f_foot"), esc(t(PD_FOOT[c.foot] || "foot_right"))],
+    [t("f_wr_att"), esc(t(PD_WR[c.wr_att] || "wr_med"))],
+    [t("f_wr_def"), esc(t(PD_WR[c.wr_def] || "wr_med"))],
+    [t("pd_nation"), esc(c.nation_name)],
+    [t("f_club"), esc(c.club_name)],
+    [t("pd_height"), `${esc(c.height)} cm`],
+    [t("pd_weight"), `${esc(c.weight)} kg`],
+    [t("pd_birth"), esc(c.birthdate || "-")],
+  ];
+  const stats = Object.entries(GROUPS).map(([g, ks]) => `<fieldset><legend>${esc(pdGroupName(g))}</legend>${ks.split(" ").map(k =>
+    `<div class="pd-stat-row"><span>${esc(pdStatName(k))}</span><b>${c.stats[k] ?? "-"}</b></div>`).join("")}</fieldset>`).join("");
+  const badges = (c.badges || []).map(pdBadgeName), traits = (c.traits || []).map(pdTraitName);
+  const hist = c.history || [];
+  const year = v => (v === null || v === undefined || v === "" || Number(v) < 0) ? "" : String(v);
+  const histRows = hist.map(h => {
+    const a = year(h.joined), b = year(h.end);
+    const years = a && b ? `${a} – ${b}` : a ? `${a} – ${t("pd_present")}` : b || "-";
+    return `<li><span class="pd-hist-years">${esc(years)}</span><span class="pd-hist-team">${esc(h.team)}</span>`
+      + (h.loan ? `<span class="pd-loan">${esc(t("pd_loan"))}</span>` : "") + "</li>";
+  }).join("");
+  const tabs = `<div class="pd-tabs"><button type="button" class="pd-tab active" data-pdt="attr">${esc(t("f_stats"))}</button>`
+    + (hist.length ? `<button type="button" class="pd-tab" data-pdt="hist">${esc(t("pd_history"))}</button>` : "")
+    + "</div>";
+  $("#pdDrawerBody").innerHTML = `<dl class="pd-info">${info.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`
+    + `<h4>${esc(t("pd_badges"))}</h4>${pdChips(badges)}`
+    + `<h4>${esc(t("f_traits"))}</h4>${pdChips(traits)}`
+    + tabs
+    + `<div class="pd-pane" data-pdp="attr"><div class="pd-stat-grid">${stats}</div></div>`
+    + (hist.length ? `<div class="pd-pane" data-pdp="hist" hidden><ul class="pd-hist">${histRows}</ul></div>` : "");
+  $("#pdDrawerMask").hidden = false;
+}
+$("#pdDrawerBody").addEventListener("click", e => {
+  const b = e.target.closest(".pd-tab");
+  if (!b) return;
+  $$("#pdDrawerBody .pd-tab").forEach(x => x.classList.toggle("active", x === b));
+  $$("#pdDrawerBody .pd-pane").forEach(p => { p.hidden = p.dataset.pdp !== b.dataset.pdt; });
+});
+$("#pdRows").addEventListener("click", e => {
+  const b = e.target.closest("[data-pd-spid]");
+  if (b) pdOpen(Number(b.dataset.pdSpid)).catch(err => say(t("load_failed") + err.message, "err"));
+});
+$("#pdDrawerClose").addEventListener("click", pdClose);
+$("#pdDrawerMask").addEventListener("click", e => { if (e.target === $("#pdDrawerMask")) pdClose(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !$("#pdDrawerMask").hidden) pdClose();
 });
 
 let found = null;  // the last search's rows, drawn again after a language switch

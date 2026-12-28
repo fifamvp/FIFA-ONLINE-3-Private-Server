@@ -46,6 +46,19 @@ NOTICE_PAGE_DEFAULT = (b'<!doctype html><html><head><meta charset="utf-8"><style
 DEBUG_FILE = os.path.join(HERE, "gamedata", "debug.json")
 CHI_NAMES_FILE = os.path.join(HERE, "config", "chi_names.json")
 POS_NAMES = "GK SW RWB RB RCB CB LCB LB LWB RDM CDM LDM RM RCM CM LCM LM RAM CAM LAM RF CF LF RW RS ST LS LW".split()
+
+
+def pd_pos_group(pp):
+    """GK / DF / MF / FW for a position index, for the coloured position tags."""
+    if not isinstance(pp, int) or not 0 <= pp < len(POS_NAMES):
+        return ""
+    if pp == 0:
+        return "GK"
+    if pp <= 8:
+        return "DF"
+    if pp <= 19:
+        return "MF"
+    return "FW"
 # Position filter dropdown in the squads editor: compact 16 positions only.
 SQ_POS_FILTER_OPTIONS = tuple(p for p in POS_NAMES if p not in
     ("LCB", "RCB", "RDM", "LDM", "RCM", "LCM", "RAM", "LAM", "RF", "LF", "RS", "LS"))
@@ -75,7 +88,7 @@ def squads_name_col(table):
 API = {}
 READ_ONLY = {"summary", "players", "search", "packs", "daily", "playtime", "ladder_rewards", "match_rewards", "vm_chat", "missions", "prematch", "economy", "log", "shop", "craft", "game_settings", "tournaments", "team_options",
              "notice", "assets", "card_meta", "card", "card_edits", "crest", "seasons", "mod_export", "teamcolors", "builtin_teamcolors", "koth", "koth_rewards", "world", "vm_gen", "face", "heads", "photo_head", "staff",
-             "squads", "squads_players"}  # the rest must be POST + header
+             "squads", "squads_players", "player_data", "player_data_meta", "player_card"}  # the rest must be POST + header
 hc = None  # the http_config module, set by start() (or by tests)
 
 
@@ -717,6 +730,42 @@ def tournaments(p):
 
 
 _TN_SEASON_OPTIONS = None
+LANG_CHI_BIG = os.path.join(HERE, "assets", "externalAssets", "language_chi.big")
+LANG_CHI_ENTRY = "data/ui/external/LANGUAGESTRING_CHI.json"
+_LANG_CHI = None
+
+
+def lang_chi():
+    """The client's Chinese string table. Read from the shipped assets/externalAssets/language_chi.big
+    (a release bundle has no loose assets/localization/ JSON; that copy is only a dev fallback)."""
+    global _LANG_CHI
+    if _LANG_CHI is not None:
+        return _LANG_CHI
+    out = {}
+    try:
+        re_dir = os.path.join(HERE, "tools", "re")
+        if re_dir not in sys.path:
+            sys.path.insert(0, re_dir)
+        import bigdir
+        raw = bigdir.read(LANG_CHI_BIG, LANG_CHI_ENTRY)
+        if raw:
+            d = json.loads(raw.decode("utf-8-sig"))
+            if isinstance(d, dict):
+                out = d
+    except Exception as e:
+        print(f"language_chi.big: {e!r}", flush=True)
+    if not out:
+        fallback = os.path.join(os.path.dirname(os.path.dirname(HERE)), "assets", "localization",
+                                "LANGUAGESTRING_CHI.json")
+        try:
+            with open(fallback, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                out = d
+        except (OSError, ValueError):
+            pass
+    _LANG_CHI = out
+    return out
 
 
 def _tn_season_options():
@@ -732,11 +781,8 @@ def _tn_season_options():
         return _TN_SEASON_OPTIONS
     import re
     out = {}
-    path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "assets", "localization",
-                        "LANGUAGESTRING_CHI.json")
     try:
-        with open(path, encoding="utf-8") as f:
-            lang = json.load(f)
+        lang = lang_chi()
         for prefix in ("TRANSFERMARKET_SEASON_", "CHATTING_SEASON_HEADER_"):
             for key, value in lang.items():
                 m = re.fullmatch(prefix + r"(\d+)", key)
@@ -1561,6 +1607,250 @@ def assets_stop(p):
     return assets(p)
 
 
+# --- Player data browser -------------------------------------------------------------------------
+# The Player data tab lists every card in gamedata/fifadb.sqlite (season, player, position, OVR,
+# skill moves, nationality). Filtering, sorting and paging run here so the page never receives
+# all ~59k rows at once; the meta call feeds the filter dropdowns with only the values present.
+PD_PAGE_SIZE = 50
+PD_SORTS = {
+    "ovr": "ovr DESC, p.spid",
+    "season": "p.spid / 1000000 DESC, ovr DESC, p.spid",
+    "skill": "p.skillmoves DESC, ovr DESC, p.spid",
+    "name": "name COLLATE NOCASE ASC, ovr DESC, p.spid",
+}
+
+
+def pd_nation_names(ids=()):
+    """{nationality id: display name}: the exported Chinese names, completed by the engine's if needed."""
+    out = {}
+    for k, v in chi_names()["nations"].items():
+        if str(k).lstrip("-").isdigit():
+            out[int(k)] = v
+    if any(int(i) not in out for i in ids):
+        for k, v in labeled_nations():
+            out.setdefault(int(k), v)
+    return out
+
+
+def pd_name_expr(lang):
+    """Short player name in the page's language (other language as fallback)."""
+    if name_table(lang) == "nameschi":
+        return "COALESCE(nc.short, nc.full, ne.short, ne.full, ne.short_eng, ne.full_eng, CAST(p.playerid AS TEXT))"
+    return "COALESCE(ne.short, ne.full, ne.short_eng, ne.full_eng, nc.short, nc.full, CAST(p.playerid AS TEXT))"
+
+
+def pd_league_tree():
+    """[{"id", "name", "teams": [[teamid, team name], ...]}] of the licensed cards' clubs.
+
+    A club's league comes from gamedata/team_league.json; clubs missing there (national sides,
+    legends, "other") fall back to the card's own leagueid, then to a 0 "Other" bucket."""
+    team_names = chi_names()["teams"]
+    try:
+        with open(os.path.join(HERE, "gamedata", "team_league.json"), encoding="utf-8") as f:
+            tl = json.load(f)
+    except (OSError, ValueError):
+        tl = {}
+    team_league, league_names = {}, {}
+    for lid, info in tl.items():
+        info = info or {}
+        name = (info.get("chi_name") or "").strip() or {
+            "78": "国家队", "2999": "国家队", "9998": "其他球队", "9999": "其他球队"}.get(str(lid), f"联赛 {lid}")
+        league_names[str(lid)] = name
+        for t in info.get("teamids") or []:
+            try:
+                team_league[int(t)] = str(lid)
+            except (TypeError, ValueError):
+                pass
+    league_names.setdefault("0", "其他")
+    with closing(hc._db()) as c:
+        rows = c.execute("""SELECT p.teamid, p.leagueid, COUNT(*) FROM players p
+                            JOIN permid pm ON pm.spid = p.spid AND pm.licensed <> 0
+                            WHERE p.teamid IS NOT NULL AND p.teamid > 0
+                            GROUP BY 1, 2 ORDER BY 3 DESC""").fetchall()
+    buckets, placed = {}, set()
+    for tid, lid, _ in rows:
+        tid = int(tid)
+        if tid in placed:
+            continue
+        placed.add(tid)
+        lid = team_league.get(tid) or (str(lid) if lid is not None else "0")
+        if lid == "2999":  # the legend/national cards' league is the same 国家队
+            lid = "78"
+        buckets.setdefault(lid, {})[tid] = team_names.get(str(tid)) or f"Team {tid}"
+    out = [{"id": int(lid) if lid.lstrip("-").isdigit() else lid,
+            "name": league_names.get(lid, f"League {lid}"),
+            "teams": [[tid, nm] for tid, nm in sorted(teams.items(), key=lambda kv: kv[1])]}
+           for lid, teams in buckets.items()]
+    out.sort(key=lambda lg: (lg["name"], str(lg["id"])))
+    return out
+
+
+@api("player_data_meta")
+def player_data_meta(p):
+    season_names = dict(_tn_season_options())
+    with closing(hc._db()) as c:
+        lic = "FROM players p JOIN permid pm ON pm.spid = p.spid AND pm.licensed <> 0"
+        seasons = [r[0] for r in c.execute(f"SELECT DISTINCT p.spid / 1000000 {lic} ORDER BY 1 DESC")]
+        positions = [r[0] for r in c.execute(f"SELECT DISTINCT p.preferredposition1 {lic} ORDER BY 1")]
+        nations = [r[0] for r in c.execute(f"SELECT DISTINCT p.nationality {lic} WHERE p.nationality IS NOT NULL ORDER BY 1")]
+        skills = [r[0] for r in c.execute(f"SELECT DISTINCT p.skillmoves {lic} WHERE p.skillmoves IS NOT NULL ORDER BY 1")]
+    nation_names = pd_nation_names(nations)
+    try:
+        current = int(hc.gen_teams.CURRENT_SEASON)
+    except (AttributeError, TypeError, ValueError):
+        current = None
+    return {"seasons": [[s, season_names.get(s, str(s))] for s in seasons],
+            "positions": [[i, POS_NAMES[i]] for i in positions if isinstance(i, int) and 0 <= i < len(POS_NAMES)],
+            "nations": [[n, nation_names.get(n, str(n))] for n in nations],
+            "skills": skills, "current_season": current, "labels_zh": pd_zh_labels(),
+            "leagues": pd_league_tree()}
+
+
+@api("player_data")
+def player_data(p):
+    def optint(v):
+        try:
+            return int(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    q = str(p.get("q") or "").strip()
+    season, nation, skill = optint(p.get("season")), optint(p.get("nation")), optint(p.get("skill"))
+    omin, omax = optint(p.get("ovr_min")), optint(p.get("ovr_max"))
+    pos_val = str(p.get("pos") or "").strip()
+    if pos_val.isdigit() and 0 <= int(pos_val) < len(POS_NAMES):
+        pos = int(pos_val)
+    elif pos_val in POS_NAMES:
+        pos = POS_NAMES.index(pos_val)
+    else:
+        pos = None
+    league_val, team_val = str(p.get("league") or "").strip(), str(p.get("team") or "").strip()
+    team_id = int(team_val) if team_val.isdigit() else None
+    league_id = league_val if league_val else None
+    name_expr = pd_name_expr(p.get("_lang"))
+    where, args = [], []
+    if q:
+        needle, sid = f"%{q}%", int(q) if q.isdigit() else -1
+        # Search both language name tables: a Chinese card is still found by its English name.
+        cols = ("nc.full", "nc.short", "nc.full_eng", "nc.short_eng",
+                "ne.full", "ne.short", "ne.full_eng", "ne.short_eng")
+        where.append("(" + " OR ".join(f"COALESCE({c}, '') LIKE ?" for c in cols)
+                     + " OR p.playerid = ? OR p.spid = ?)")
+        args += [needle] * len(cols) + [sid, sid]
+    if season is not None:
+        where.append("p.spid / 1000000 = ?")
+        args.append(season)
+    if pos is not None:
+        where.append("p.preferredposition1 = ?")
+        args.append(pos)
+    if team_id is not None:
+        where.append("p.teamid = ?")
+        args.append(team_id)
+    elif league_id is not None:
+        ids = next(([t[0] for t in lg["teams"]] for lg in pd_league_tree() if str(lg["id"]) == league_id), [])
+        if ids:
+            where.append("p.teamid IN (%s)" % ",".join("?" * len(ids)))
+            args.extend(ids)
+        else:
+            where.append("0 = 1")
+    if nation is not None:
+        where.append("p.nationality = ?")
+        args.append(nation)
+    if skill is not None:
+        where.append("p.skillmoves = ?")
+        args.append(skill)
+    if omin is not None:
+        where.append(f"({hc.POSOVR}) >= ?")
+        args.append(omin)
+    if omax is not None:
+        where.append(f"({hc.POSOVR}) <= ?")
+        args.append(omax)
+    wsql = " AND ".join(where) or "1 = 1"
+    joins = """FROM players p
+        JOIN permid pm ON pm.spid = p.spid AND pm.licensed <> 0
+        LEFT JOIN nameschi nc ON nc.playerid = p.playerid
+        LEFT JOIN nameseng ne ON ne.playerid = p.playerid"""
+    order = PD_SORTS.get(str(p.get("sort") or "ovr"), PD_SORTS["ovr"])
+    with closing(hc._db()) as c:
+        total = c.execute(f"SELECT COUNT(*) {joins} WHERE {wsql}", args).fetchone()[0]
+        pages = max(1, (total + PD_PAGE_SIZE - 1) // PD_PAGE_SIZE)
+        page = max(1, min(pages, optint(p.get("page")) or 1))
+        rows = c.execute(f"""SELECT p.spid, p.playerid, {name_expr} AS name, {hc.POSOVR} AS ovr,
+                                    p.preferredposition1, p.skillmoves, p.nationality
+                             {joins} WHERE {wsql}
+                             ORDER BY {order} LIMIT ? OFFSET ?""",
+                         [*args, PD_PAGE_SIZE, (page - 1) * PD_PAGE_SIZE]).fetchall()
+    season_names = dict(_tn_season_options())
+    nation_names = pd_nation_names({r[6] for r in rows if r[6] is not None})
+    return {"rows": [{"spid": s, "playerid": pid, "name": nm, "season": s // 1000000,
+                      "season_name": season_names.get(s // 1000000, str(s // 1000000)),
+                      "pos": POS_NAMES[pp] if isinstance(pp, int) and 0 <= pp < len(POS_NAMES) else "?",
+                      "pos_group": pd_pos_group(pp),
+                      "ovr": ovr, "skill": sk if sk is not None else 0, "nation": nat,
+                      "nation_name": nation_names.get(nat, str(nat))}
+                     for s, pid, nm, ovr, pp, sk, nat in rows],
+            "total": total, "page": page, "pages": pages, "page_size": PD_PAGE_SIZE}
+
+
+@api("player_card")
+def player_card(p):
+    """All values of one card for the detail drawer: bio, positions, work rates and every stat."""
+    spid = as_int(p.get("spid"), 1, 10 ** 10, "spid")
+    name_expr = pd_name_expr(p.get("_lang"))
+    with closing(hc._db()) as c:
+        r = c.execute(f"""SELECT p.*, {hc.POSOVR} AS ovr, {name_expr} AS display_name
+                          FROM players p
+                          LEFT JOIN nameschi nc ON nc.playerid = p.playerid
+                          LEFT JOIN nameseng ne ON ne.playerid = p.playerid
+                          WHERE p.spid = ?""", (spid,)).fetchone()
+        hist_rows = []
+        if r is not None and r["historyopen"] == 1:
+            hist_rows = c.execute("""SELECT teamid, joinedyear, endyear, loan FROM playerhistory
+                                     WHERE playerid = ? ORDER BY ordernum, joinedyear""",
+                                  (r["playerid"],)).fetchall()
+    if r is None:
+        raise AdminError("e_no_spid")
+    season = spid // 1000000
+    season_names = dict(_tn_season_options())
+    nat, tid = r["nationality"], r["teamid"]
+    nation_names = pd_nation_names([nat] if nat is not None else ())
+    pos_idx = list(dict.fromkeys(
+        x for x in (r["preferredposition1"], r["preferredposition2"], r["preferredposition3"], r["preferredposition4"])
+        if isinstance(x, int) and 0 <= x < len(POS_NAMES)))
+    positions = [POS_NAMES[x] for x in pos_idx]
+    team_names = chi_names()["teams"]
+    club = team_names.get(str(tid)) if tid is not None else None
+    history = []
+    for htid, joined, end, loan in hist_rows:
+        tname = team_names.get(str(htid))
+        if not tname:
+            known = clubs().get(htid)
+            tname = known[0] if known else str(htid)
+        history.append({"teamid": htid, "team": tname, "joined": joined, "end": end, "loan": bool(loan)})
+    birth = r["birthdate"] or ""
+    m = re.match(r"(\d+)/(\d+)/(\d+)", birth)
+    if m:
+        birth = f"{int(m.group(3)):04d}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+    fbs = fo4_season()
+    trait1 = r["trait1"] or 0
+    badges_mask = r["badges"] or 0
+    traits = [slug for i, slug in enumerate(fbs.FO3_TRAITS) if trait1 & (1 << i)]
+    badges = [slug for i, slug in enumerate(fbs.FO3_BADGES) if badges_mask & (1 << i)]
+    return {"spid": spid, "playerid": r["playerid"], "name": r["display_name"], "season": season,
+            "season_name": season_names.get(season, str(season)),
+            "ovr": r["ovr"], "pos": positions[0] if positions else "?", "positions": positions,
+            "pos_groups": [pd_pos_group(x) for x in pos_idx],
+            "skill": r["skillmoves"] if r["skillmoves"] is not None else 0,
+            "weakfoot": r["weakfootabilitytypecode"], "foot": r["preferredfoot"],
+            "wr_att": r["attackingworkrate"], "wr_def": r["defensiveworkrate"],
+            "height": r["height"], "weight": r["weight"], "birthdate": birth,
+            "nation": nat, "nation_name": nation_names.get(nat, str(nat)) if nat is not None else "",
+            "teamid": tid, "club_name": club or (str(tid) if tid is not None else ""),
+            "traits": traits, "badges": badges,
+            "history_open": r["historyopen"] == 1, "history": history,
+            "stats": {k: r[k] for k in CARD_STATS}}
+
+
 # --- Card database (issue #38) -------------------------------------------------------------------
 # The Database tab edits one card (spid = season * 1e6 + player id: one season's card of a player)
 # in gamedata/fifadb.sqlite: its stats, positions, foot, weak foot, skill moves, work rates,
@@ -1580,6 +1870,34 @@ CARD_FIELDS = {**dict.fromkeys(CARD_STATS, (1, 150)), "preferredposition1": (0, 
                "preferredposition3": (-1, 27), "preferredposition4": (-1, 27), "preferredfoot": (1, 2),
                "weakfootabilitytypecode": (1, 5), "skillmoves": (0, 4), "attackingworkrate": (0, 2), "defensiveworkrate": (0, 2),
                "trait1": (0, 2 ** 31 - 1), "teamid": (1, 999999)}
+PD_ZH_GROUPS = {"Pace": "速度", "Shooting": "射门", "Passing": "传球", "Dribbling": "盘带",
+                "Defending": "防守", "Physical": "身体", "Goalkeeping": "门将"}
+
+
+def pd_zh_labels():
+    """Chinese attribute / trait / badge names from the client's language_chi.big
+    (COMMON_ATTRIBUTES_*, PLAYER_TRAIT_*, PLAYER_BADGE_*); the page keeps its own fallbacks."""
+    lang = lang_chi()
+    fbs = fo4_season()
+    stats = {k: lang["COMMON_ATTRIBUTES_" + k.upper()] for k in CARD_STATS
+             if isinstance(lang.get("COMMON_ATTRIBUTES_" + k.upper()), str) and lang["COMMON_ATTRIBUTES_" + k.upper()].strip()}
+    traits = {}
+    for slug in fbs.FO3_TRAITS:
+        v = lang.get("PLAYER_TRAIT_" + slug.upper().replace("-", "_"))
+        if isinstance(v, str) and v.strip() and "BUG" not in v:
+            traits[slug] = v.strip()
+    # keys the client pack fills with a "BUG" placeholder
+    traits.setdefault("speed-dribbler", "高速带球")
+    traits.setdefault("tries-to-beat-offside-trap", "反越位")
+    badges = {}
+    for slug in fbs.FO3_BADGES:
+        key = {"aerial-threat": "PLAYER_BADGE_ARIAL_THREAT",  # the client's own spelling
+               "playmaker": "PLAYER_BADGE_GENERAL_PLAYMAKER_MAESTRO"}.get(
+                   slug, "PLAYER_BADGE_" + slug.upper().replace("-", "_"))
+        v = lang.get(key)
+        if isinstance(v, str) and v.strip():
+            badges[slug] = v.strip()
+    return {"groups": PD_ZH_GROUPS, "stats": stats, "traits": traits, "badges": badges}
 INSTALL_CMD = [sys.executable, os.path.join(HERE, "tools", "fo4_season.py"), "install"]  # tests swap it
 
 
@@ -3559,6 +3877,39 @@ I18N = {
         e_sq_metaid="Invalid event id",
         e_sq_entry="Invalid lineup data",
         e_sq_field="Invalid field {0}",
+        nav_pdata="Data pemain",
+        pd_lead="Jelajahi semua kartu di database permainan: saring berdasarkan nama, musim, posisi, kewarganegaraan, skill moves, dan rentang OVR.",
+        pd_q="Cari pemain",
+        pd_q_ph="Nama pemain / ID",
+        pd_season="Musim",
+        pd_pos="Posisi",
+        pd_nation="Kewarganegaraan",
+        pd_skill="Skill moves",
+        pd_ovr_min="OVR min",
+        pd_ovr_max="OVR maks",
+        pd_sort="Urutkan",
+        pd_sort_ovr="OVR tertinggi",
+        pd_sort_season="Musim terbaru",
+        pd_sort_skill="Skill moves tertinggi",
+        pd_sort_name="Nama (A-Z)",
+        pd_col_name="Nama pemain",
+        pd_current="Musim saat ini",
+        pd_count="{0} pemain",
+        pd_page="Halaman {0} / {1}",
+        pd_prev="Sebelumnya",
+        pd_next="Berikutnya",
+        pd_no_results="Tidak ada pemain yang cocok.",
+        pd_reset="Atur ulang filter",
+        pd_close="Tutup",
+        pd_height="Tinggi",
+        pd_weight="Berat",
+        pd_birth="Tanggal lahir",
+        pd_badges="Gelar",
+        pd_history="Riwayat klub",
+        pd_loan="Pinjaman",
+        pd_present="Sekarang",
+        pd_league="Liga",
+        pd_team="Tim",
     ),
     "en": dict(
         tn_add_random="Add random rule",
@@ -3875,6 +4226,39 @@ I18N = {
         e_sq_metaid="Invalid event id",
         e_sq_entry="Invalid lineup data",
         e_sq_field="Invalid field {0}",
+        nav_pdata="Player data",
+        pd_lead="Browse every card in the game database and filter by name, season, position, nationality, skill moves and OVR range.",
+        pd_q="Search player",
+        pd_q_ph="Player name / ID",
+        pd_season="Season",
+        pd_pos="Position",
+        pd_nation="Nationality",
+        pd_skill="Skill moves",
+        pd_ovr_min="Min OVR",
+        pd_ovr_max="Max OVR",
+        pd_sort="Sort by",
+        pd_sort_ovr="Highest OVR",
+        pd_sort_season="Newest season",
+        pd_sort_skill="Highest skill moves",
+        pd_sort_name="Name (A-Z)",
+        pd_col_name="Player name",
+        pd_current="Current season",
+        pd_count="{0} players",
+        pd_page="Page {0} / {1}",
+        pd_prev="Previous",
+        pd_next="Next",
+        pd_no_results="No matching players.",
+        pd_reset="Reset filters",
+        pd_close="Close",
+        pd_height="Height",
+        pd_weight="Weight",
+        pd_birth="Birth date",
+        pd_badges="Badges",
+        pd_history="Club history",
+        pd_loan="Loan",
+        pd_present="Present",
+        pd_league="League",
+        pd_team="Team",
     ),
     "zh": dict(
         tn_add_random="添加随机规则",
@@ -4192,6 +4576,39 @@ I18N = {
         e_sq_metaid="赛事 ID 无效",
         e_sq_entry="名单数据无效",
         e_sq_field="字段 {0} 无效",
+        nav_pdata="球员数据",
+        pd_lead="浏览游戏数据库中的全部球员卡，可按姓名、赛季、位置、国籍、花式与总评范围筛选。",
+        pd_q="搜索球员",
+        pd_q_ph="球员名 / ID",
+        pd_season="赛季",
+        pd_pos="位置",
+        pd_nation="国籍",
+        pd_skill="花式",
+        pd_ovr_min="总评下限",
+        pd_ovr_max="总评上限",
+        pd_sort="排序",
+        pd_sort_ovr="总评从高到低",
+        pd_sort_season="赛季从新到旧",
+        pd_sort_skill="花式从高到低",
+        pd_sort_name="球员名 A-Z",
+        pd_col_name="球员名",
+        pd_current="当前赛季",
+        pd_count="共 {0} 名球员",
+        pd_page="第 {0} / {1} 页",
+        pd_prev="上一页",
+        pd_next="下一页",
+        pd_no_results="没有符合条件的球员。",
+        pd_reset="重置筛选",
+        pd_close="关闭",
+        pd_height="身高",
+        pd_weight="体重",
+        pd_birth="出生日期",
+        pd_badges="称号",
+        pd_history="球队历史",
+        pd_loan="租借",
+        pd_present="至今",
+        pd_league="联赛",
+        pd_team="球队",
     ),
     "th": dict(
         tn_add_random="เพิ่มกฎสุ่ม",
@@ -4509,6 +4926,39 @@ I18N = {
         e_sq_metaid="Invalid event id",
         e_sq_entry="Invalid lineup data",
         e_sq_field="Invalid field {0}",
+        nav_pdata="ข้อมูลนักเตะ",
+        pd_lead="เรียกดูการ์ดนักเตะทั้งหมดในฐานข้อมูลเกม กรองตามชื่อ ฤดูกาล ตำแหน่ง สัญชาติ ทักษะลูก tricks และช่วงเรตติ้ง",
+        pd_q="ค้นหานักเตะ",
+        pd_q_ph="ชื่อนักเตะ / ID",
+        pd_season="ฤดูกาล",
+        pd_pos="ตำแหน่ง",
+        pd_nation="สัญชาติ",
+        pd_skill="ทักษะลูก tricks",
+        pd_ovr_min="เรตติ้งต่ำสุด",
+        pd_ovr_max="เรตติ้งสูงสุด",
+        pd_sort="เรียงตาม",
+        pd_sort_ovr="เรตติ้งสูงสุด",
+        pd_sort_season="ฤดูกาลใหม่สุด",
+        pd_sort_skill="ทักษะลูก tricks สูงสุด",
+        pd_sort_name="ชื่อ (A-Z)",
+        pd_col_name="ชื่อนักเตะ",
+        pd_current="ฤดูกาลปัจจุบัน",
+        pd_count="นักเตะ {0} คน",
+        pd_page="หน้า {0} / {1}",
+        pd_prev="ก่อนหน้า",
+        pd_next="ถัดไป",
+        pd_no_results="ไม่พบนักเตะที่ตรงกัน",
+        pd_reset="รีเซ็ตตัวกรอง",
+        pd_close="ปิด",
+        pd_height="ส่วนสูง",
+        pd_weight="น้ำหนัก",
+        pd_birth="วันเกิด",
+        pd_badges="ฉายา",
+        pd_history="ประวัติสโมสร",
+        pd_loan="ยืมตัว",
+        pd_present="ปัจจุบัน",
+        pd_league="ลีก",
+        pd_team="ทีม",
     ),
     "vi": dict(
         tn_add_random="Thêm quy tắc ngẫu nhiên",
@@ -4826,6 +5276,39 @@ I18N = {
         e_sq_metaid="Invalid event id",
         e_sq_entry="Invalid lineup data",
         e_sq_field="Invalid field {0}",
+        nav_pdata="Dữ liệu cầu thủ",
+        pd_lead="Duyệt toàn bộ thẻ cầu thủ trong cơ sở dữ liệu game, lọc theo tên, mùa, vị trí, quốc tịch, kỹ thuật và khoảng OVR.",
+        pd_q="Tìm cầu thủ",
+        pd_q_ph="Tên cầu thủ / ID",
+        pd_season="Mùa",
+        pd_pos="Vị trí",
+        pd_nation="Quốc tịch",
+        pd_skill="Kỹ thuật",
+        pd_ovr_min="OVR tối thiểu",
+        pd_ovr_max="OVR tối đa",
+        pd_sort="Sắp xếp",
+        pd_sort_ovr="OVR cao nhất",
+        pd_sort_season="Mùa mới nhất",
+        pd_sort_skill="Kỹ thuật cao nhất",
+        pd_sort_name="Tên (A-Z)",
+        pd_col_name="Tên cầu thủ",
+        pd_current="Mùa hiện tại",
+        pd_count="{0} cầu thủ",
+        pd_page="Trang {0} / {1}",
+        pd_prev="Trước",
+        pd_next="Sau",
+        pd_no_results="Không có cầu thủ phù hợp.",
+        pd_reset="Đặt lại bộ lọc",
+        pd_close="Đóng",
+        pd_height="Chiều cao",
+        pd_weight="Cân nặng",
+        pd_birth="Ngày sinh",
+        pd_badges="Danh hiệu",
+        pd_history="Lịch sử CLB",
+        pd_loan="Cho mượn",
+        pd_present="Hiện tại",
+        pd_league="Giải đấu",
+        pd_team="Đội",
     ),
     "ko": dict(
         tn_add_random="무작위 규칙 추가",
@@ -5143,6 +5626,39 @@ I18N = {
         e_sq_metaid="Invalid event id",
         e_sq_entry="Invalid lineup data",
         e_sq_field="Invalid field {0}",
+        nav_pdata="선수 데이터",
+        pd_lead="게임 데이터베이스의 모든 선수 카드를 둘러보고 이름, 시즌, 포지션, 국적, 개인기, 평점 범위로 필터링합니다.",
+        pd_q="선수 검색",
+        pd_q_ph="선수 이름 / ID",
+        pd_season="시즌",
+        pd_pos="포지션",
+        pd_nation="국적",
+        pd_skill="개인기",
+        pd_ovr_min="최소 평점",
+        pd_ovr_max="최대 평점",
+        pd_sort="정렬",
+        pd_sort_ovr="평점 높은 순",
+        pd_sort_season="최신 시즌 순",
+        pd_sort_skill="개인기 높은 순",
+        pd_sort_name="이름 (A-Z)",
+        pd_col_name="선수 이름",
+        pd_current="현재 시즌",
+        pd_count="총 {0}명",
+        pd_page="{0} / {1} 페이지",
+        pd_prev="이전",
+        pd_next="다음",
+        pd_no_results="조건에 맞는 선수가 없습니다.",
+        pd_reset="필터 초기화",
+        pd_close="닫기",
+        pd_height="키",
+        pd_weight="체중",
+        pd_birth="생년월일",
+        pd_badges="칭호",
+        pd_history="클럽 경력",
+        pd_loan="임대",
+        pd_present="현재",
+        pd_league="리그",
+        pd_team="팀",
     ),
 }
 
