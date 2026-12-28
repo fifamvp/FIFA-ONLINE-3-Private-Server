@@ -3401,13 +3401,14 @@ def _poisson(rng, lam):
         k += 1
 
 
-def team_strength(st, teamid, grade=0, level=0):
+def team_strength(st, teamid, grade=0, level=0, roster=None):
     """Average rating (+ grade boost + level - 1) of the best 11. `grade`/`level` (the league CPU
     boost for this difficulty) are applied to a simulated opponent so sim and played matches rate
-    them the same; my own club is always read from its stored cards and never boosted."""
+    them the same; my own club is always read from its stored cards and never boosted. `roster`
+    lets league_play_round reuse the roster it already built for the fixture's simulated stats."""
     mine = teamid == my_teamid(st)
     raw = st["teams"].get(str(_default_slot(st))) if mine else None
-    roster = graded_roster_team(teamid, grade, level) if ((grade or level) and not mine) else (raw or roster_team(teamid))
+    roster = roster or (graded_roster_team(teamid, grade, level) if ((grade or level) and not mine) else (raw or roster_team(teamid)))
     ovrs = sorted((player_ovr(p) + max(0, level - 1) for p in roster["players"]), reverse=True)[:11]
     return sum(ovrs) / len(ovrs) if ovrs else 60
 
@@ -3555,7 +3556,11 @@ def ep_l2_calendar(query, body):
 
 def league_play_round(st, rnd, mine=None, seed=None):
     """Play league round rnd: my fixture gets `mine` (home, away goals) or is simulated,
-    the rest is simulated. Updates table + laststatus, returns the client's leagueparam."""
+    the rest is simulated. Updates table + laststatus, returns the client's leagueparam.
+    Every simulated fixture also gets a simulated match report whose player stats go into the
+    season records (see league_record), so the league's leaderboards cover the CPU clubs too;
+    my fixture is recorded by the caller (ep_match_end from the real report, ep_l2_match's sim
+    from its sim_result) and is skipped here."""
     lg = st["league2"]; league = lg["league"]
     if any(m["round"] == rnd for m in league["matchrecords"]):
         return {"matchtype": "league", "round": rnd, "leaguematches": [m for m in league["matchrecords"] if m["round"] == rnd]}
@@ -3563,15 +3568,27 @@ def league_play_round(st, rnd, mine=None, seed=None):
     me = my_teamid(st); played = []
     grade = cpu_grade(lg.get("difficultyselect", 10))  # CPU cards are boosted by league difficulty,
     level = cpu_level(lg.get("difficultyselect", 10))  # in simulated fixtures just like in played ones
+    rosters = {}
+
+    def roster_of(tid):  # one build per club per round: strength and simulated stats share it
+        if tid not in rosters:
+            mine_t = tid == me
+            rosters[tid] = (st["teams"].get(str(_default_slot(st))) or roster_team(tid)) if mine_t \
+                else graded_roster_team(tid, grade, level)
+        return rosters[tid]
+
     for h, a in league_round(league["teams"], rnd):
         if h is None or a is None:
             continue
         if mine is not None and me in (h, a):
             gh, ga = mine
         else:
-            gh, ga = sim_score(rng, team_strength(st, h, grade, level), team_strength(st, a, grade, level))
-        if me in (h, a):  # played or simulated: Info Manager's league record
-            record_match(st, "league", *((gh, ga) if h == me else (ga, gh)))
+            gh, ga = sim_score(rng, team_strength(st, h, grade, level, roster_of(h)),
+                               team_strength(st, a, grade, level, roster_of(a)))
+        if me in (h, a):
+            record_match(st, "league", *((gh, ga) if h == me else (ga, gh)))  # Info Manager's record
+        else:
+            sim_fixture_records(st, roster_of(h), roster_of(a), gh, ga, rng)
         played.append({"type": "league", "matchtype": "league", "round": rnd, "home": h, "away": a,
                        "goals": {"home": gh, "away": ga}})
     league["matchrecords"] += played
@@ -3728,7 +3745,9 @@ def ep_l2_match(query, body, sim=False):
     lg["pending"] = {"id": match["id"], "round": req.get("round", 0), "home": req["home"], "away": req["away"]}
     out = {"result": True}
     if sim:
-        param = league_play_round(st, req.get("round", 0))
+        rnd = req.get("round", 0)
+        fresh = not any(m["round"] == rnd for m in lg["league"]["matchrecords"])
+        param = league_play_round(st, rnd)
         mine = next((m for m in param["leaguematches"] if my_teamid(st) in (m["home"], m["away"])), None)
         match.update(stage="closed", simulated=True)
         match["gamesettings"]["simulated"] = True
@@ -3736,6 +3755,8 @@ def ep_l2_match(query, body, sim=False):
         mine_g, opp_g = (g["home"], g["away"]) if mine and mine["home"] == my_teamid(st) else (g["away"], g["home"])
         events = sim_events(match, mine_g, opp_g)
         match["result"] = sim_result(match, events, match["gamesettings"]["home"])  # the result screen after it
+        if fresh:  # the simulated round's stats, my XI and the CPU side, from the same result
+            league_record(st, match["result"])
         # The simulated match's result carries the same per-player `cards` as a played report,
         # so a simulated round feeds the season's discipline state just like a real one.
         store_league_discipline(st, match, match["result"])
@@ -3773,47 +3794,108 @@ LINES = {"GK": range(0, 1), "DF": range(1, 9), "MF": range(9, 20), "FW": range(2
 STAT_LEADERS = 3  # players per stat on the Rekor gabungan tab
 
 
-def league_record(st, stats):
-    """Add a played league match to my players' season record (st.league2.playerrecords, reset by
-    a new season): what Rekor liga > Rekorku shows. Unused subs have no rating; passes and tackles
-    are [done, tried] in matchStats; role = the position he played (Enums.PLAYERPOSITION)."""
+def _record_add(recs, key, spid, teamid, role, s):
+    """Add one player's matchStats row to the season records (st.league2.playerrecords): a regular
+    report row or a simulated fixture row (same fields). Unused subs have no rating; passes and
+    tackles are [done, tried] in matchStats; role = the position he played."""
+    r = recs.setdefault(key, dict.fromkeys(("matches", "ratings", "goals", "assists", "passes",
+                                             "passtries", "tackles", "saves"), 0))
+    pair = lambda k: (list(s.get(k) or []) + [0, 0])[:2]
+    r.update(id=key, spid=int(spid), teamid=int(teamid), role=int(role or 0))
+    r["matches"] += 1
+    r["ratings"] = round(r["ratings"] + float(s["rating"]), 2)
+    for k in ("goals", "assists", "saves"):
+        r[k] += int(s.get(k) or 0)
+    r["passes"] += int(pair("passes")[0]); r["passtries"] += int(pair("passes")[1])
+    r["tackles"] += int(pair("tackles")[0])
+
+
+def league_record(st, stats, mine=True):
+    """Add a league match to the season records (st.league2.playerrecords, reset by a new season):
+    my XI under their card _id (what Rekor liga > Rekorku shows) and the other clubs' players from
+    the opponent side under "cpu:<teamid>:<spid>", so Rekor gabungan (leaders, best XI, season
+    rewards) covers the whole table instead of only my club. `mine=False`: a simulated fixture
+    between two CPU clubs -- neither side is mine. Forfeits / unused subs have no rating, skipped."""
     recs = st["league2"].setdefault("playerrecords", {})
-    for p, s in match_cards(st, stats):
-        if not s.get("rating"):
+    me = my_teamid(st)
+    if mine:
+        my_side = stats.get("myTeam") if stats.get("myTeam") in ("home", "away") else "home"
+        for p, s in match_cards(st, stats):
+            if s.get("rating"):
+                _record_add(recs, iid(p), p["spid"], me, s.get("role"), s)
+        sides = ("away" if my_side == "home" else "home",)
+    else:
+        sides = ("home", "away")
+    for side in sides:
+        opp = stats.get(side) or {}
+        tid = int(opp.get("id") or 0)
+        if not tid or tid == me:
             continue
-        r = recs.setdefault(iid(p), dict.fromkeys(("matches", "ratings", "goals", "assists", "passes",
-                                                     "passtries", "tackles", "saves"), 0))
-        pair = lambda k: (list(s.get(k) or []) + [0, 0])[:2]
-        r.update(id=iid(p), spid=p["spid"], role=int(s.get("role") or 0))
-        r["matches"] += 1
-        r["ratings"] = round(r["ratings"] + float(s["rating"]), 2)
-        for k in ("goals", "assists", "saves"):
-            r[k] += int(s.get(k) or 0)
-        r["passes"] += int(pair("passes")[0]); r["passtries"] += int(pair("passes")[1])
-        r["tackles"] += int(pair("tackles")[0])
+        for s in opp.get("players") or []:
+            spid = int(s.get("spid") or 0)
+            if spid and s.get("rating"):
+                _record_add(recs, "cpu:%d:%d" % (tid, spid), spid, tid, s.get("role"), s)
+
+
+def sim_fixture_records(st, home, away, gh, ga, rng):
+    """A simulated CPU-vs-CPU fixture's players' season records, from a simulated match report
+    (sim_events + sim_result: goals, assists, ratings, passes, tackles, saves) shaped like a
+    played match report. Reuses the rosters league_play_round already built for the fixture."""
+    fake = {"side": {"left": {"team": home}, "right": {"team": away}}}
+    res = sim_result(fake, sim_events(fake, gh, ga, rng=rng), True, rng=rng)
+    league_record(st, res, mine=False)
 
 
 def ep_l2_history_players(query, body):
-    """GET /league2/history/players/league: [{id: card _id, matches, ratings (sum), goals, assists,
-    passes, tackles, saves}] (LeagueCupRecordTabPage.joinPlayerData; a card with none shows 0)."""
-    return _json(list(((_state().get("league2") or {}).get("playerrecords") or {}).values()))
+    """GET /league2/history/players/league: [{id: card _id, teamid, matches, ratings (sum), goals,
+    assists, passes, tackles, saves}] (LeagueCupRecordTabPage.joinPlayerData; a card with none
+    shows 0). Only my club's cards: the page joins these onto my squad by card _id, so the CPU
+    sides' rows in playerrecords are left out here (they feed the leaders / season rewards)."""
+    st = _state(); me = my_teamid(st)
+    recs = ((st.get("league2") or {}).get("playerrecords") or {}).values()
+    return _json([r for r in recs if int(r.get("teamid") or me) == me])
 
 
 def ep_l2_leaders(query, body):
     """PUT /league2/leader/league -> Rekor gabungan (LeagueCupTotalRecordTabPage): best XI by line
     (my formation's slots, best average rating of the players who played there) and the top
-    players per stat, each {spid, teamid, value}, from my players' season records. The page
-    joins every key of the reply into one player list, so it holds nothing else. ponytail: my
-    players only (AI players' stats are not kept)."""
+    players per stat, each {spid, teamid, value}, from every club's season records (mine and the
+    CPU sides). The page joins every key of the reply into one player list, so it holds nothing
+    else, and it reads the best XI by index 0..10: once there is any record the lines must hold
+    11 entries in all (a short XI throws on undefined)."""
     st = _state(); me = my_teamid(st)
     recs = [r for r in ((st.get("league2") or {}).get("playerrecords") or {}).values() if r["matches"]]
     avg = lambda r: round(r["ratings"] / r["matches"], 1)
-    entry = lambda r, v: {"spid": r["spid"], "teamid": me, "value": v}
+    entry = lambda r, v: {"spid": int(r["spid"]), "teamid": int(r.get("teamid") or me), "value": v}
     squad = (st["teams"].get(str(_default_slot(st))) or {"squad": {"positions": []}})["squad"]["positions"]
-    out = {}
+    out, taken = {}, set()
     for line, rng in LINES.items():
         slots = sum(s["pos"] in rng for s in squad)
-        out[line] = [entry(r, avg(r)) for r in sorted((r for r in recs if r["role"] in rng), key=avg, reverse=True)[:slots]]
+        picks = sorted((r for r in recs if r["role"] in rng and r["id"] not in taken),
+                       key=avg, reverse=True)[:slots]
+        out[line] = [entry(r, avg(r)) for r in picks]
+        taken.update(r["id"] for r in picks)
+    total = sum(len(out[l]) for l in LINES)
+    for r in sorted((r for r in recs if r["id"] not in taken), key=avg, reverse=True):  # top up a short XI
+        if total >= 11 or not recs:
+            break
+        out[next(l for l, rng in LINES.items() if r["role"] in rng)].append(entry(r, avg(r)))
+        total += 1
+    if 0 < total < 11:  # too few records to fill the XI: pad with my squad's cards, never a short list
+        team = owned_team(st["teams"].get(str(_default_slot(st))) or {"players": []})
+        rating = {int(p["spid"]): player_ovr(p) for p in team["players"]}
+        used = {e["spid"] for l in LINES for e in out[l]}
+        for slot in squad:
+            if total >= 11:
+                break
+            spid = int(slot.get("spid") or 0)
+            if not spid or spid in used:
+                continue
+            used.add(spid)
+            line = next((l for l, rng in LINES.items() if slot.get("pos") in rng), "MF")
+            out[line].append({"spid": spid, "teamid": me,
+                              "value": round(min(9.9, 6 + (rating.get(spid, 80) - 80) / 25), 1)})
+            total += 1
     stat = {"ratings": avg, "goals": lambda r: r["goals"], "assists": lambda r: r["assists"],
             "tackles": lambda r: r["tackles"], "saves": lambda r: r["saves"],
             "passes": lambda r: round(r["passes"] / r["passtries"], 2) if r["passtries"] else 0}  # success rate
@@ -3824,22 +3906,59 @@ def ep_l2_leaders(query, body):
 
 def season_leaders(st, me, rank, goals):
     """leaderRewards for LeagueCupLeagueRewardScreen: best XI by line (FW/MF/DF/GK, 11 in
-    all) + one leader per stat. ponytail: no per-player season stats are kept, so these
-    come from my own squad (rating = card rating, stat values derived from team goals)."""
+    all) + one leader per stat. Reads the season's player records (my players and the CPU
+    sides, see league_record) so the best XI and stat leaders are the league's own; a season
+    without match data falls back to my own squad's card ratings and team figures."""
     team = owned_team(st["teams"][str(_default_slot(st))])
-    rating = {p["spid"]: player_ovr(p) for p in team["players"]}
-    lines = LINES
+    rating = {int(p["spid"]): player_ovr(p) for p in team["players"]}
     starters = [p for p in team["squad"]["positions"] if p["pos"] < POS_SUB]
-    entry = lambda spid, value, ep=0: {"spid": spid, "teamid": me, "value": value, "reward": {"count": ep * L2_REWARD_SCALE}}
-    out = {line: [entry(p["spid"], round(min(9.9, 6 + (rating.get(p["spid"], 80) - 80) / 25), 1))
-                  for p in starters if p["pos"] in r] for line, r in lines.items()}
-    best = lambda line: max((p["spid"] for p in starters if p["pos"] in lines[line]),
-                            key=lambda s: rating.get(s, 0), default=0)
+    entry = lambda spid, value, ep=0, teamid=me: {"spid": spid, "teamid": teamid, "value": value,
+                                                  "reward": {"count": ep * L2_REWARD_SCALE}}
     played, ep = 2 * (len(((st.get("league2") or {}).get("league") or {}).get("teams") or [0] * LEAGUE_SIZE) - 1), LEADER_EP
-    out.update(ratings=[entry(best("FW"), 7.5, ep["ratings"])], goals=[entry(best("FW"), max(1, goals // 2), ep["goals"])],
-               assists=[entry(best("MF"), max(1, goals // 3), ep["assists"])], tackles=[entry(best("DF"), played * 3, ep["tackles"])],
-               passes=[entry(best("MF"), 0.85, ep["passes"])],  # pass success rate; the UI shows value*100 %
-               saves=[entry(best("GK"), played * 2, ep["saves"])])
+    card_value = lambda spid: round(min(9.9, 6 + (rating.get(int(spid), 80) - 80) / 25), 1)
+    base = {line: [entry(int(p["spid"]), card_value(p["spid"])) for p in starters if p["pos"] in rng]
+            for line, rng in LINES.items()}
+    best = lambda line: max((p["spid"] for p in starters if p["pos"] in LINES[line]),
+                            key=lambda s: rating.get(int(s), 0), default=0)
+    synth = dict(base,
+        ratings=[entry(best("FW"), 7.5, ep["ratings"])], goals=[entry(best("FW"), max(1, goals // 2), ep["goals"])],
+        assists=[entry(best("MF"), max(1, goals // 3), ep["assists"])], tackles=[entry(best("DF"), played * 3, ep["tackles"])],
+        passes=[entry(best("MF"), 0.85, ep["passes"])],  # pass success rate; the UI shows value*100 %
+        saves=[entry(best("GK"), played * 2, ep["saves"])])
+    recs = [r for r in ((st.get("league2") or {}).get("playerrecords") or {}).values() if r["matches"]]
+    if not recs:
+        return synth
+    avg = lambda r: round(r["ratings"] / r["matches"], 1)
+    slots = {line: len(v) for line, v in base.items()}
+    seen, out = set(), {line: [] for line in LINES}
+    for line, rng in LINES.items():
+        for r in sorted((r for r in recs if r["role"] in rng), key=avg, reverse=True):
+            if len(out[line]) >= slots[line]:
+                break
+            if int(r["spid"]) in seen:
+                continue
+            seen.add(int(r["spid"]))
+            out[line].append(entry(int(r["spid"]), avg(r), 0, int(r.get("teamid") or me)))
+    total = sum(len(v) for v in out.values())
+    for p in starters:  # top up lines the records leave short with my XI's cards
+        line = next((l for l, rng in LINES.items() if p["pos"] in rng), None)
+        if line is None or len(out[line]) >= slots[line] or int(p["spid"]) in seen:
+            continue
+        seen.add(int(p["spid"]))
+        out[line].append(entry(int(p["spid"]), card_value(p["spid"])))
+        total += 1
+    for p in starters:  # never fewer than the 11 the reward screen indexes
+        if total >= 11:
+            break
+        line = next((l for l, rng in LINES.items() if p["pos"] in rng), "MF")
+        out[line].append(entry(int(p["spid"]), card_value(p["spid"])))
+        total += 1
+    stat = {"ratings": avg, "goals": lambda r: r["goals"], "assists": lambda r: r["assists"],
+            "tackles": lambda r: r["tackles"], "saves": lambda r: r["saves"],
+            "passes": lambda r: round(r["passes"] / r["passtries"], 2) if r["passtries"] else 0}
+    for k, f in stat.items():
+        top = max((r for r in recs if f(r)), key=f, default=None)
+        out[k] = [entry(int(top["spid"]), f(top), ep[k], int(top.get("teamid") or me))] if top else synth[k]
     return out
 
 

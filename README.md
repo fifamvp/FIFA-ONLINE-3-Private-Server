@@ -122,8 +122,9 @@ Added, passing the tests but not yet checked in the client:
 - **Rekor liga tabs** (issue #19): the standings table shows (its tab broke on the missing
   `league2difficulty` table, which now also decides who goes up or down at season end). Rekorku
   lists each player's matches, rating, goals, assists, passes, tackles and saves from the season's
-  played matches, and Rekor gabungan shows the season's best XI and stat leaders. Only my own
-  players are counted, and simulated matches add no player stats.
+  played matches, and Rekor gabungan shows the season's best XI and stat leaders from every
+  club's players (CPU sides included, simulated rounds from their sim report). Rekorku lists
+  only my own cards: the page joins them onto my squad by card id.
 - **Squad A / B / C in Formasi** (issue #20): the box left of the formation button picks one of
   three saved squads (it was empty: the server sent no squad count). Each squad keeps its own XI,
   formation and roles.

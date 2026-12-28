@@ -136,7 +136,9 @@ Sudah ditambahkan dan lolos tes, tapi belum dicek di client:
   tidak ada; tabel itu sekarang juga menentukan siapa naik atau turun di akhir musim). Rekorku
   menampilkan pertandingan, rating, gol, assist, umpan, tekel, dan penyelamatan tiap pemain dari
   pertandingan musim ini yang dimainkan, dan Rekor gabungan menampilkan best XI dan pemimpin statistik
-  musim ini. Hanya pemain sendiri yang dihitung, dan pertandingan simulasi tidak menambah statistik pemain.
+  musim ini. Rekorku hanya memuat kartu pemain sendiri (halaman menggabungkannya dengan skuad saya);
+  Rekor gabungan dan best XI akhir musim menghitung pemain semua klub (termasuk CPU), dan putaran
+  simulasi memakai laporan simulasi untuk statistik pemain.
 - **Squad A / B / C di Formasi** (issue #20): kotak di kiri tombol formasi memilih satu dari tiga
   squad tersimpan (dulu kosong karena server tidak mengirim jumlah squad). Tiap squad menyimpan XI,
   formasi, dan perannya sendiri.

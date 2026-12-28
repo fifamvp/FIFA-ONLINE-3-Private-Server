@@ -127,7 +127,9 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
 - **Các tab Rekor liga** (issue #19): bảng xếp hạng đã hiện (tab bị lỗi vì thiếu bảng `league2difficulty`, bảng này
   giờ cũng quyết định đội lên hạng hay xuống hạng cuối mùa). Rekorku liệt kê số trận, điểm, bàn thắng, kiến tạo,
   đường chuyền, tắc bóng và cứu thua của từng cầu thủ trong các trận đã đá của mùa, còn Rekor gabungan hiện đội hình
-  tiêu biểu và những người dẫn đầu thống kê của mùa. Chỉ tính cầu thủ của mình, và trận mô phỏng không cộng thống kê cầu thủ.
+  tiêu biểu và những người dẫn đầu thống kê của mùa. Rekorku chỉ liệt kê thẻ của tôi (trang ghép với đội hình theo id thẻ);
+  Rekor gabungan và đội hình tiêu biểu cuối mùa tính cầu thủ mọi câu lạc bộ (kể cả CPU), và vòng mô phỏng cũng cộng
+  thống kê theo báo cáo mô phỏng.
 - **Squad A / B / C trong Formasi** (issue #20): ô bên trái nút đội hình chọn một trong ba đội hình đã lưu
   (trước đây trống vì máy chủ không gửi số đội hình). Mỗi đội hình giữ đội chính, sơ đồ và vai trò riêng.
 - **Cài đặt tay cầm và camera được giữ trong trận** (issue #21): sau Opsi > Konfirmasi, game đọc lại tùy chọn

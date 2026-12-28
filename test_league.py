@@ -846,20 +846,25 @@ def main():
         assert all(v["wins"] + v["draws"] + v["losses"] == 2 * (n - 1) for v in s.values())
         assert sum(v["goals"] for v in s.values()) == sum(v["goalsconceded"] for v in s.values())
 
-        # Rekor liga (issue #19): Rekorku = my players' records of the played rounds; Rekor gabungan
-        # = best XI by line + stat leaders from them, and nothing else (the page joins every key)
+        # Rekor liga (issue #19): Rekorku = my players' records (played and simulated rounds);
+        # Rekor gabungan = best XI by line + stat leaders from every club's season records (mine
+        # and the CPU sides' simulated/played matches), and nothing else (the page joins every key)
+        rounds = league["maxround"] + 1
         played = (league["maxround"] + 2) // 2
         recs = body(hc.ENDPOINTS["/league2/history/players/league"]("", b""))
-        assert sum(r["matches"] for r in recs) == 11 * played and sum(r["goals"] for r in recs) == played
-        assert all(r["ratings"] == 7 * r["matches"] and r["passes"] * 4 == r["passtries"] * 3 for r in recs)
+        assert sum(r["matches"] for r in recs) == 11 * rounds  # my XI recorded in every round
+        assert all(r["teamid"] == me and r["ratings"] > 0 and r["passtries"] >= r["passes"] for r in recs)
         mine_ids = {p["id"] for p in hc.coach_me(hc._state(), 0)["team"]["players"]}
         assert {r["id"] for r in recs} <= mine_ids
+        allrecs = hc._state()["league2"]["playerrecords"]
+        assert played and any(k.startswith("cpu:") and r["teamid"] != me for k, r in allrecs.items())
         lead = body(hc.ENDPOINTS["/league2/leader/league"]("", b""))
         assert set(lead) == {"GK", "DF", "MF", "FW", "ratings", "goals", "assists", "tackles", "passes", "saves"}
         assert sum(len(lead[k]) for k in hc.LINES) == 11 and len(lead["GK"]) == 1
-        assert all(e["value"] == 7 and e["teamid"] == me for k in hc.LINES for e in lead[k])
-        assert lead["passes"][0]["value"] == 0.75 and not lead["assists"] and not lead["saves"]
-        assert len(lead["goals"]) <= hc.STAT_LEADERS and lead["goals"][0]["value"] >= 1
+        assert all(e["spid"] and e["teamid"] and 0 < e["value"] <= 10 for k in hc.LINES for e in lead[k])
+        assert all(0 <= e["value"] <= 1 for e in lead["passes"]) and lead["passes"][0]["value"] > 0  # success rate
+        assert all(len(lead[k]) <= hc.STAT_LEADERS for k in ("ratings", "goals", "assists", "tackles", "passes", "saves"))
+        assert lead["goals"][0]["value"] >= 1
         assert body(hc.ENDPOINTS["/league2/history/players/cup"]("", b"")) == []
         # the standings tab reads league2difficulty[level].groupId -> league2promote (it threw
         # without them: empty table); season end promotes / demotes by the same table
