@@ -86,7 +86,10 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        # CUP_AI_GRADE, and nothing may read the host at import time (see _Host).
                        # It is the fallback only: `cpu_difficulty` (config/tournaments.json)
                        # gives the +N and the EXP level per AI level, see tournament_cpu_boost.
-                       "matchcount": 7, "reward": 6000000, "format": {}}
+                       "matchcount": 7, "reward": 6000000, "format": {},
+                       # Yellow/red card accumulation and suspensions. A cup with no `discipline`
+                       # (e.g. the Champions League) keeps its old, card-free behaviour.
+                       "discipline": None}
 _TOUR_CACHE = {"mtime": None, "cups": [], "leagues": {}}
 _TOUR_SQUADS = {}
 
@@ -348,6 +351,17 @@ def league_card_sources(teamid):
         if entry.get("card_sources"):
             return entry["card_sources"]
     return (cfg.get("defaults") or {}).get("card_sources")
+
+
+def league_discipline_rule(leagueid):
+    """The discipline rule for a league id: its own `discipline` merged over
+    `leagues.defaults.discipline`. Config is re-read when its mtime changes."""
+    tournament_config()
+    cfg = _TOUR_CACHE.get("leagues") or {}
+    base = (cfg.get("defaults") or {}).get("discipline") or {}
+    own = (cfg.get(str(leagueid)) or {}).get("discipline") or {}
+    rule = dict(base, **own)
+    return copy.deepcopy(rule) if rule else None
 
 
 # --- configured squads (config/squads.json) -------------------------------- #
@@ -1303,6 +1317,10 @@ def new_tournament_cup(st, entry, difficulty, mine_teamid, seed=None):
            # Per-cup accumulated stamina / injuries, keyed by spid; filled in by
            # player_status.store_cup_fitness() after the first match.
            "fitness": {}, "format": fmt, "current": {"phase": 0, "round": 0, "leg": 0},
+           # Per-cup yellow/red cards keyed by full spid; `rule` is a snapshot of the
+           # config entry's `discipline` so editing config cannot change a cup in progress.
+           "discipline": {"rule": copy.deepcopy(entry.get("discipline") or {}),
+                          "cards": {}, "cleared": []},
            "phases": [{"system": "round-robin", "name": "PVECUP_PROG_LEAGUE", "maxrounds": nrounds, "groups": groups}],
            "coaches": [{"_id": hc.coach_id(hc._default_slot(st)), "state": "playing"}],
            "teams": [hc.cup_team(st, t[0], mine_teamid) for grp in teams for t in grp]}
@@ -1424,6 +1442,217 @@ def _sim_shootout(rng):
     return {"home": ph, "away": ph + rng.choice((-1, 1)) if ph < 5 else ph - 1}
 
 
+# --- yellow / red cards and suspensions ------------------------------------- #
+def discipline_rule(cup):
+    """The discipline rule frozen on a cup instance, or {} when disabled."""
+    return (cup.get("discipline") or {}).get("rule") or {}
+
+
+def discipline_suspended(cup):
+    """{spid(str): remaining matches} for cards currently serving a suspension.
+    Accepts either a cup instance or a discipline state dict."""
+    disc = cup.get("discipline") if isinstance(cup.get("discipline"), dict) else cup
+    cards = (disc or {}).get("cards") or {}
+    return {spid: int((rec or {}).get("suspended") or 0) for spid, rec in cards.items()
+            if int((rec or {}).get("suspended") or 0) > 0}
+
+
+def accumulate_discipline(disc, rule, stats, match, mine=True, tag="cup"):
+    """Accumulate this match's yellow/red cards for my side into `disc["cards"]`, from
+    matchStats' per-player `cards: [yellow, red]` (both starters and substitutes report them).
+
+    One yellow per match counts toward accumulation; a straight red or two yellows in
+    one match is a sending-off. Reaching `yellow_limit` suspends the card for the next
+    match and clears its accumulated yellows, as does a red card. Only my own side is
+    tracked: the server never sees an AI team's other fixtures. Shared by cups and leagues.
+    """
+    if not rule or not disc:
+        return {}
+    from modules import player_status
+    played = player_status._played_by_spid(stats, match, mine=mine)
+    cards = disc.setdefault("cards", {})
+    ylimit = int(rule.get("yellow_limit") or 2)
+    ysusp = int(rule.get("yellow_suspension") or 1)
+    rsusp = int(rule.get("red_suspension") or 1)
+    changed = {}
+    for spid, entry in played.items():
+        cr = entry.get("cards") or []
+        yellow = int(cr[0]) if len(cr) > 0 else 0
+        red = int(cr[1]) if len(cr) > 1 else 0
+        if yellow <= 0 and red <= 0:
+            continue
+        key = str(spid)
+        rec = cards.setdefault(key, {"yellow": 0, "suspended": 0})
+        if red >= 1 or yellow >= 2:
+            rec["yellow"] = 0
+            rec["suspended"] = max(int(rec.get("suspended") or 0), rsusp)
+            changed[key] = "red"
+        else:
+            rec["yellow"] = int(rec.get("yellow") or 0) + 1
+            if rec["yellow"] >= ylimit:
+                rec["yellow"] = 0
+                rec["suspended"] = max(int(rec.get("suspended") or 0), ysusp)
+                changed[key] = "yellow"
+            else:
+                changed[key] = "caution"
+    if changed:
+        print("[%s] discipline: %s" % (tag, changed), flush=True)
+    return changed
+
+
+def store_cup_discipline(cup, match, stats):
+    """Accumulate a cup match's cards using the rule frozen when the cup was created."""
+    return accumulate_discipline(cup.get("discipline"), discipline_rule(cup), stats, match,
+                                 mine=True, tag="cup")
+
+
+def league_discipline_state(st):
+    """The season's discipline state on st.league2, frozen from config when the season starts.
+    Old saves (created before this rule existed) initialise it on first use."""
+    lg = st.get("league2")
+    if not isinstance(lg, dict):
+        return None
+    disc = lg.get("discipline")
+    if not isinstance(disc, dict):
+        rule = league_discipline_rule(lg.get("leagueid"))
+        if not rule:
+            return None
+        disc = {"rule": copy.deepcopy(rule), "cards": {}, "cleared": []}
+        lg["discipline"] = disc
+    return disc
+
+
+def store_league_discipline(st, match, stats):
+    """Accumulate the cards my side received in a league match (played or simulated),
+    using the rule frozen for this season."""
+    disc = league_discipline_state(st)
+    return accumulate_discipline(disc, (disc or {}).get("rule"), stats, match,
+                                 mine=True, tag="league")
+
+
+def advance_league_discipline(st, rnd):
+    """After league round `rnd`: apply any configured `clear_after` checkpoints and consume
+    one match of the suspensions served in the fixture just played (`_suspended`, recorded
+    when its lineup was built). Clearing yellows never shortens an active suspension.
+    Leagues default to no clear_after: cards accumulate for the whole season."""
+    disc = league_discipline_state(st)
+    if not disc:
+        return
+    rule = disc.get("rule") or {}
+    cleared = disc.setdefault("cleared", [])
+    for node in rule.get("clear_after") or []:
+        if int(node.get("round", -1)) == int(rnd) and rnd not in cleared:
+            for rec in (disc.get("cards") or {}).values():
+                rec["yellow"] = 0
+            cleared.append(rnd)
+            print("[league] discipline: yellow cards cleared after round %s" % rnd, flush=True)
+    cards = disc.setdefault("cards", {})
+    for spid in disc.pop("_suspended", None) or []:
+        rec = cards.get(str(spid))
+        if rec:
+            rec["suspended"] = max(0, int(rec.get("suspended") or 0) - 1)
+
+
+def apply_league_discipline(raw, st):
+    """On a copy of the coach's stored club before a league kickoff, remove suspended cards
+    and their squad slots (owned_team/fill_squad then refills the 18) and record the served
+    suspensions on the season's discipline state so advance_league_discipline() consumes
+    exactly one match. Returns the number of suspended cards removed."""
+    disc = league_discipline_state(st)
+    suspended = discipline_suspended(disc) if disc else {}
+    if not suspended or not raw:
+        return 0
+    disc["_suspended"] = sorted(suspended)
+    players = raw.get("players") or []
+    bad_iids = {str(hc.iid(p)) for p in players if str(p.get("spid")) in suspended}
+    bad_spids = {str(p.get("spid")) for p in players if str(p.get("spid")) in suspended}
+    raw["players"] = [p for p in players if str(hc.iid(p)) not in bad_iids]
+    sq = raw.get("squad") or {}
+    if sq.get("positions") is not None:
+        sq["positions"] = [s for s in sq["positions"]
+                           if str(s.get("id") or s.get("spid")) not in bad_iids
+                           and str(s.get("spid")) not in bad_spids]
+    return len(bad_iids)
+
+
+def advance_cup_discipline(cup, phase, rnd):
+    """After phase/rnd is finished: clear single yellow cards at the configured
+    checkpoints (`clear_after`) and consume one match of the suspensions actually
+    served in the fixture just played (`cup["_suspended"]`, recorded when its lineup
+    was built). Clearing yellows never shortens an active suspension.
+    """
+    disc = cup.get("discipline")
+    rule = (disc or {}).get("rule") or {}
+    if not rule:
+        cup.pop("_suspended", None)
+        return
+    key = "%d:%d" % (phase, rnd)
+    cleared = disc.setdefault("cleared", [])
+    for node in rule.get("clear_after") or []:
+        if int(node.get("phase", -1)) == phase and int(node.get("round", -1)) == rnd and key not in cleared:
+            for rec in (disc.get("cards") or {}).values():
+                rec["yellow"] = 0
+            cleared.append(key)
+            print("[cup] discipline: yellow cards cleared after %s" % key, flush=True)
+    cards = disc.setdefault("cards", {})
+    for spid in cup.pop("_suspended", None) or []:
+        rec = cards.get(str(spid))
+        if rec:
+            rec["suspended"] = max(0, int(rec.get("suspended") or 0) - 1)
+
+
+def _suspended_replacement(players, used, pos):
+    """Best eligible card for a slot vacated by a suspension (position fit first)."""
+    def score(p):
+        try:
+            fit = gen_teams.slot_rating(p, pos) if pos < hc.POS_SUB else 0
+        except (KeyError, TypeError):
+            fit = 0
+        spid = str(p.get("spid") or "")
+        return (fit + int(p.get("overallrating") or 0), -int(spid) if spid.isdigit() else 0)
+    cands = [p for p in players if str(p.get("spid")) not in used]
+    return max(cands, key=score) if cands else None
+
+
+def apply_cup_discipline(team, cup):
+    """On a raw generated squad (before owned_team), swap suspended cards out of the XI
+    and bench with the best eligible cards in the same squad, and record the served
+    suspension on the cup so advance_cup_discipline() consumes exactly one match.
+
+    Returns the number of suspended cards removed.
+    """
+    suspended = discipline_suspended(cup)
+    if not suspended or not team:
+        return 0
+    raw_players = team.get("players") or ()
+    sq = team.get("squad") or {}
+    positions = sq.get("positions") or []
+    in_squad = {str(p.get("spid")) for p in raw_players} | {str(s.get("spid")) for s in positions}
+    # Only consume a suspension when the card actually sat out this squad.
+    removed = sorted(spid for spid in suspended if spid in in_squad)
+    if not removed:
+        return 0
+    cup["_suspended"] = removed
+    out = set(removed)
+    players = [p for p in raw_players if str(p.get("spid")) not in out]
+    team["players"] = players
+    used = {str(s.get("spid")) for s in positions if str(s.get("spid")) not in out}
+    for s in positions:
+        if str(s.get("spid")) not in out:
+            continue
+        rep = _suspended_replacement(players, used, int(s.get("pos", hc.POS_SUB)))
+        if rep is None:
+            continue
+        spid = str(rep["spid"])
+        s["spid"] = spid
+        s["id"] = str(rep.get("id") or spid)
+        s.pop("starting", None)  # owned_team/fill_squad recomputes x/y for the new starter
+        used.add(spid)
+    sq["captain"] = str(sq.get("captain") or "")
+    sq["kickers"] = [k for k in (sq.get("kickers") or ()) if str(k) not in out]
+    return len(removed)
+
+
 def tournament_play_round(st, cup, mine=None):
     """Same contract as cup_play_round but generic in the format: the group stage advances through
     its rounds then builds the bracket from tournament_qualifiers(); a knock-out tie is settled on
@@ -1461,6 +1690,12 @@ def tournament_play_round(st, cup, mine=None):
                     leg["shootout"] = {"home": mine[2], "away": mine[3]}
                 else:
                     leg["shootout"] = _sim_shootout(rng)
+    # The round is done: clear single yellow cards at this checkpoint and consume one
+    # match of any suspension served in the fixture just played. Two-legged ties must
+    # not consume a suspension or clear cards between the first and return leg.
+    legs_now = max(len(p["legs"]) for p in phase["groups"][0]["rounds"][cur["round"]]["pairs"])
+    if cur["leg"] + 1 >= legs_now:
+        advance_cup_discipline(cup, cur["phase"], cur["round"])
     me_state = cup["coaches"][0]
     if not ko:
         if cur["round"] + 1 < len(phase["groups"][0]["rounds"]):
@@ -1575,6 +1810,9 @@ def cup_lineup_side(cup, req):
     # LV.1), so without the boost every pre-match squad PUT downgraded my XI while the AI kept the
     # event's cards (2026-11-26 for the grade; the level comes from the same cpu_difficulty entry).
     grade, level = tournament_cpu_boost(entry, cup.get("difficulty"))
+    # Suspended cards are stripped from the raw squad first so neither the pre-match
+    # screen nor the client's lineup PUT can field them.
+    apply_cup_discipline(base, cup)
     team = hc.owned_team(hc.set_card_grade(base, grade, level))
     apply_cup_lineup(team, cup.get("lineup"))
     hc.apply_cup_kickoff_recovery(cup)  # cup percentages at kickoff; clears the played/rested stamp

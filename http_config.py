@@ -56,7 +56,9 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
-from modules.tournaments import cup_lineup_side, cup_or_tournament_meta
+from modules.tournaments import (advance_league_discipline, apply_league_discipline,
+                                 cup_lineup_side, cup_or_tournament_meta,
+                                 league_discipline_rule, store_league_discipline)
 
 
 def cup_uses_own_club(cup):
@@ -3532,9 +3534,11 @@ def ep_l2_calendar(query, body):
     lid = roster_summary(teamid).get("league", {}).get("id", 0)
     teams = league_teams(lid, teamid)
     day = int(time.time() // 86400 * 86400 * 1000)  # today 00:00 UTC, ms
+    rule = league_discipline_rule(lid)
     st["league2"] = {"leagueid": lid, "difficultyselect": int(req.get("difficulty") or 10),
                      "sponsor": req.get("sponsor"), "laststatus": "opening", "openingday": day,
                      "sponsoroffice": {"season": {"status": "started"}},
+                     "discipline": {"rule": copy.deepcopy(rule) if rule else {}, "cards": {}, "cleared": []},
                      "league": {"teams": teams, "maxround": 2 * (len(teams) - 1) - 1, "nextround": 0,
                                 "matchrecords": [], "statistics": league_stats(teams, [])}}
     _save(st)
@@ -3566,6 +3570,7 @@ def league_play_round(st, rnd, mine=None, seed=None):
     league["statistics"] = league_stats(league["teams"], league["matchrecords"], league["statistics"])
     league["nextround"] = rnd + 1
     lg["laststatus"] = f"league:{rnd}"
+    advance_league_discipline(st, rnd)
     return {"matchtype": "league", "round": rnd, "leaguematches": played}
 
 
@@ -3585,8 +3590,12 @@ def league_match_body(st, req, playtype):
     # private copy so a cached roster object never gets mutated.
     cpu_raw = copy.deepcopy(graded_roster_team(opp, grade, level))
     randomize_cpu_fitness(cpu_raw)
+    # Suspended cards are removed from a copy of my stored club so the saved squad is untouched;
+    # owned_team/fill_squad refills the 18 slots from the remaining cards.
+    my_raw = copy.deepcopy(st["teams"][str(_default_slot(st))])
+    apply_league_discipline(my_raw, st)
     match = new_match("League_2_league_MGR" if playtype == "mgr" else "League_2_league",
-                      match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1]),
+                      match_side(my_raw, teamid, user, _tactics(st)[1]),
                       # colors=True: the CPU club plays with the club / nation / grade bonuses its
                       # XI meets, the way my side does (it used to play with none at all)
                       match_side(cpu_raw, opp, colors=True))
@@ -3719,6 +3728,9 @@ def ep_l2_match(query, body, sim=False):
         mine_g, opp_g = (g["home"], g["away"]) if mine and mine["home"] == my_teamid(st) else (g["away"], g["home"])
         events = sim_events(match, mine_g, opp_g)
         match["result"] = sim_result(match, events, match["gamesettings"]["home"])  # the result screen after it
+        # The simulated match's result carries the same per-player `cards` as a played report,
+        # so a simulated round feeds the season's discipline state just like a real one.
+        store_league_discipline(st, match, match["result"])
         # then the reward screen: EXP and EP as after a played match (without it the screen stayed
         # empty and the way back to the Liga menu stopped there)
         match["reward"] = match_reward(st, match["result"], live=False)  # no tactic points for a simulation

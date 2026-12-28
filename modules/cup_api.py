@@ -17,7 +17,7 @@ import json
 import time
 
 from modules import hc  # http_config, resolved lazily (see modules/__init__.py)
-from modules.tournaments import (apply_cup_lineup, cup_or_tournament_meta, is_club_cup, lineup_tactic,
+from modules.tournaments import (apply_cup_discipline, apply_cup_lineup, cup_or_tournament_meta, is_club_cup, lineup_tactic,
                                  new_tournament_cup, tournament_config, tournament_cpu_boost,
                                  tournament_entry, tournament_meta, tournament_play_round,
                                  tournament_squad)
@@ -251,6 +251,7 @@ def ep_cup_match(cupid, query, body):
             # ep_match_squad): a fresh round otherwise starts from the generated 4-4-2 again. A
             # copy, because tournament_squad is cached and shared with the draw and the rounds.
             mine = copy.deepcopy(tournament_squad(entry, teamid))
+            apply_cup_discipline(mine, cup)
             apply_cup_lineup(mine, cup.get("lineup"))
             # Cup percentages apply at kickoff, not at the previous match's end, so an abandoned
             # match still recovers. Stamps are cleared here, so this cannot double-recover later.

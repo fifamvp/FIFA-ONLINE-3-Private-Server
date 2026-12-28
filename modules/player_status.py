@@ -320,6 +320,8 @@ def store_cup_fitness(cup, match, stats):
     my_side = ((match.get("side") or {}).get("left") or {}).get("team") or {}
     mine = _store_generated_fitness(cup.setdefault("fitness", {}), my_side,
                                     _played_by_spid(stats, match, mine=True))
+    from modules import tournaments
+    tournaments.store_cup_discipline(cup, match, stats)
     print("[match] persisted cup fitness: %d my card(s)" % mine, flush=True)
 
 
@@ -375,3 +377,6 @@ def store_match_fitness(st, match, stats, cup=None):
         saved += 1
     if saved:
         print("[match] persisted fitness for %d own card(s)" % saved, flush=True)
+    if league:
+        from modules import tournaments
+        tournaments.store_league_discipline(st, match, stats)

@@ -520,6 +520,149 @@ def check_strong_foot():
     assert gen_teams.fb_fits(rows[0], 3) and not gen_teams.fb_fits(rows[0], 7)
 
 
+def check_discipline():
+    """Yellow cards accumulate per match (max one per match), two accumulated yellows
+    or a red card suspend the next match, and clear_after wipes single yellows only."""
+    rules = {e["metaid"]: e.get("discipline") for e in tournaments.tournament_config()}
+    assert rules[10002]["clear_after"] == [{"phase": 1, "round": 1}]
+    assert rules[91001]["clear_after"] == [{"phase": 1, "round": 1}]
+    assert rules[91002]["clear_after"] == [{"phase": 0, "round": 2}, {"phase": 1, "round": 2}]
+    assert rules[310] is None
+
+    match = {"side": {"left": {"team": {"teamid": 1370}},
+                      "right": {"team": {"teamid": 1362}}}}
+    def report(rows):
+        return {"myTeam": "home", "home": {"players": [{"spid": s, "cards": c} for s, c in rows],
+                                          "substitutes": []}}
+    A, B, C, D = 79100001, 79100002, 79100003, 79100004
+
+    # Disabled rule is a no-op
+    off = {"discipline": {"rule": {}, "cards": {}, "cleared": []}}
+    assert tournaments.store_cup_discipline(off, match, report([(A, [1, 0])])) == {}
+
+    cup = {"discipline": {"rule": copy.deepcopy(rules[10002]), "cards": {}, "cleared": []}}
+    cards = cup["discipline"]["cards"]
+    tournaments.store_cup_discipline(cup, match, report([(A, [1, 0]), (B, [1, 0]), (C, [1, 0])]))
+    assert all(cards[str(s)]["yellow"] == 1 and cards[str(s)]["suspended"] == 0 for s in (A, B, C))
+    tournaments.store_cup_discipline(cup, match, report([(A, [1, 0]), (B, [0, 1]), (C, [2, 0]), (D, [1, 0])]))
+    assert cards[str(A)] == {"yellow": 0, "suspended": 1}  # 2 yellows in 2 matches
+    assert cards[str(B)] == {"yellow": 0, "suspended": 1}  # straight red
+    assert cards[str(C)] == {"yellow": 0, "suspended": 1}  # two yellows = red
+    assert cards[str(D)] == {"yellow": 1, "suspended": 0}
+    # A second caution in the same match is a red, not two accumulated yellows
+    tournaments.store_cup_discipline(cup, match, report([(D, [2, 0])]))
+    assert cards[str(D)] == {"yellow": 0, "suspended": 1}
+
+    # 2014 WC / 91001: no clear after the group stage or the round of 16; clear after QF
+    cards.clear()
+    cards.update({str(D): {"yellow": 1, "suspended": 0},
+                  str(A): {"yellow": 0, "suspended": 1}})
+    for r in range(3):
+        tournaments.advance_cup_discipline(cup, 0, r)
+    assert cards[str(D)]["yellow"] == 1
+    tournaments.advance_cup_discipline(cup, 1, 0)
+    assert cards[str(D)]["yellow"] == 1
+    cup["_suspended"] = [str(A)]
+    tournaments.advance_cup_discipline(cup, 1, 1)
+    assert cards[str(D)]["yellow"] == 0 and "1:1" in cup["discipline"]["cleared"]
+    assert cards[str(A)]["suspended"] == 0  # one served match consumed
+
+    # 48-team cup: clear after MD3 of the group stage and after the quarter-finals
+    cup2 = {"discipline": {"rule": copy.deepcopy(rules[91002]),
+                           "cards": {"1": {"yellow": 1, "suspended": 0}}, "cleared": []}}
+    c2 = cup2["discipline"]["cards"]
+    tournaments.advance_cup_discipline(cup2, 0, 0)
+    assert c2["1"]["yellow"] == 1
+    tournaments.advance_cup_discipline(cup2, 0, 2)
+    assert c2["1"]["yellow"] == 0 and "0:2" in cup2["discipline"]["cleared"]
+    c2["1"]["yellow"] = 1
+    tournaments.advance_cup_discipline(cup2, 1, 1)
+    assert c2["1"]["yellow"] == 1
+    tournaments.advance_cup_discipline(cup2, 1, 2)
+    assert c2["1"]["yellow"] == 0 and "1:2" in cup2["discipline"]["cleared"]
+
+    # Suspended cards are removed from a generated squad and their slots refilled
+    entry = next(e for e in tournaments.tournament_config() if e["metaid"] == 10002)
+    squad = copy.deepcopy(tournaments.tournament_squad(entry, 1370))
+    starter = next(str(s["spid"]) for s in squad["squad"]["positions"]
+                   if s["pos"] < hc.POS_SUB and s["pos"] != 0)
+    cup3 = {"discipline": {"rule": copy.deepcopy(rules[10002]),
+                           "cards": {starter: {"yellow": 0, "suspended": 1}}, "cleared": []}}
+    assert tournaments.apply_cup_discipline(squad, cup3) == 1
+    assert cup3["_suspended"] == [starter]
+    assert all(str(p["spid"]) != starter for p in squad["players"])
+    slots = squad["squad"]["positions"]
+    assert all(str(s["spid"]) != starter for s in slots)
+    assert sum(1 for s in slots if s["pos"] < hc.POS_SUB) == 11
+    assert len({str(s["spid"]) for s in slots}) == 18
+
+
+def check_league_discipline():
+    """Leagues accumulate cards for the whole season: 3 yellows by default, 4 in the CSL,
+    red / two yellows in one match suspend one round, and suspended cards are removed from
+    the kickoff squad copy (not from the saved club)."""
+    assert tournaments.league_discipline_rule(53)["yellow_limit"] == 3
+    assert tournaments.league_discipline_rule(2012)["yellow_limit"] == 4
+    assert tournaments.league_discipline_rule(53)["clear_after"] == []
+    assert tournaments.league_discipline_rule(2012)["clear_after"] == []
+
+    match = {"side": {"left": {"team": {"teamid": 241}},
+                      "right": {"team": {"teamid": 240}}},
+             "gamesettings": {"home": True}}
+    def report(rows):
+        return {"myTeam": "home", "home": {"players": [{"spid": s, "cards": c} for s, c in rows],
+                                          "substitutes": []}}
+    A, B, C = 88100001, 88100002, 88100003
+
+    st = {"league2": {"leagueid": 53, "discipline": {
+        "rule": tournaments.league_discipline_rule(53), "cards": {}, "cleared": []}}}
+    for _ in range(2):
+        tournaments.store_league_discipline(st, match, report([(A, [1, 0]), (B, [0, 1]), (C, [2, 0])]))
+    cards = st["league2"]["discipline"]["cards"]
+    assert cards[str(A)] == {"yellow": 2, "suspended": 0}
+    assert cards[str(B)] == {"yellow": 0, "suspended": 1}
+    assert cards[str(C)] == {"yellow": 0, "suspended": 1}
+    tournaments.store_league_discipline(st, match, report([(A, [1, 0])]))
+    assert cards[str(A)] == {"yellow": 0, "suspended": 1}
+    # no automatic clearing in a league, even across many rounds
+    for r in range(10):
+        tournaments.advance_league_discipline(st, r)
+    assert cards[str(A)]["yellow"] == 0 and all(cards[str(s)]["suspended"] == 1
+                                                for s in (A, B, C))  # no clear_after, no served round
+    st["league2"]["discipline"]["_suspended"] = [str(A), str(B), str(C)]
+    tournaments.advance_league_discipline(st, 10)
+    assert all(cards[str(s)]["suspended"] == 0 for s in (A, B, C))
+    assert st["league2"]["discipline"]["cleared"] == []
+
+    # CSL: 4 yellows needed
+    csl = {"league2": {"leagueid": 2012, "discipline": {
+        "rule": tournaments.league_discipline_rule(2012), "cards": {}, "cleared": []}}}
+    for _ in range(3):
+        tournaments.store_league_discipline(csl, match, report([(A, [1, 0])]))
+    assert csl["league2"]["discipline"]["cards"][str(A)] == {"yellow": 3, "suspended": 0}
+    tournaments.store_league_discipline(csl, match, report([(A, [1, 0])]))
+    assert csl["league2"]["discipline"]["cards"][str(A)] == {"yellow": 0, "suspended": 1}
+
+    # Suspended card is removed from a copy of a stored club, and no clear_after wipes it
+    raw = {"players": [{"_id": "i1", "spid": A}, {"_id": "i2", "spid": B},
+                       {"_id": "i3", "spid": C}, {"_id": "i4", "spid": 88100004}],
+           "squad": {"positions": [{"id": "i1", "spid": A, "pos": 0},
+                                   {"id": "i2", "spid": B, "pos": 1},
+                                   {"id": "i3", "spid": C, "pos": 2}]}}
+    saved = copy.deepcopy(raw)
+    ban = {"league2": {"leagueid": 53, "discipline": {
+        "rule": tournaments.league_discipline_rule(53),
+        "cards": {"88100001": {"yellow": 1, "suspended": 1}}, "cleared": []}}}
+    assert tournaments.apply_league_discipline(raw, ban) == 1
+    assert ban["league2"]["discipline"]["_suspended"] == [str(A)]
+    assert [p["_id"] for p in raw["players"]] == ["i2", "i3", "i4"]
+    assert [s["id"] for s in raw["squad"]["positions"]] == ["i2", "i3"]
+    assert saved["players"][0]["spid"] == A  # original untouched
+    tournaments.advance_league_discipline(ban, 0)
+    assert ban["league2"]["discipline"]["cards"][str(A)]["suspended"] == 0
+    assert ban["league2"]["discipline"]["cards"][str(A)]["yellow"] == 1  # no clearing
+
+
 def check_lineup():
     entry = tournaments.tournament_config()[0]
     mine = tournaments.tournament_teamids(entry)[0]
@@ -1207,6 +1350,8 @@ def main():
     run("captain & kickers", check_set_pieces)
     run("jerseys", check_jerseys)
     run("strong foot", check_strong_foot)
+    run("discipline", check_discipline)
+    run("league discipline", check_league_discipline)
     run("squads", check_squads)
     run("squads layers", check_squads_layers)
     run("squads delta", check_squads_delta)
