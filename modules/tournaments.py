@@ -677,10 +677,21 @@ def _best(rows, used, pos):
              {s: r for s, r in free.items() if (r["preferredposition1"] == 0) == (pos == 0)}, free)
     for pool in tiers:
         if pool:
-            return max(pool, key=lambda s: (
+            best = max(pool, key=lambda s: (
                 gen_teams.slot_rating(pool[s], pos)
                 + gen_teams.FIT_BONUS * (pool[s]["preferredposition1"] in gen_teams.FITS.get(pos, ())),
                 pool[s]["overallrating"]))
+            # Same full-back foot preference as gen_teams.team's XI: keep the natural flank
+            # unless the inverted card's OVR leads by FOOT_OVR_GAP or more.
+            if pos in gen_teams.FB_SLOTS and not gen_teams.natural_foot(pool[best], pos):
+                foot = max((s for s, r in pool.items()
+                            if gen_teams.fb_fits(r, pos) and gen_teams.natural_foot(r, pos)),
+                           key=lambda s: (pool[s]["overallrating"], gen_teams.slot_rating(pool[s], pos)),
+                           default=None)
+                if foot is not None and \
+                        pool[best]["overallrating"] - pool[foot]["overallrating"] < gen_teams.FOOT_OVR_GAP:
+                    return foot
+            return best
     return None
 
 
@@ -872,31 +883,26 @@ def apply_lineup(team, entry, teamid):
                 roster.append(spid)
             team["players"] = [ensure(spid) for spid in roster]
         sq = team["squad"]
-        # Shirt numbers: the configured ones first, then the lowest free 1..99 for whoever is left.
-        # gen_teams numbers its own XI 1..11 and the bench 12+, so a configured XI next to it
-        # collided (two 7s) unless every single slot were configured.
-        explicit = {}
+        # Shirt numbers: explicit squads.json numbers win; everyone else follows gen_teams'
+        # positional rule (1 GK, 2/3 FB, 4/5 CB, 6/8 CM, 7/11 wingers, 9/10 forwards).
+        explicit, used_nums = {}, set()
         for ref, n in (cfg.get("numbers") or {}).items():
             spid = pick(ref)
             if spid is None:
                 continue
-            if spid in explicit or not isinstance(n, int) or not 0 < n < 100:
+            if spid in explicit or not isinstance(n, int) or not 0 < n < 100 or n in used_nums:
                 print(f"squads.json: {teamid}: bad number {n!r} for {ref!r}", flush=True)
                 continue
             explicit[spid] = n
-        used, spare = set(), []
-        for spid in (roster or [str(p["spid"]) for p in sq.get("positions") or ()]):
-            n = explicit.get(spid)
-            if n is not None and n not in used:
-                used.add(n)
-                if spid in by_spid:
-                    by_spid[spid]["jersey"] = n
-            else:
-                spare.append(spid)
-        free = [n for n in range(1, 100) if n not in used]
-        # the top of 1..23 first: a filler for a missing striker must not end up wearing 1
-        free = sorted((n for n in free if n <= 23), reverse=True) + [n for n in free if n > 23]
-        for spid, n in zip(spare, free):
+            used_nums.add(n)
+        positions = sq.get("positions") or ()
+        entries = [(str(p["spid"]), p.get("pos", hc.POS_SUB)) for p in positions
+                   if p.get("pos", hc.POS_SUB) < hc.POS_SUB and str(p["spid"]) in rows]
+        entries += [(str(p["spid"]), rows[str(p["spid"])]["preferredposition1"]) for p in positions
+                    if p.get("pos", hc.POS_SUB) >= hc.POS_SUB and str(p["spid"]) in rows]
+        entries += [(str(spid), rows[str(spid)]["preferredposition1"]) for spid in (roster or ())
+                    if str(spid) in rows]
+        for spid, n in gen_teams.assign_jerseys(entries, explicit).items():
             if spid in by_spid:
                 by_spid[spid]["jersey"] = n
         xi_ids = {str(p["spid"]) for p in sq.get("positions") or () if p.get("pos", hc.POS_SUB) < hc.POS_SUB}

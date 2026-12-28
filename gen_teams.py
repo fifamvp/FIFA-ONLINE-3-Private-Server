@@ -706,6 +706,88 @@ LEADERSHIP_BIT = 1 << 10
 # and wide midfielders/wingers (RM/RW, LM/LW).
 RIGHT_FB, RIGHT_WIDE = {2, 3}, {12, 23}
 LEFT_FB, LEFT_WIDE = {7, 8}, {16, 27}
+# fifadb.players.preferredfoot: 1 = right, 2 = left. Full-backs on their natural flank are
+# preferred: an inverted full-back only starts the opposite side when his OVR beats the best
+# natural-footed alternative by FOOT_OVR_GAP or more (e.g. a left-footed LB at RWB).
+FOOT_RIGHT, FOOT_LEFT = 1, 2
+FB_SLOTS = {2, 3, 7, 8}  # RB / RWB / LB / LWB
+FB_POS = {2: {2, 3}, 3: {3, 2}, 7: {7, 8}, 8: {8, 7}}
+FOOT_OVR_GAP = 5
+
+
+def natural_foot(row, pos):
+    """Whether a card's preferred foot matches a full-back slot's flank (other slots: True)."""
+    if pos not in FB_SLOTS:
+        return True
+    try:
+        foot = int(row["preferredfoot"] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return True
+    return foot == (FOOT_RIGHT if pos in (2, 3) else FOOT_LEFT)
+
+
+def fb_fits(row, pos):
+    """Whether a card can play a full-back slot through ANY preferredposition1..4."""
+    return any(int(row[f"preferredposition{k}"] or -1) in FB_POS.get(pos, ())
+               for k in (1, 2, 3, 4))
+
+
+def enforce_strong_foot(rows, pick, at=None):
+    """In `pick` ({slot: row index}), replace an inverted full-back by the best unassigned
+    natural-footed candidate unless the inverted card's OVR leads by FOOT_OVR_GAP or more.
+    The global slot-rating greedy alone can put a left-footed LB at RWB when no right-footed
+    full-back outrates him at that slot."""
+    at = at or slot_rating
+    for pos in sorted(FB_SLOTS):
+        i = pick.get(pos)
+        if i is None or natural_foot(rows[i], pos):
+            continue
+        taken = set(pick.values())
+        cands = [j for j, r in enumerate(rows)
+                 if j not in taken and fb_fits(r, pos) and natural_foot(r, pos)]
+        if not cands:
+            continue
+        best = max(cands, key=lambda j: (int(rows[j]["overallrating"]), at(rows[j], pos)))
+        if int(rows[i]["overallrating"]) - int(rows[best]["overallrating"]) < FOOT_OVR_GAP:
+            pick[pos] = best
+    return pick
+
+# Shirt numbers by Enums.PLAYERPOSITION: classic first choice, then positional alternates.
+# 1 GK, 2/3 full-backs, 4/5 centre-backs, 6/8 midfielders, 7/11 wide, 9/10 forwards.
+# A starter takes the first free number of his position; the rest of the roster follows, so
+# every side keeps familiar numbers instead of numbering players by formation slot order.
+POS_JERSEYS = {
+    0:  (1, 12, 13, 22, 23),                # GK
+    1:  (5, 4, 14, 15),                     # SW
+    2:  (2, 12, 22), 3: (2, 12, 22),        # RB / RWB
+    4:  (4, 5, 14, 15), 5: (5, 4, 14, 15), 6: (5, 4, 15, 14),  # RCB / CB / LCB
+    7:  (3, 13, 23), 8: (3, 13, 23),        # LB / LWB
+    9:  (6, 16, 21), 10: (6, 16, 21), 11: (6, 16, 21),          # CDM / DM
+    12: (7, 17), 23: (7, 17),               # RM / RW
+    13: (8, 6, 18, 20), 14: (8, 6, 18, 20), 15: (8, 6, 18, 20), # RCM / CM / LCM
+    16: (11, 21), 27: (11, 21),             # LM / LW
+    17: (10, 20, 22), 18: (10, 20, 22), 19: (10, 20, 22),       # CAM
+    20: (9, 19, 20), 21: (9, 19, 20), 22: (9, 19, 20),          # ST / CF
+    24: (9, 19, 20), 25: (9, 19, 20), 26: (10, 20, 22),         # RS / LS
+}
+
+
+def assign_jerseys(entries, explicit=None):
+    """1..99 shirt numbers for `entries` = [(spid, pos), ...] in priority order (starters first).
+    Each player takes the first free number of his position's POS_JERSEYS list, falling back to
+    the lowest unused number; `explicit` = {spid: number} (from squads.json) wins and reserves
+    its number first, so a configured lineup overrides only the players it actually names."""
+    taken = {int(n) for n in (explicit or {}).values() if 0 < int(n) < 100}
+    out = {spid: int(n) for spid, n in (explicit or {}).items() if 0 < int(n) < 100}
+    for spid, pos in entries:
+        if spid in out:
+            continue
+        n = next((x for x in POS_JERSEYS.get(pos, ()) if x not in taken), None)
+        if n is None:
+            n = next((x for x in range(1, 100) if x not in taken), 99)
+        taken.add(n)
+        out[spid] = n
+    return out
 
 
 def _corner_side_bonus(pos, corner):
@@ -1056,17 +1138,21 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
                              if (pos == 0) == (r["preferredposition1"] == 0)), reverse=True):
         if pos not in pick and i not in pick.values():
             pick[pos] = i
+    pick = enforce_strong_foot(rows, pick, at)
     for pos, _, _ in slots:
         if pos not in pick:
             pick[pos] = max((i for i in range(len(rows)) if i not in pick.values()), key=lambda i: at(rows[i], pos))
     positions = [{"spid": rows[pick[pos]]["spid"], "pos": pos, "starting": [*participation(rows[pick[pos]]), x, y]}
                  for pos, x, y in slots]
-    # shirt numbers in slot order (MenuScreen kicker data reads player.jersey; 0 = no number): the
-    # keeper 1, then 2..11, which cannot collide whatever the shape is
-    numbers = {p["spid"]: i + 1 for i, p in enumerate(positions)}
-    subs = iter(range(12, 99))
+    # Shirt numbers by position (MenuScreen kicker data reads player.jersey; 0 = no number):
+    # XI in slot order first, then the role-shaped bench, then the rest of the roster.
+    bench = bench_rows(rows, set(pick.values()))
+    order = [(p["spid"], p["pos"]) for p in positions]
+    order += [(rows[i]["spid"], rows[i]["preferredposition1"]) for i in bench]
+    order += [(r["spid"], r["preferredposition1"]) for r in rows]
+    numbers = assign_jerseys(order)
     players = [{"spid": r["spid"], "expandme": "player", "price": r["overallrating"],
-                "jersey": numbers.get(r["spid"]) or next(subs),
+                "jersey": numbers[r["spid"]],
                 "jerseyname": jersey_name(c, r["playerid"], r["spid"])}
                for r in rows]
     # kickers is an Array indexed by Enums.KICKER_TYPES (leftcorner, rightcorner, freekick,
@@ -1107,7 +1193,7 @@ def team(c, teamid, sources=None, national=None, min_players=SELECTABLE, min_lin
     # The bench is appended last so ovr/line/teamgrade above stay the XI's numbers. An explicit
     # SUB slot keeps the client from re-filling the bench with the next seven cards by rating;
     # a configured squads.json lineup overwrites the whole positions list with its own bench.
-    positions += [{"spid": rows[i]["spid"], "pos": hc.POS_SUB} for i in bench_rows(rows, set(pick.values()))]
+    positions += [{"spid": rows[i]["spid"], "pos": hc.POS_SUB} for i in bench]
     return {"teamid": teamid, "summary": summary,
             "team": {"teamid": teamid, "squad": squad, "players": players, "formations": formations}}
 

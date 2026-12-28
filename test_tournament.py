@@ -477,6 +477,49 @@ def check_set_pieces():
     assert (kick[2], kick[4], kick[3]) == (1006, 1008, 1010), kick
 
 
+def check_jerseys():
+    """Positional shirt numbers, with explicit squads.json numbers taking precedence."""
+    xi = [("gk", 0), ("rb", 2), ("rcb", 4), ("lcb", 6), ("lb", 7), ("cdm", 9),
+          ("cm", 13), ("rm", 12), ("lm", 16), ("rs", 24), ("st", 20)]
+    got = gen_teams.assign_jerseys(xi)
+    assert [got[p] for p, _ in xi[:10]] == [1, 2, 4, 5, 3, 6, 8, 7, 11, 9], got
+    assert got["gk"] == 1 and len(set(got.values())) == 11
+    over = gen_teams.assign_jerseys(xi, {"gk": 22, "st": 10})
+    assert over["gk"] == 22 and over["st"] == 10 and 22 not in [v for k, v in over.items() if k != "gk"]
+    # 23-man (World Cup) and 26-man (super World Cup) rosters fill 1..N without gaps.
+    positions = [pos for _, pos in xi]
+    for size in (23, 26):
+        squad = xi + [("extra%d" % i, positions[i % len(positions)])
+                      for i in range(size - len(xi))]
+        js = gen_teams.assign_jerseys(squad)
+        assert sorted(js.values()) == list(range(1, size + 1)), (size, js)
+
+
+def check_strong_foot():
+    """Full-backs keep their natural foot unless an inverted card leads by 5+ OVR."""
+    def row(pid, foot, ovr, p1, p2=-1):
+        d = {k: 0 for k in hc.STAT_COLS}
+        d.update(spid=pid, overallrating=ovr, preferredfoot=foot,
+                 preferredposition1=p1, preferredposition2=p2,
+                 preferredposition3=-1, preferredposition4=-1)
+        return d
+
+    # RWB: left-footed LB (96) vs right-footed RWB/CDM (94, gap 2 < 5) -> prefer natural foot
+    rows = [row(1, 2, 96, 7), row(2, 1, 94, 10, 3)]
+    assert gen_teams.enforce_strong_foot(rows, {3: 0})[3] == 1
+    # RWB: gap 6 >= 5 -> the inverted higher-rated card stays
+    rows = [row(1, 2, 96, 7), row(2, 1, 90, 3)]
+    assert gen_teams.enforce_strong_foot(rows, {3: 0})[3] == 0
+    # LB: right-footed RB (94) vs left-footed LB (90, gap 4 < 5) -> prefer natural foot
+    rows = [row(1, 1, 94, 3), row(2, 2, 90, 7)]
+    assert gen_teams.enforce_strong_foot(rows, {7: 0})[7] == 1
+    # Already natural, or no alternative -> untouched
+    rows = [row(1, 1, 90, 3)]
+    assert gen_teams.enforce_strong_foot(rows, {3: 0})[3] == 0
+    assert gen_teams.natural_foot(rows[0], 2) and not gen_teams.natural_foot(rows[0], 7)
+    assert gen_teams.fb_fits(rows[0], 3) and not gen_teams.fb_fits(rows[0], 7)
+
+
 def check_lineup():
     entry = tournaments.tournament_config()[0]
     mine = tournaments.tournament_teamids(entry)[0]
@@ -1162,6 +1205,8 @@ def main():
     run("club cup", check_club_cup)
     run("lineup", check_lineup)
     run("captain & kickers", check_set_pieces)
+    run("jerseys", check_jerseys)
+    run("strong foot", check_strong_foot)
     run("squads", check_squads)
     run("squads layers", check_squads_layers)
     run("squads delta", check_squads_delta)
