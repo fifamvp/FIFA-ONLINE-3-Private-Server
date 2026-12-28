@@ -41,13 +41,39 @@ def ep_cup_list(query, body):
     return hc._json(sorted(metas, key=cup_list_sort_key))
 
 
+def _cup_records(row):
+    """The per-AI-level `records` array of a recordsbymetaid row (one entry per level).
+
+    CupProxy.getCupRecodeCount() sums `wins` / `challenges` over it, and
+    CupCreationDifficultySelectionScene.setSelectedDifficultyButton() (configUI when the cup
+    creation screen opens) reads `records.length` / `records[i].wins`. Rows saved before
+    `records` existed only had the summary `wins: [0..0]`; on a first win `firstwinat` was
+    written without `records`, so opening that meta's tile again threw TypeError #1010 at
+    `undefined.length`. Seed a missing `records` from the legacy per-level `wins` array."""
+    recs = row.get("records")
+    legacy = not isinstance(recs, list)
+    out = []
+    wins = row.get("wins") or []
+    for i in range(hc.CUP_LEVELS):
+        old = recs[i] if (not legacy and i < len(recs)) else None
+        rec = dict(old) if isinstance(old, dict) else {}
+        rec.setdefault("wins", 0)
+        rec.setdefault("challenges", 0)
+        if legacy and i < len(wins) and int(wins[i] or 0) > int(rec["wins"] or 0):
+            rec["wins"] = int(wins[i])
+        out.append(rec)
+    row["records"] = out
+    return out
+
+
 def cup_record_by_meta(r, meta):
     """Find or create the per-meta row of coach.record.cup.recordsbymetaid.
 
     CupRecordPveTabPage uses recordsbymetaid.length for 《参赛种类》 and only draws a trophy tile
     when firstwinat is set and quality > 0; CupRecordTileItemRenderer reads trophy, cupname,
     quality, difficulty, wins (5 AI levels) and firstwinat. Entries without a win still count
-    toward 参赛种类 but must not carry firstwinat."""
+    toward 参赛种类 but must not carry firstwinat. Every row also carries `records`, the
+    per-difficulty array the cup creation difficulty picker reads (see _cup_records)."""
     rows = r.setdefault("recordsbymetaid", [])
     metaid = int(meta.get("metaid") or 0)
     row = next((x for x in rows if int(x.get("metaid") or 0) == metaid), None)
@@ -56,6 +82,7 @@ def cup_record_by_meta(r, meta):
                "trophy": meta.get("trophy"), "quality": meta.get("quality"),
                "difficulty": meta.get("difficulty", 0), "wins": [0] * hc.CUP_LEVELS}
         rows.append(row)
+    _cup_records(row)  # new row gets the 5-level array; old rows are migrated/kept intact
     return row
 
 
@@ -120,7 +147,9 @@ def ep_cup_new(query, body):
         st.setdefault("cups", {})[cup["_id"]] = cup
         r = hc.coach_record(hc.my_coach(st), "cup")
         r["totalchallenges"] = r.get("totalchallenges", 0) + 1
-        cup_record_by_meta(r, meta)
+        row = cup_record_by_meta(r, meta)
+        lvl = min(hc.CUP_LEVELS - 1, max(0, int(cup.get("difficulty") or 0)))
+        row["records"][lvl]["challenges"] += 1
         hc._save(st)
     return hc._json({"result": True, "resources":
                      cup_resources(cup) + hc.coach_me_resources(st, hc._default_slot(st))})
@@ -188,6 +217,7 @@ def ep_cup_leave(cupid, query, body):
             if meta is not None:
                 row = cup_record_by_meta(r, meta)
                 row.setdefault("wins", [0] * hc.CUP_LEVELS)[lvl] += 1
+                _cup_records(row)[lvl]["wins"] += 1
                 row["difficulty"] = max(int(row.get("difficulty") or 0), lvl)
                 if not row.get("firstwinat"):
                     row["firstwinat"] = hc.w3c(time.time())
@@ -301,9 +331,13 @@ def ep_cup_record(query, body):
     `resource` is /cup/record and body._id is my coach id."""
     st = hc._state(); coach = hc.my_coach(st)
     r = coach.get("record", {}).get("cup", {})
+    rows = r.get("recordsbymetaid", [])
+    for row in rows:  # rows saved before records[] existed still need the picker's array
+        if isinstance(row, dict):
+            _cup_records(row)
     return hc._json({"result": True,
                      "resources": [{"resource": "/cup/record", "uri": "/cup/record",
                                     "body": {"_id": coach["_id"],
-                                             "recordsbymetaid": r.get("recordsbymetaid", []),
+                                             "recordsbymetaid": rows,
                                              **{k: r.get(k, 0) for k in ("totalchallenges", "totalwins",
                                                                          "totalprize")}}}]})
