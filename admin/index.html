@@ -148,7 +148,7 @@
   .gs-card { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; }
   .gs-card > label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
   .gs-card input[type=text], .gs-card select, .gs-level input[type=text], .gs-level select,
-  .gs-range-grid input[type=text] { width: min(280px, 100%); font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+  .gs-range-grid input[type=text], .gs-matrix-grid input[type=text] { width: min(280px, 100%); font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
   .gs-card input[type=checkbox] { width: 18px; height: 18px; }
   .gs-note { color: var(--mute); font-size: 12px; line-height: 1.5; margin-top: 6px; }
   .gs-block { border: 1px solid var(--line); border-radius: var(--radius); background: #16243066; padding: 12px 14px; margin-bottom: 12px; }
@@ -167,6 +167,10 @@
   .gs-range-label { color: var(--mute); font-size: 12px; white-space: nowrap; }
   .gs-range-head { text-align: center; font-weight: 600; }
   .gs-range-head .gs-note { text-align: center; margin-top: 2px; }
+  .gs-matrix-grid { display: grid; gap: 6px 8px; align-items: center; overflow-x: auto; margin-top: 8px; }
+  .gs-matrix-grid input[type=text] { width: 100%; text-align: center; }
+  .gs-matrix-head { text-align: center; font-weight: 600; font-size: 12px; white-space: nowrap; }
+  .gs-matrix-label { color: var(--mute); font-size: 12px; white-space: nowrap; text-align: right; padding-right: 6px; }
   #gsTabs { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: var(--radius);
             background: #172430; overflow: hidden; }
   #gsTabs button { border-right: 1px solid var(--line); }
@@ -1105,7 +1109,7 @@ const GS_KINDS = {
   CPU_STAMINA_MIN: "float", CPU_STAMINA_MAX: "float",
   CONDITION_GRADE_WEIGHTS: "weights", CONDITION_GRADE_FIXED: "optint",
   PLAYER_SUB_EXP_FACTOR: "float", PLAYER_RATING_BASE: "float",
-  ENHANCE_RATE: "levels", ES_BOOST: "float", ES_RESTORE: "int", START_EP: "int",
+  ENHANCE_RATE: "matrix", ES_BOOST: "float", ES_RESTORE: "int", START_EP: "int",
 };
 const GS_HALF_LENGTHS = [20, 30, 40, 50, 60];  // 4/6/8/10/12 minutes (value / 5)
 const GS_CONDITION_GRADES = [5, 2, 0, -2, -5];
@@ -1223,11 +1227,40 @@ function gsRangeHtml(key, d) {
     + `</div>`;
   return `<section class="gs-block"><h3>${esc(t("gs_lbl_" + key))}</h3>${grid}</section>`;
 }
+function gsMatrixHtml(key, d) {
+  const def = Array.isArray(d.defaults[key]) ? d.defaults[key] : [];
+  const raw = d.values[key];
+  const cur = Array.isArray(raw) && raw.length === def.length
+    && typeof raw[0] === "number" ? raw : def;
+  const cols = 9;
+  const head = `<div></div>` + Array.from({length: cols}, (_, c) =>
+    `<div class="gs-matrix-head">${esc(t("gs_col_material", c + 1))}</div>`).join("");
+  const rows = def.map((defRow, tg) => {
+    // Row 0 (+0 -> +1) has one value; row +tg has tg legal material pairs +1..+tg.
+    const n = tg === 0 ? 1 : tg;
+    const defVal = m => tg === 0 ? defRow : defRow[m - 1];
+    const curVal = m => tg === 0 ? cur[tg]
+      : (Array.isArray(cur[tg]) && cur[tg][m - 1] !== undefined ? cur[tg][m - 1] : defVal(m));
+    let cells = "";
+    for (let m = 1; m <= n; m++) {
+      const pair = tg === 0 ? t("gs_lvl_enhance", 0, 1) : `${m}+${tg}`;
+      cells += gsFieldInput(key, "text", curVal(m),
+        ` data-level="${tg}" data-material="${m}" title="${esc(pair)} — ${esc(t("gs_default", gsText(defVal(m))))}"`);
+    }
+    for (let c = n + 1; c <= cols; c++) cells += `<div></div>`;
+    return `<div class="gs-matrix-label">${esc(t("gs_lvl_enhance", tg, tg + 1))}</div>` + cells;
+  }).join("");
+  return `<section class="gs-block"><h3>${esc(t("gs_lbl_" + key))}</h3>`
+    + `<div class="gs-note">${esc(t("gs_enhance_matrix_hint"))}</div>`
+    + `<div class="gs-matrix-grid" style="grid-template-columns: 140px repeat(${cols}, minmax(72px, 1fr))">`
+    + head + rows + `</div></section>`;
+}
 function gsFieldHtml(key, d) {
   const kind = GS_KINDS[key];
   if (kind === "levels") return gsLevelsHtml(key, d, "gs_lvl_enhance", false);
   if (kind === "weights") return gsLevelsHtml(key, d, "gs_lvl_condition", true);
   if (kind === "range") return gsRangeHtml(key, d);
+  if (kind === "matrix") return gsMatrixHtml(key, d);
   return gsSimpleHtml(key, d);
 }
 function renderGs(d) {
@@ -1249,6 +1282,21 @@ function renderGs(d) {
   }));
 }
 function gsCollect(key, kind) {
+  if (kind === "matrix") {
+    const rows = [];
+    for (let tg = 0; tg <= 9; tg++) {
+      const n = tg === 0 ? 1 : tg;
+      const read = mg => {
+        const el = $(`[data-gs="${key}"][data-level="${tg}"][data-material="${mg}"]`, $("#gsPanes"));
+        if (!el) throw new Error(t("e_gs_value", key));
+        const v = gsNum(el.value.trim(), key, false);
+        if (v < 0 || v > 1) throw new Error(t("e_gs_value", key));
+        return v;
+      };
+      rows.push(tg === 0 ? read(1) : Array.from({length: n}, (_, i) => read(i + 1)));
+    }
+    return rows;
+  }
   if (kind === "levels") {
     return $$(`[data-gs="${key}"][data-level]`, $("#gsPanes"))
       .sort((a, b) => Number(a.dataset.level) - Number(b.dataset.level))

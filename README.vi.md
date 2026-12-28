@@ -70,31 +70,16 @@ Item saya, Gudang bên dưới là tên màn hình trong game, được giữ ng
   Barcelona mặc định của game).
 - Sửa crash: popup thông báo lúc khởi động (URL web trống), hướng dẫn giải đấu Beginner's Guide (thiếu
   script).
-- **Tỉ lệ nâng cấp**: tỉ lệ cơ bản theo cấp đích, nhân với nhãn "Rasio bonus keberhasilan" mà tab Upgrade
-  hiện theo cấp của thẻ nguyên liệu (Kosong x1, Low x1.1, Normal x1.25, High x1.5). Nâng cấp thất bại từ
-  +5 trở lên bị tụt một cấp.
+- **Nâng cấp**: quy tắc, bảng tỉ lệ, Upgrade 2.5 và thưởng đội hình xem tại
+  [docs/强化.md](../../docs/强化.md).
 - **Gói Top 200**: các gói thêm giờ cho 200 thẻ tốt nhất của mùa đó ("17 Top 200", "07 Top 200", …);
   **All Season Top 300 +8** cho thẻ mùa bất kỳ có chỉ số từ 81 trở lên.
-- **Nâng cấp bằng thẻ +0** (issue #5): thẻ +0 của chính CLB giữ cấp thẻ đích ở 100% (+4 dùng +0 vẫn là +4)
-  và thẻ +10 cũng dùng được; thẻ được giữ lại rời Tim Cadangan khi nó thế chỗ trong đội hình của thẻ bị dùng.
-- **Upgrade 2.5** (màn hình Upgrade mới hơn của client, `features...enhancement.v2_5`):
-  - **điểm nâng cấp**: nâng cấp thất bại cho điểm; "Gunakan poin" dùng điểm để được +10%; mua thêm miễn phí
-    ở Shop > Paket (Upgrade Point 100 / 500 / 1.000);
-  - **vật phẩm tăng tỉ lệ** Enhancement Boost Gold / Silver / Bronze (+15 / +10 / +5%), miễn phí ở
-    Shop > Dapat dikonsumsi;
-  - **sự kiện nâng cấp** vĩnh viễn (+10% cho cấp đích +1…+9, `GET /events`);
-  - "Coba pengembalian lagi" lấy lại cấp bị mất do thất bại, bằng điểm.
 - **Tukar v2** (`trade2`): giao dịch được đánh giá theo giá trị (TP) qua 15 mức, mỗi mức có cấp đề nghị tối
   đa; tab hiện HLV khác "hôm qua" nhận được gì ở mức đó; thẻ mùa huyền thoại tính 1.5 lần; không giới hạn
   theo ngày hay giá trị. Tukar Scout vẫn dùng song song.
 - **Tukar Scout**: hai tuyển trạch viên khác của client, Scout Khusus (sự kiện; nhiệm vụ mùa huyền thoại) và
   VVIP Scout (đề nghị tốt nhất; nhiệm vụ 1 tỉ EP). Bỏ Scout Amatir để danh sách vừa 5 dòng (trước đây khi
   danh sách cuộn được, nhiệm vụ hoàn thành lại sáng thẻ của tuyển trạch viên khác hoặc không sáng gì).
-- **Thưởng đội hình theo cấp nâng** ("Upgraded Team" trong client): cầu thủ đá chính cấp +2, +5 hoặc +8 trở
-  lên; 5-6 / 7-8 / 9-11 người cho +1 / +2 / +3, +2 / +3 / +4 và +3 / +4 / +5 OVR. Loại một cấp ("+3 club" …
-  "+10 Golden summit") cần cả 11 người đá chính ở cấp đó hoặc cao hơn: +4 (club +3/+4), +5 (silver +5…+7),
-  +6 (Golden passion +8/+9), +7 (Golden summit +10). Cầu thủ nhận thưởng cấp nâng tốt nhất cộng thêm vào
-  thưởng CLB / quốc gia / mùa tốt nhất.
 - **Mọi team color có tên trong client** (hiện có 188):
   - 27 CLB (Real Madrid … Jeonbuk): các mức của Single team cộng thưởng riêng của CLB lấy từ tooltip trong
     game, vd. Barcelona MF agility +3;

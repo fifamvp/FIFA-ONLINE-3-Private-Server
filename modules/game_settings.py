@@ -43,6 +43,59 @@ def _float_tuple(v):
     return tuple(float(x) for x in v)
 
 
+# Upgrade odds, indexed by the target's current grade +0..+9 (same index as the
+# legacy 11-element 1D list, whose first entry is +0 -> +1):
+#   [0]    a single float for +0 -> +1
+#   [tg]   a tg-element tuple for +tg -> +(tg+1), one rate per legal material
+#          grade +1..+tg ("mg+tg", e.g. row 9 = 1+9, 2+9, ..., 9+9).
+# A +10 target cannot take a +1..+9 material, so the old [10] (0) is unused.
+# Each cell IS the final base chance (no separate material-grade multiplier):
+# defaults interpolate linearly between the row's lowest rate (material +1,
+# the legacy rate for that target grade) and its highest rate (material +tg).
+_ENHANCE_OLD_1D = (1.0, 1.0, 0.81, 0.64, 0.50, 0.26, 0.15, 0.07, 0.04, 0.02, 0)
+_ENHANCE_DEFAULT = (
+    1.0,
+    (0.95,),
+    (0.81, 0.9),
+    (0.64, 0.745, 0.85),
+    (0.5, 0.593333, 0.686667, 0.78),
+    (0.26, 0.36, 0.46, 0.56, 0.66),
+    (0.15, 0.236, 0.322, 0.408, 0.494, 0.58),
+    (0.07, 0.133333, 0.196667, 0.26, 0.323333, 0.386667, 0.45),
+    (0.04, 0.081429, 0.122857, 0.164286, 0.205714, 0.247143, 0.288571, 0.33),
+    (0.02, 0.04875, 0.0775, 0.10625, 0.135, 0.16375, 0.1925, 0.22125, 0.25),
+)
+
+
+def _enhance_rate_matrix(v):
+    """Validate the 10-row stepped rate table; also accept the legacy 11-float list."""
+    if isinstance(v, (list, tuple)) and not any(isinstance(x, (list, tuple)) for x in v):
+        if len(v) != 11:
+            raise ValueError("legacy ENHANCE_RATE must have 11 values (target +0..+10)")
+        rows = [v[0]] + [[v[tg]] * tg for tg in range(1, 10)]
+    elif isinstance(v, (list, tuple)) and len(v) == 10:
+        rows = v
+    else:
+        raise ValueError("expected 10 rows (target +0..+9; row 0 a float, row +tg has tg rates)")
+    if isinstance(rows[0], bool) or not isinstance(rows[0], (int, float)):
+        raise ValueError("row +0 must be a single rate")
+    out = [float(rows[0])]
+    if not 0.0 <= out[0] <= 1.0:
+        raise ValueError(f"rate {out[0]} out of [0, 1]")
+    for tg in range(1, 10):
+        row = rows[tg]
+        if not isinstance(row, (list, tuple)) or len(row) != tg:
+            raise ValueError(f"row +{tg} must have {tg} rates (material +1..+{tg})")
+        vals = []
+        for x in row:
+            r = float(x)
+            if not 0.0 <= r <= 1.0:
+                raise ValueError(f"rate {r} out of [0, 1]")
+            vals.append(r)
+        out.append(tuple(vals))
+    return tuple(out)
+
+
 def _int_tuple_dict(v):
     """{"2": [1,3]} -> {2: (1,3)} (injury rest ranges)."""
     return {int(k): tuple(int(x) for x in vv) for k, vv in v.items()}
@@ -74,7 +127,7 @@ _SCHEMA = {
     "CONDITION_GRADE_FIXED": (_opt_int, None),
     "PLAYER_SUB_EXP_FACTOR": (_float, 0.5),
     "PLAYER_RATING_BASE": (_float, 5.0),
-    "ENHANCE_RATE": (_float_tuple, (1.0, 1.0, 0.81, 0.64, 0.50, 0.26, 0.15, 0.07, 0.04, 0.02, 0)),
+    "ENHANCE_RATE": (_enhance_rate_matrix, _ENHANCE_DEFAULT),
     "ES_BOOST": (_float, 0.10),
     "ES_RESTORE": (_int, 3),
     "START_EP": (_int, 10000000000),

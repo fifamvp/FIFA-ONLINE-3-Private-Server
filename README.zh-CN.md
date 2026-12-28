@@ -54,30 +54,14 @@
 - 比赛设置界面中的**球衣选择**（每方主场 / 客场）会用于比赛。
 - **选择经理**界面显示俱乐部身价最高的球员，穿着俱乐部球衣（以前显示游戏默认的巴塞罗那球员）。
 - 修复的崩溃：启动公告弹窗（网页 URL 为空）、Beginner's Guide 联赛教程（缺少脚本）。
-- **强化成功率**：按目标等级的基础成功率，乘以 Upgrade 标签页根据材料卡等级显示的
-  "Rasio bonus keberhasilan" 标签（Kosong x1、Low x1.1、Normal x1.25、High x1.5）。从 +5 及以上
-  强化失败会掉一级。
+- **强化**：规则、成功率阶梯表、Upgrade 2.5 与强化等级球队加成见 [docs/强化.md](../../docs/强化.md)。
 - **Top 200 卡包**：额外卡包现在给出该赛季最好的 200 张卡（"17 Top 200"、"07 Top 200" 等）；
   **All Season Top 300 +8** 给出任意赛季评分 81 及以上的卡。
-- **用 +0 卡强化**（issue #5）：俱乐部自己的 +0 卡可以 100% 保住目标卡的等级（+4 用 +0 仍是 +4），
-  +10 卡也可以使用；被保留的卡占用被消耗卡的阵容位置时会离开 Tim Cadangan。
-- **Upgrade 2.5**（客户端较新的强化界面，`features...enhancement.v2_5`）：
-  - **强化点数**：强化失败会获得点数；"Gunakan poin" 消耗点数换取 +10%；可在 Shop > Paket 免费购买更多
-    （Upgrade Point 100 / 500 / 1.000）；
-  - **加成道具** Enhancement Boost Gold / Silver / Bronze（+15 / +10 / +5%），在 Shop > Dapat dikonsumsi
-    中免费；
-  - 永久的**强化活动**（目标 +1…+9 时 +10%，`GET /events`）；
-  - "Coba pengembalian lagi" 可以用点数找回因失败而掉的等级。
 - **Tukar v2**（`trade2`）：交易按价值（TP）分为 15 级，每级有最高出价等级；标签页显示其他经理"昨天"
   在该等级得到了什么；传奇赛季球员卡按 1.5 倍计算；没有每日或价值上限。Tukar Scout 仍可同时使用。
 - **Tukar Scout**：客户端另外两个球探，Scout Khusus（活动；传奇赛季任务）和 VVIP Scout（最佳报价；
   10 亿 EP 任务）。去掉了 Scout Amatir，使列表正好放下 5 行（以前列表可以滚动时，完成的任务会点亮
   别的球探卡，或者都不亮）。
-- **强化等级球队加成**（客户端中的 "Upgraded Team"）：强化等级 +2、+5 或 +8 及以上的首发球员；
-  5-6 / 7-8 / 9-11 人分别给 +1 / +2 / +3、+2 / +3 / +4 和 +3 / +4 / +5 OVR。单一等级的加成
-  （"+3 club" … "+10 Golden summit"）需要 11 名首发全部达到该等级或更高：+4（club +3/+4）、
-  +5（silver +5…+7）、+6（Golden passion +8/+9）、+7（Golden summit +10）。球员在最佳俱乐部 / 国家 /
-  赛季加成之上，再获得他最好的强化加成。
 - **客户端中有名称的所有 team color**（现有 188 个）：
   - 27 个俱乐部（Real Madrid … Jeonbuk）：Single team 的档位，加上游戏提示中该俱乐部自己的加成，
     例如 Barcelona MF agility +3；

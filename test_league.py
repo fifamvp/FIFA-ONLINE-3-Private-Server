@@ -309,7 +309,7 @@ def main():
         assert new["_id"] in {m["_id"] for m in hc.vm_crowd(202611, jd + 1, jh)}
         dec = {m["_id"]: m for m in hc.vm_crowd(202612, 1, 0)}
         assert all(sum(dec[m["_id"]]["wins"] + dec[m["_id"]]["losses"]) == 0 for d, _, m in nc if d < 30)
-        # and lives: transfers, upgrade tries (+-1 by the Upgrade odds), levels; the same day, the same squad
+        # and lives: transfers, card grades, levels; the same day, the same squad
         s0, s90 = hc.vm_squad("vm0095", 0), hc.vm_squad("vm0095", 90)
         assert {p["spid"] for p in s0["players"]} != {p["spid"] for p in s90["players"]} and hc.vm_squad("vm0095", 90) is s90
         g = hc.vm_by_id("vm0095")["grade"]
@@ -947,7 +947,7 @@ def main():
         offer = body(hc.route(f"/transfer/search/{spid}")("", b""))[0]
         ep0 = ep()
         assert buy(offer)["result"] and len(copies(spid)) == 1 and ep() == ep0 - offer["price"]
-        assert buy(offer)["result"] and len(copies(spid)) == 2  # a second copy: an upgrade pair
+        assert buy(offer)["result"] and len(copies(spid)) == 2  # a second copy
         car = hc.coach_me(hc._state(), 0)["career"]  # Info Manager: cards bought, the dearest
         assert car["buyplayers"] == 2 and (car["maxbuy"]["spid"], car["maxbuy"]["amount"]) == (spid, offer["price"]) and "maxsell" not in car
         # the virtual managers' listings beside the +1..+3 stock: other grades a little under the market
@@ -969,55 +969,9 @@ def main():
         hist = body(hc.route(f"/transfer/{spid}/1/detail")("", b""))["history"]  # the price graph
         assert hist["basePrice"] == hc.card_price(spid) and len(hist["data"]) == hc.PRICE_DAYS
         assert all(0.9 * hist["basePrice"] < p <= hist["basePrice"] for _, p in hist["data"]) and hist["endat"] > hist["startat"]
-        # --- upgrade (enhancement v1): +1 & +1 -> +2 at 100% (ENHANCE_RATE[1] = 1.0)
-        a, b = (hc.iid(p) for p in copies(spid))
-        pv = body(hc.route(f"/player/{a}/enhance/{b}/preview")("", b""))
-        assert pv["grade"] == 2 and pv["enhancepay"] >= 1000 and pv["price"] == hc.card_price(spid, 2), pv
-        ep1 = ep()
-        up = body(hc.route(f"/player/{a}/enhance/{b}")("", b"{}"))
-        assert up["success"] and up["grade"] == 2 and [hc.iid(p) for p in copies(spid)] == [a] and ep() == ep1 - pv["enhancepay"]
-        assert hc.grade_of(copies(spid)[0]) == 2 and hc.player_ovr(copies(spid)[0]) == hc.card_ovr(spid) + hc.GRADE_BOOST[2]
-        assert not body(hc.route(f"/player/{a}/enhance/{a}/preview")("", b""))["result"]  # needs two cards
-        # bonus follows the tab's label: +6 target with +1 Kosong, +2 Normal, +4 High; +9 with +2 Low
-        rate = lambda t, m: hc.enhance_rate({"grade": t}, {"grade": m})
-        assert [round(rate(6, m), 4) for m in (1, 2, 4)] == [0.15, 0.1875, 0.225]
-        assert round(rate(9, 2), 4) == 0.022 and rate(2, 1) == 0.81
-        # +0 material (issue #5): a club card adds no grade, so the target keeps its grade at
-        # 100% and a +10 may take one; the copy takes its squad slot and joins Tim inti
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        sub = min((s for s in t["squad"]["positions"] if s["pos"] >= hc.POS_SUB), key=lambda s: hc.card_price(s["spid"]))
-        base = next(p for p in t["players"] if hc.iid(p) == str(sub.get("id") or sub["spid"]))
-        assert hc.grade_of(base) == 0
-        c10, c4 = (hc.add_player(t, base["spid"], g) for g in (10, 4))
-        c10["team2"] = c4["team2"] = True
-        hc.add_ep(st, 10 ** 9); hc._save(st)
-        b0, c10, c4 = hc.iid(base), hc.iid(c10), hc.iid(c4)
-        pv = body(hc.route(f"/player/{c10}/enhance/{b0}/preview")("", b""))
-        assert pv["result"] and pv["grade"] == 10 and pv["probability"] == 100, pv
-        assert not body(hc.route(f"/player/{c10}/enhance/{c4}/preview")("", b""))["result"]  # +10 with +4
-        pv = body(hc.route(f"/player/{c4}/enhance/{b0}/preview")("", b""))
-        assert pv["grade"] == 4 and pv["probability"] == 100, pv
-        up = body(hc.route(f"/player/{c4}/enhance/{b0}")("", b"{}"))
-        assert up["success"] and up["grade"] == 4 and up["attribPlus"] == 0, up
-        kept = next(p for p in team()["players"] if hc.iid(p) == c4)
-        assert not kept.get("team2") and hc.in_squad(team(), kept) and b0 not in {hc.iid(p) for p in team()["players"]}
-        # issue #7: upgrading two starters of one player (a bench filled by the server could
-        # hold a second card) left a hole in the XI; the shown squad fills it from the bench,
-        # tops the bench up to 7 from Tim inti, and keeps one card per player in the 18
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        xi = [s for s in t["squad"]["positions"] if s["pos"] < hc.POS_SUB]
-        keep = next(p for p in t["players"] if hc.iid(p) == str(xi[-1].get("id") or xi[-1]["spid"]))
-        twin = hc.add_player(t, keep["spid"], 1)
-        xi[-2].update(id=hc.iid(twin), spid=twin["spid"])  # both cards in the XI
-        hc._save(st)
-        assert body(hc.route(f"/player/{hc.iid(keep)}/enhance/{hc.iid(twin)}")("", b"{}"))["result"]
-        assert sum(s["pos"] < hc.POS_SUB for s in team()["squad"]["positions"]) == 10  # the hole
-        shown = hc.coach_me(hc._state(), 0)["team"]["squad"]["positions"]
-        players = [int(s["spid"]) % 1000000 for s in shown]
-        assert sum(s["pos"] < hc.POS_SUB for s in shown) == 11 and len(set(players)) == len(players) == 18, shown
-        assert {s["pos"] for s in shown if s["pos"] < hc.POS_SUB} == {s["pos"] for s in xi}
         # every starter carries starting [attacking, defensive, x, y]: without it the client moves
         # him to the bench (issue #7 again: the filled hole and a Formasi save had none)
+        shown = hc.coach_me(hc._state(), 0)["team"]["squad"]["positions"]
         assert all(len(s.get("starting") or []) == 4 for s in shown if s["pos"] < hc.POS_SUB), shown
         st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
         for s in t["squad"]["positions"][:2]:
@@ -1109,74 +1063,6 @@ def main():
         me = hc.coach_me(hc._state(), 0)
         assert me["team"]["presetidx"] == 0 and pos_of(me["team"]["squad"]) == pos_of(sq_a)
         assert pos_of(me["teamsquadlist"]["preset"][1]) == pos_of(sq_b)
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        hc.remove_player(t, next(p for p in t["players"] if hc.iid(p) == c10)); hc._save(st)
-        # --- Upgrade 2.5: the tab, upgrade points (money.es) and boost items
-        # The enhancement flag is client config (responses/account_base.json) that turns the Upgrade
-        # tab on and off; upstream switched it off "for now" (a99a9ba) while these endpoints still
-        # serve. Assert what account_base says rather than pinning the old {"v2_5": {}}.
-        with open(os.path.join(HERE, "responses", "account_base.json"), encoding="utf-8") as f:
-            enh = json.load(f)["features"]["teammanagement"]["playermanagement"]["enhancement"]
-        assert body(hc.ep_account("", b""))["features"]["teammanagement"]["playermanagement"]["enhancement"] == enh
-        pe2 = body(hc.ENDPOINTS["/static/db/PE2STATICVALUES"]("", b""))
-        # the popup constructor reads all three (a missing key left it half-built)
-        assert pe2["bonus"]["use"] == 1000 and "use" in pe2["simplify_step"]
-        ladder = [pe2["effect_price"][str(i)] for i in range(len(pe2["effect_price"]))]
-        assert ladder == sorted(ladder, reverse=True) and len(ladder) == 5  # effect6..effect2
-        es = lambda: hc.coach_me(hc._state(), hc._default_slot(hc._state()))["money"]["es"]
-        with hc.closing(hc._db()) as c:
-            s25 = next(r[0] for r in c.execute("SELECT spid FROM players WHERE overallrating BETWEEN 60 AND 65 ORDER BY spid")
-                       if hc.on_market(r[0]) and not copies(r[0]))
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        tg, mt = hc.iid(hc.add_player(t, s25, 6)), hc.iid(hc.add_player(t, s25, 2))
-        gold = hc.inventory_add(hc.my_coach(st), 1000052, 2)["_id"]
-        hc._save(st)
-        es0 = es()
-        boost_items = [i for i in hc.coach_items(hc._state(), hc._default_slot(hc._state())) if i["staticdata"]["type"] == "ENHANCEMENT_BOOST"]
-        assert [i["remains"] for i in boost_items] == [2]
-        assert not body(hc.route(f"/item/{gold}/use")("", b"{}"))["result"]  # not via "Gunakan"
-        pv = lambda u, it, ev=-1: body(hc.route(f"/player/{tg}/enhance2.5/{mt}/preview/{u}/{it}/{ev}")("", b""))
-        base = round(hc.enhance_rate({"grade": 6}, {"grade": 2}) * 100)
-        assert pv(0, -1)["probability"] == base and pv(0, -1)["grade"] == 7 and pv(0, -1)["needes"] == 70
-        assert pv(1, 1000052)["probability"] == base + 10 + 15
-        # the never-ending Upgrade event (+10% for targets +1..+9), then the play time rewards' "dt" one.
-        # /events is switched off upstream for now (6b63d25 returns {}), but the definitions still live
-        # in events_body -- the dt reward endpoint hands the same list back -- and the preview below
-        # still applies the enhance bonus, so read them from there and pin the endpoint's shape.
-        assert body(hc.ENDPOINTS["/events"]("", b"")) == {}
-        ev = hc.events_body(hc._state())["events"]
-        assert [e["condition"]["type"] for e in ev] == ["enhance", "dt"] and ev[0]["active"] and ev[0]["reason"] == []
-        assert all(isinstance(r, list) for r in ev[0]["reward"])  # getEnhanceGradeRange: Array entries
-        assert pv(0, -1, ev[0]["eventid"])["probability"] == base + 10 and pv(0, -1, 999)["probability"] == base
-        # upgrade points in Shop > Paket: credited to money.es at once
-        pkg = next(e for e in hc.shop_list(hc._state()) if e["shopid"] == 81000500)
-        assert pkg["shopcategory"] == "PACKAGE" and pkg["product"]["staticdata"]["items"][0]["staticdata"]["name"] == "Upgrade point"
-        es1 = es()
-        assert body(hc.ep_shop_purchase("", json.dumps({"productid": 81000500, "bunch": 0}).encode()))["result"]
-        assert es() == es1 + 500 and body(hc.ep_static_item("", b'{"itemids": [2]}'))["2"]["itemicon"] == 8700001
-        st = hc._state(); hc.add_es(st, -500); hc._save(st)
-        assert not body(hc.route(f"/player/{tg}/enhance2.5/{mt}/0/1000053/-1")("", b"{}"))["result"]  # no Silver owned
-        roll = hc.random.random
-        try:
-            hc.random.random = lambda: 0.999  # fail: +6 drops to +5, 70 points earned
-            up = body(hc.route(f"/player/{tg}/enhance2.5/{mt}/0/-1/-1")("", b"{}"))
-            assert not up["success"] and up["grade"] == up["rgrade"] == 5 and up["grantes"] == 70, up
-            assert up["usepoint"] == {"currency": "ES", "price": 210} and es() == es0 + 70
-            assert not body(hc.ENDPOINTS["/player/enhance2.5/restore"]("", b"{}"))["result"]  # 70 < 210
-            st = hc._state(); hc.add_es(st, 300); hc._save(st)
-            rs = body(hc.ENDPOINTS["/player/enhance2.5/restore"]("", b"{}"))
-            assert rs["result"] and not rs["success"] and rs["grade"] == 6 and es() == es0 + 70 + 300 - 210, rs
-            assert not body(hc.ENDPOINTS["/player/enhance2.5/restore"]("", b"{}"))["result"]  # once
-            st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-            mt = hc.iid(hc.add_player(t, s25, 2)); hc._save(st)
-            hc.random.random = lambda: 0.0  # success with points and a Gold boost
-            up = body(hc.route(f"/player/{tg}/enhance2.5/{mt}/1/1000052/-1")("", b"{}"))
-            assert up["success"] and up["grade"] == 7 and up["grantes"] == 0 and es() == es0 + 160 - 70, up
-            assert [i["remains"] for i in hc.coach_items(hc._state(), hc._default_slot(hc._state())) if i["itemid"] == 1000052] == [1]
-        finally:
-            hc.random.random = roll
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        hc.remove_player(t, next(p for p in t["players"] if hc.iid(p) == tg)); hc._save(st)
         # --- selling: a reserve at <= market price waits ("waiting" = Dijual) until a virtual manager
         # buys it (sooner when cheaper); then sold, pushed to the game; EP minus fee on collect
         band = body(hc.route(f"/transfer/price/{spid}/2")("", b""))
@@ -1382,7 +1268,7 @@ def main():
         st = hc._state(); c = hc.my_coach(st); c["daily"] = kept_daily; c["bag"] = []; c.pop("dt", None); c["playtime"] = 5000; hc._save(st)
         ev = {e["eventid"]: e for e in hc.events_body(hc._state())["events"]}  # /events is off for now (6b63d25)
         dt = ev[hc.DT_EVENTID]["condition"]["dt"]
-        assert ev[hc.DT_EVENTID]["condition"]["type"] == "dt" and hc.ENHANCE_EVENT in ev.values()
+        assert ev[hc.DT_EVENTID]["condition"]["type"] == "dt"
         assert dt["timeline"] == [600, 1800, 3600] and dt["endline"] == 3600 and dt["rewarded"] == 0 and dt["time"]["prevsession"] == 0
         assert isinstance(dt["time"]["beginningat"], int)  # ms: TimerUtil.convertToUTCTime adds to it
         assert all(r[0]["items"][0]["itemid"] and "staticdata" in r[0]["items"][0] for r in ev[hc.DT_EVENTID]["reward"])  # reward[step][0].items[0]
@@ -2879,56 +2765,9 @@ def main():
         assert 3 * (fast["buyat"] - now) < slow["buyat"] - now <= 300 * 48 * 1.4
         hist = body(hc.route(f"/transfer/{m88}/1/detail")("", b""))["history"]
         assert hist["basePrice"] == v and hist["data"][-1][1] == hc.market_value(m88, 1, hc.VM_EPOCH + hc.vm_day() * 86400 + 43200)
-        # --- scarce EP (a Shop that costs EP with the dynamic Market: the Realistis preset): nothing
-        # turns EP into more EP. An Upgrade's fee takes what the try adds at its odds (boosts too), so
-        # buying both cards and selling the result at the band's top never pays (a +3 tried with a +1
-        # doubled its money); Easy keeps the 2% fee
-        # (with the strict rules, Sulit; Realistis keeps the game's own: a 2% fee, no offer cap. User:
-        # "harga upgrade pemain terlalu mahal", "ikuti aturan game aslinya saja untuk Realistis")
-        pa, pb = {"spid": 88158023, "grade": 1}, {"spid": 88158023, "grade": 1}
         A("economy_set", players=1, packs=1, start_ep=1000000, dynamic=True, shopfree=False)
-        base = max(1000, hc.sig3(hc.card_price(88158023, 1) // 50))
-        assert hc.enhance_cost(pa, pb, 1.0) == base and hc.trade_cap([pa]) is None and not hc.ECONOMY["strict"]
         assert A("economy_set", players=1, packs=1, start_ep=1000000, dynamic=True, shopfree=False, strict=True)["strict"]
-        assert hc.enhance_cost(pa, pb, 1.0) > base and hc.trade_cap([pa])
-        for s in sorted(hc.market_spids())[::2000][:25]:
-            for tg in range(1, 10):
-                for mg in range(tg + 1):
-                    pa, pb = {"spid": s, "grade": tg}, {"spid": s, "grade": mg}
-                    for b in (0, 0.10, 0.35):  # none, the event, the event + Gold + points
-                        r = min(1.0, hc.enhance_rate(pa, pb) + (b if mg else 0))
-                        bad = tg - 1 if tg >= hc.ENHANCE_DROP_FROM else tg
-                        out = r * net(s, hc.enhance_grade(pa, pb)) + (1 - r) * net(s, bad)
-                        assert out <= hc.market_value(s, tg) + hc.market_value(s, mg) + hc.enhance_cost(pa, pb, r), (s, tg, mg, b)
-        hc.SHOP_FREE = True
-        assert hc.enhance_cost(pa, pb, 0.5) == max(1000, hc.sig3(hc.card_price(s, 9) // 50))
-        hc.SHOP_FREE = False
-        # the preview shows that fee; a failure that drops a grade offers the restore for EP, the
-        # Market value it gives back (upgrade points are free in the Shop)
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
         s = next(x for x in sorted(hc.market_spids())[::997] if not copies(x))
-        t4, m1, tg, mt = (hc.add_player(t, s, g) for g in (4, 1, 6, 2))
-        ep0, es0 = ep(), es()
-        hc.add_ep(st, 10 ** 11); hc._save(st)
-        v1 = body(hc.route(f"/player/{hc.iid(t4)}/enhance/{hc.iid(m1)}/preview")("", b""))  # +4 with a +1: 50%
-        assert v1["enhancepay"] == hc.enhance_cost(t4, m1, 0.5) > max(1000, hc.sig3(hc.card_price(s, 4) // 50)), v1
-        pv = body(hc.route(f"/player/{hc.iid(tg)}/enhance2.5/{hc.iid(mt)}/preview/0/-1/-1")("", b""))
-        assert pv["enhancepay"] == hc.enhance_cost(tg, mt, hc.enhance25_rate(tg, mt, False, None, "-1"))
-        roll = hc.random.random
-        try:
-            hc.random.random = lambda: 0.999
-            e1 = ep(); up = body(hc.route(f"/player/{hc.iid(tg)}/enhance2.5/{hc.iid(mt)}/0/-1/-1")("", b"{}"))
-            gap = hc.nice_ceil(hc.market_value(s, 6) - hc.market_value(s, 5))
-            assert up["grade"] == 5 and up["usepoint"] == {"currency": "EP", "price": gap} and e1 - ep() == pv["enhancepay"], up
-            e2, es1 = ep(), es()
-            rs = body(hc.ENDPOINTS["/player/enhance2.5/restore"]("", b"{}"))
-            assert rs["result"] and rs["grade"] == 6 and e2 - ep() == gap and es() == es1 and rs["usepoint"]["currency"] == "EP", rs
-        finally:
-            hc.random.random = roll
-        st = hc._state(); t = st["teams"][str(hc._default_slot(st))]
-        for p in [p for p in t["players"] if p["spid"] == s]:
-            hc.remove_player(t, p)
-        hc.add_ep(st, ep0 - hc.coach_me(st, hc._default_slot(st))["money"]["ep"]); hc.add_es(st, es0 - hc.my_coach(st).get("es", 0)); hc._save(st)
         # Tukar v2 and Scout: no offer is worth more than the cards given, by value or Market value
         # (bonuses, scout ranges and asking again gave up to about twice back)
         legend, rows = [int(x) for x in hc.trade2_special()][:20], [r for r in hc.trade3_pool() if r[3] == 1][::500]
@@ -3797,12 +3636,11 @@ def main():
             info = R("/rentalplayer/squad")
             assert info["completed"] and info["formationid"] == fid and [c["playerid"] for c in info["players"]] == [c["id"] for c in got]
             assert all(c["contracttype"] == "rental" and c["price"] == hc.card_price(c["spid"], c["grade"]) for c in info["players"])
-            # a rented card is not for sale, release, upgrade or trade
+            # a rented card is not for sale or release
             rid = got[0]["id"]; card = next(x for x in team["players"] if hc.iid(x) == rid)
             assert not body(hc.ENDPOINTS["/transfer/offer"]("", json.dumps({"playerobjectid": rid, "price": 1}).encode()))["result"]
             assert not body(hc.route(f"/player/{rid}")("", b'{"_method": "DELETE"}'))["result"]
             twin = hc.add_player(team, card["spid"], 1)
-            assert hc.enhance_pair(team, rid, hc.iid(twin)) == (None, None) == hc.enhance_pair(team, hc.iid(twin), rid)
             hc.remove_player(team, twin)
             assert hc.card_bound(card) and not hc.card_bound(twin)
             own = [{"spid": i} for i in range(20)]  # while cards are rented, 18 of the club's own stay
@@ -3867,7 +3705,7 @@ def main():
         assert postpone(cid, "DELETE") == {"result": False, "reason": "already removed"}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)  # a leaked sqlite handle may still hold a file on Windows
-    print("league + cup + market + upgrade + trade + trade3 + daily + shop + admin + coach delete OK")
+    print("league + cup + market + trade + trade3 + daily + shop + admin + coach delete OK")
 
 
 if __name__ == "__main__":

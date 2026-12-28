@@ -5126,7 +5126,7 @@ def ep_offer_collect(offerid, coupon, query, body):
 # + TeamManagementPlayerEnhancingPopupScreen): two cards of the same player, the lower-grade
 # one (material) is consumed. Buy a second copy on the Market to have a pair.
 # --------------------------------------------------------------------------- #
-ENHANCE_RATE = _gs.ENHANCE_RATE  # +g -> +(g+1) chance, from config/game_settings.json
+ENHANCE_RATE = _gs.ENHANCE_RATE  # 10 rows by target +0..+9: [0] float, [tg] = rates for material +1..+tg
 ENHANCE_DROP_FROM = 5  # a failed upgrade from +5 or higher drops one grade
 
 
@@ -5148,16 +5148,19 @@ def enhance_grade(target, material):
 
 
 def enhance_rate(target, material):
-    """Base chance by target grade times the bonus the Upgrade tab shows as "Rasio bonus
-    keberhasilan" (TeamManagementPlayerEnhancementOldTabPage.updatePreviewText): material +1 or
-    lower = Kosong, at least 2/3 of the target grade = High, at least 1/3 = Normal, else Low.
-    The multipliers are ours (user: "Ya, samakan"); the original ones were server data.
-    A +0 material keeps the grade, so it always succeeds."""
+    """Final base chance for the (material+tg) pair from ENHANCE_RATE[tg]
+    (row 0 = +0 -> +1; row tg = material +1..+tg). The material-grade
+    differentiation lives in the table itself, so what the admin edits is what
+    the game uses -- no extra "Rasio bonus keberhasilan" multiplier on top.
+    A +0 material keeps the grade, so it always succeeds. Only mg <= tg is a legal
+    upgrade pair; an out-of-range mg falls back to the row's highest material rate."""
     tg, mg = grade_of(target), grade_of(material)
     if mg == 0:
         return 1.0
-    bonus = 1.0 if mg <= 1 else 1.5 if mg >= tg * 2 / 3 else 1.25 if mg >= tg / 3 else 1.1
-    return min(1.0, ENHANCE_RATE[tg] * bonus)
+    if tg == 0:
+        return min(1.0, ENHANCE_RATE[0])
+    row = ENHANCE_RATE[min(tg, len(ENHANCE_RATE) - 1)]
+    return min(1.0, row[max(0, min(mg, len(row)) - 1)])
 
 
 def enhance_cost(target, material, rate):
@@ -8732,7 +8735,11 @@ def vm_squad(vid, day):
         if r.random() < VM_LIFE[1]:  # an upgrade try
             c = chosen[r.randrange(len(chosen))]
             if c[4] < gmax:
-                c[4] += 1 if r.random() < ENHANCE_RATE[c[4]] else -(c[4] >= ENHANCE_DROP_FROM)
+                g = c[4]
+                # Virtual managers have no material card: use the diagonal cell
+                # (material = target), identical to the old 1D rate for old configs.
+                p = ENHANCE_RATE[g][g - 1] if 1 <= g < len(ENHANCE_RATE) else 1.0
+                c[4] += 1 if r.random() < p else -(g >= ENHANCE_DROP_FROM)
         for c in chosen:
             if c[0]["pos"] < POS_SUB and r.random() < VM_LIFE[2]:
                 c[5] = min(lmax, c[5] + 1)

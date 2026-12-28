@@ -70,21 +70,10 @@ Sudah ditambahkan dan lolos tes, tapi belum dicek di client:
   Barcelona bawaan game).
 - Crash yang diperbaiki: popup pengumuman saat mulai (URL web kosong), tutorial liga Beginner's
   Guide (script tidak ada).
-- **Peluang upgrade**: peluang dasar per grade tujuan, dikali label "Rasio bonus keberhasilan" yang
-  ditampilkan tab Upgrade dari grade bahan (Kosong x1, Low x1.1, Normal x1.25, High x1.5). Upgrade
-  yang gagal dari +5 ke atas turun satu grade.
+- **Upgrade**: aturan, tabel peluang, Upgrade 2.5 dan warna tim ada di
+  [docs/强化.md](../../docs/强化.md).
 - **Pak Top 200**: pak tambahan sekarang memberi 200 kartu terbaik musimnya ("17 Top 200",
   "07 Top 200", …); **All Season Top 300 +8** memberi kartu musim apa saja dengan rating 81 ke atas.
-- **Upgrade dengan kartu +0** (issue #5): kartu +0 milik klub menjaga grade tujuan di 100%
-  (+4 dengan +0 tetap +4) dan kartu +10 juga bisa memakainya; kartu yang dipertahankan keluar dari
-  Tim Cadangan saat mengambil slot skuad kartu yang dipakai.
-- **Upgrade 2.5** (layar Upgrade client yang lebih baru, `features...enhancement.v2_5`):
-  - **poin upgrade**: upgrade yang gagal memberi poin; "Gunakan poin" memakainya untuk +10%;
-    beli lagi gratis di Shop > Paket (Upgrade Point 100 / 500 / 1.000);
-  - **item boost** Enhancement Boost Gold / Silver / Bronze (+15 / +10 / +5%), gratis di
-    Shop > Dapat dikonsumsi;
-  - **event upgrade** permanen (+10% untuk tujuan +1…+9, `GET /events`);
-  - "Coba pengembalian lagi" mengembalikan grade yang hilang karena gagal, dengan poin.
 - **Tukar v2** (`trade2`): trade dinilai dari nilainya (TP) dalam 15 level, masing-masing dengan
   grade tawaran maksimum; tab menampilkan apa yang didapat manager lain "kemarin" di level itu;
   kartu musim legenda dihitung 1.5x; tanpa batas harian atau nilai. Tukar Scout tetap jalan di
@@ -93,11 +82,6 @@ Sudah ditambahkan dan lolos tes, tapi belum dicek di client:
   VVIP Scout (tawaran terbaik; quest 1 miliar EP). Scout Amatir dihapus agar daftar pas di 5 baris
   (dulu saat daftar bisa di-scroll, quest yang terpenuhi menyalakan kartu scout lain atau tidak
   sama sekali).
-- **Team color upgrade** ("Upgraded Team" di client): starter dengan grade +2, +5, atau +8 ke
-  atas; 5-6 / 7-8 / 9-11 pemain memberi +1 / +2 / +3, +2 / +3 / +4 dan +3 / +4 / +5 OVR. Yang
-  satu-grade ("+3 club" … "+10 Golden summit") butuh ke-11 starter di grade itu atau lebih:
-  +4 (club +3/+4), +5 (silver +5…+7), +6 (Golden passion +8/+9), +7 (Golden summit +10). Pemain
-  mendapat warna upgrade terbaiknya di atas warna klub / negara / musim terbaiknya.
 - **Semua team color yang ada namanya di client** (sekarang 188):
   - 27 klub (Real Madrid … Jeonbuk): tingkatan Single team ditambah boost khusus klub dari
     tooltip game, mis. Barcelona MF agility +3;

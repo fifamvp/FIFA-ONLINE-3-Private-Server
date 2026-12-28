@@ -59,32 +59,16 @@ Added, passing the tests but not yet checked in the client:
   game's default Barcelona player).
 - Fixed crashes: the startup notice popup (empty web URL), the Beginner's Guide league tutorial
   (missing script).
-- **Upgrade chance**: a base chance by target grade, times the "Rasio bonus keberhasilan" label
-  the Upgrade tab shows from the material's grade (Kosong x1, Low x1.1, Normal x1.25,
-  High x1.5). A failed upgrade from +5 or higher drops one grade.
+- **Upgrade**: rules, odds table, Upgrade 2.5 and team colors are documented in
+  [docs/强化.md](../../docs/强化.md).
 - **Top 200 packs**: the extra packs now give their season's 200 best cards ("17 Top 200",
   "07 Top 200", …); **All Season Top 300 +8** gives any season's cards rated 81 and up.
-- **Upgrade with a +0 card** (issue #5): a club's own +0 card keeps the target's grade at 100%
-  (+4 with +0 stays +4) and a +10 may take one; the kept card leaves Tim Cadangan when it takes
-  the used card's squad slot.
-- **Upgrade 2.5** (the client's newer Upgrade screen, `features...enhancement.v2_5`):
-  - **upgrade points**: a failed upgrade grants points; "Gunakan poin" spends them for +10%;
-    buy more free in Shop > Paket (Upgrade Point 100 / 500 / 1.000);
-  - **boost items** Enhancement Boost Gold / Silver / Bronze (+15 / +10 / +5%), free in
-    Shop > Dapat dikonsumsi;
-  - a permanent **upgrade event** (+10% for targets +1…+9, `GET /events`);
-  - "Coba pengembalian lagi" gives back a grade lost to a failure, for points.
 - **Tukar v2** (`trade2`): a trade is rated by its value (TP) in 15 levels, each with a maximum
   offer grade; the tab shows what another manager got "yesterday" at that level; legend-season
   cards count 1.5x; no daily or value limit. Tukar Scout keeps working beside it.
 - **Tukar Scout**: the client's two other scouts, Scout Khusus (event; legend-season quest) and
   VVIP Scout (best offers; 1 billion EP quest). Scout Amatir is gone so the list fits its 5 rows
   (once it scrolled, a met quest lit another scout's card or none).
-- **Upgrade team colors** (the client's "Upgraded Team"): starters of grade +2, +5 or +8 and
-  higher; 5-6 / 7-8 / 9-11 of them give +1 / +2 / +3, +2 / +3 / +4 and +3 / +4 / +5 OVR. The
-  single-grade ones ("+3 club" … "+10 Golden summit") need all 11 starters at that grade or higher:
-  +4 (club +3/+4), +5 (silver +5…+7), +6 (Golden passion +8/+9), +7 (Golden summit +10). A
-  player gets his best upgrade color on top of his best club / nation / season color.
 - **Every team color the client names** (188 now):
   - 27 clubs (Real Madrid … Jeonbuk): Single team's tiers plus the club's own boost from the
     game's tooltip, e.g. Barcelona MF agility +3;
