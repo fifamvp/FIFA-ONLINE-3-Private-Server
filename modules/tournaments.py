@@ -56,7 +56,9 @@ TOURNAMENT_DEFAULTS = {"card_sources": [{"current": True}],
                        "squad_lines": {"GK": 1, "DF": 4, "MF": 5, "FW": 1},
                        # roster_quota is the target distribution of the STRUCTURED 22
                        # (GK3/DF8/MF7/FW4); the 23rd is a wildcard: best card left in the pool,
-                       # never a fourth keeper. Distinct from squad_lines' XI floor: compose()
+                       # never a fourth keeper. A larger cup roster (the 26-man Super World
+                       # Cup's extra 3 places) takes 1 DF, 1 MF and the rest by rating.
+                       # Distinct from squad_lines' XI floor: compose()
                        # uses it to pick the roster, squad_lines still decides whether a side
                        # can field an XI in the draw. A line the pool cannot fill gives its
                        # structured places to the others round-robin.

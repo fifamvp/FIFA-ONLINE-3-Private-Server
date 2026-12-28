@@ -28,6 +28,10 @@ SQUAD_CONDITION_DEFAULT = 1.0
 # to 100). Every card on both sides -- the player's own and every CPU opponent
 # -- gets rolled when match_side builds the side.
 CONDITION_GRADE_WEIGHTS = _gs.CONDITION_GRADE_WEIGHTS
+# Game-reported form swing: +8% / +4% / 0% / -4% / -8% (~+11 / +6 / 0 / -6 / -11 rating
+# points on a 140 OVR card), applied to lineup selection rating. Same five grade codes
+# as CONDITION_GRADE_WEIGHTS; 1.0 = neutral (一般). Fixed game rule, not configurable.
+CONDITION_BUFF = {5: 1.08, 2: 1.04, 0: 1.0, -2: 0.96, -5: 0.92}
 # Highest priority: set this to one of the grades above and every card in every
 # match uses it, ignoring both a saved `conditiongrade` and the roll. None = random.
 # Configurable in config/game_settings.json; FO3_CONDITION_GRADE_FIXED in the
@@ -78,11 +82,179 @@ def _recover_fraction(value, fraction):
     return 1.0 if v >= 0.995 else round(v, 6)
 
 
-def randomize_cpu_fitness(team):
-    """Give a freshly generated CPU side a one-off 0.9..1.0 bar at kickoff, in place.
+def condition_factor(grade):
+    """Multiplier of one match-day condition grade (5/2/0/-2/-5) for CPU lineup selection."""
+    try:
+        return CONDITION_BUFF.get(int(grade), 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def cpu_card_form_score(p):
+    """Rating used to order a CPU side's bench / spare cards: OVR scaled by the card's
+    match-day condition and stamina; injured cards sort last. Passed to fill_squad()."""
+    try:
+        ovr = float(hc.player_ovr(p))
+    except (KeyError, TypeError, ValueError):
+        ovr = float(p.get("price") or 0)
+    if int(p.get("injurytype") or 0) >= 3 or p.get("injured"):
+        return -1.0
+    sta = max(0.0, min(1.0, float(p.get("stamina", 1) or 1)))
+    return ovr * condition_factor(p.get("conditiongrade")) * sta
+
+
+def _cpu_injured(p):
+    """Whether a CPU card is unfit to start (red injury or empty stamina bar)."""
+    return (int(p.get("injurytype") or 0) >= 3 or bool(p.get("injured"))
+            or float(p.get("stamina", 1) or 1) <= 0)
+
+
+def select_cpu_lineup(team):
+    """Re-pick a generated CPU side's XI from its own roster using the form rolled on each card.
+
+    Keeps the team's formation and 30/23-man roster; only swaps which of its cards start (and
+    refreshes captain / kickers so owned_team() recomputes them from the new XI). Scoring is the
+    same slot_rating + FIT_BONUS as gen_teams.team(), multiplied by the condition factor and
+    stamina, so a bad-form starter yields to a fitter team-mate at his slot. Red-injured cards
+    are excluded; the natural full-back foot rule is kept.
+    """
+    players = (team or {}).get("players") or []
+    sq = (team or {}).get("squad") or {}
+    positions = sq.get("positions") or []
+    if not players or not positions:
+        return team
+    slots = [int(s["pos"]) for s in positions if int(s["pos"]) < hc.POS_SUB]
+    if not slots:
+        return team
+    by_spid = {str(p["spid"]): p for p in players}
+    eligible = {s: p for s, p in by_spid.items() if not _cpu_injured(p)}
+    if not eligible:
+        return team
+    spids = [int(s) for s in eligible]
+    rows = {}
+    with hc.closing(hc._db()) as c:
+        for i in range(0, len(spids), 500):
+            chunk = spids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in c.execute(f"SELECT * FROM players WHERE spid IN ({marks})", chunk):
+                rows[str(r["spid"])] = r
+    gt = hc.gen_teams
+
+    def pref(r, k):
+        v = r[f"preferredposition{k}"]
+        return int(v) if v is not None else -1
+
+    def score(spid, pos):
+        r = rows.get(spid)
+        if r is None:
+            return -1.0
+        fit = gt.FIT_BONUS * (pref(r, 1) in gt.FITS.get(pos, ()))
+        sta = max(0.0, min(1.0, float(eligible[spid].get("stamina", 1) or 1)))
+        return (gt.slot_rating(r, pos) + fit) * condition_factor(eligible[spid].get("conditiongrade")) * sta
+
+    def is_gk(spid):
+        r = rows.get(spid)
+        return pref(r, 1) == 0 if r is not None else False
+
+    pick = {}
+    for val, spid, pos in sorted(
+            ((score(s, pos), s, pos) for s in eligible for pos in slots
+             if (pos == 0) == is_gk(s)), reverse=True):
+        if pos not in pick and spid not in pick.values():
+            pick[pos] = spid
+    for pos in slots:  # a slot nothing fit can fill keeps its original card
+        if pos not in pick:
+            left = [s for s in eligible if s not in pick.values()]
+            if left:
+                pick[pos] = max(left, key=lambda s: score(s, pos))
+    for pos in sorted(set(slots) & gt.FB_SLOTS):  # same natural-foot rule as gen_teams.team
+        spid = pick.get(pos)
+        if spid is None or rows.get(spid) is None or gt.natural_foot(rows[spid], pos):
+            continue
+        taken = set(pick.values())
+        cands = [s for s in eligible if s not in taken and rows.get(s) is not None
+                 and gt.fb_fits(rows[s], pos) and gt.natural_foot(rows[s], pos)]
+        if not cands:
+            continue
+        best = max(cands, key=lambda s: score(s, pos))
+        if int(rows[spid]["overallrating"]) - int(rows[best]["overallrating"]) < gt.FOOT_OVR_GAP:
+            pick[pos] = best
+    # Rebuild every slot: a promoted sub must leave the bench and the replaced starter must
+    # drop to it, so the 18-man squad never lists one card twice (duplicate = match load crash).
+    for pos in slots:
+        if pos not in pick:
+            old = next((str(s.get("spid")) for s in positions if int(s["pos"]) == pos), None)
+            if old in by_spid:
+                pick[pos] = old
+    taken = set(pick.values())
+
+    def bench_fit(spid, role):
+        r = rows.get(spid)
+        if r is None:
+            return 0
+        slots = set(role)
+        if pref(r, 1) in slots:  # 0 is the keeper's position, so never use `or`
+            return 2
+        return 1 if any(pref(r, k) in slots for k in (2, 3, 4)) else 0
+
+    # Keep gen_teams' bench shape (one keeper, CB, FB, CM, W, ST, then the best card left) when
+    # swapping by form. Sorting the whole remaining roster by score alone put seven outfielders
+    # on the bench and dropped the backup keeper (Argentina's reserve GK rated below the rest).
+    rest = []
+    for role in gt.BENCH_ROLES:
+        cands = [s for s in eligible if s not in taken and bench_fit(s, role)]
+        if cands:
+            best = max(cands, key=lambda s: (bench_fit(s, role), cpu_card_form_score(by_spid[s])))
+            rest.append(best)
+            taken.add(best)
+    # The seventh sub is the best outfielder left, as in gen_teams.bench_rows: a spare keeper only
+    # takes it when no outfielder remains.
+    for keepers in (False, True):
+        if len(rest) >= 7:
+            break
+        pool = sorted((s for s in eligible if s not in taken and is_gk(s) == keepers),
+                      key=lambda s: -cpu_card_form_score(by_spid[s]))
+        for s in pool:
+            if len(rest) >= 7:
+                break
+            rest.append(s)
+            taken.add(s)
+    subs = [s for s in positions if int(s["pos"]) >= hc.POS_SUB]
+
+    def set_slot(s, spid):
+        p = by_spid.get(spid)
+        if p is None:
+            return
+        s["spid"] = p["spid"]
+        s["id"] = hc.iid(p)
+        if int(s["pos"]) < hc.POS_SUB:
+            r = rows.get(spid)
+            old = s.get("starting") or [gt.PARTICIPATION, gt.PARTICIPATION, 0.5, 0.5]
+            xy = old[2:4] if len(old) >= 4 else [0.5, 0.5]
+            s["starting"] = [*gt.participation(r), *xy] if r is not None else [*old[:2], *xy]
+
+    for s in positions:
+        pos = int(s["pos"])
+        spid = pick.get(pos)
+        if pos < hc.POS_SUB and spid is not None:
+            set_slot(s, spid)
+    for s, spid in zip(subs, rest):
+        set_slot(s, spid)
+    if len(rest) < len(subs):  # fewer fit cards than bench slots: drop the empty extra ones
+        drop = {id(s) for s in subs[len(rest):]}
+        sq["positions"] = [s for s in positions if id(s) not in drop]
+    sq.pop("captain", None)
+    sq.pop("kickers", None)
+    return team
+
+
+def randomize_cpu_fitness(team, select=True):
+    """Give a freshly generated CPU side a one-off kickoff condition and 0.9..1.0 bar, in place.
 
     Called for BOTH league and cup opponents. Nothing is saved: the next match builds a new
-    roster and rolls again, because the server never sees the AI's other fixtures.
+    roster and rolls again, because the server never sees the AI's other fixtures. The condition
+    grade is written as `conditiongrade` so match_side()'s roll_match_conditions() reuses the
+    exact grade the lineup was picked with instead of rolling a second one.
     """
     for p in (team.get("players") or ()) if team else ():
         v = round(random.uniform(CPU_STAMINA_MIN, CPU_STAMINA_MAX), 6)
@@ -92,6 +264,9 @@ def randomize_cpu_fitness(team):
         p["injurypart"] = 0
         p["injured"] = False
         p["injury_rest_matches"] = 0
+        p["conditiongrade"] = match_condition_grade()
+    if select:
+        select_cpu_lineup(team)
 
 
 # Older call sites / tools used this name when the league CPU side did accumulate. It no longer

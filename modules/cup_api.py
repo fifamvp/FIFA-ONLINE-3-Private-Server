@@ -267,11 +267,11 @@ def ep_cup_match(cupid, query, body):
         # bonuses) and the tactic board configured for it (lineup_tactic; the default board
         # otherwise).
         theirs_squad = copy.deepcopy(tournament_squad(entry, opp))  # cached: never mutate in place
-        # CPU fitness is not persisted: only my own fixtures reach the server, so the AI's
-        # other matches can never be accounted for. Give it a fresh random bar each kickoff.
-        hc.randomize_cpu_fitness(theirs_squad)
+        # CPU fitness/form is not persisted: only my own fixtures reach the server, so the AI's
+        # other matches can never be accounted for. match_side(cpu_form=True) rolls a fresh
+        # condition + bar each kickoff and re-picks the XI by that form.
         theirs = hc.match_side(hc.set_card_grade(theirs_squad, grade, level), opp,
-                               tactics=[lineup_tactic(entry, opp)])
+                               tactics=[lineup_tactic(entry, opp)], cpu_form=True)
         theirs["team"]["teamcolors"] = hc.active_teamcolors(theirs["team"])
         match = hc.new_match("Cup_PvE", mine_side, theirs)
     else:
@@ -279,7 +279,8 @@ def ep_cup_match(cupid, query, body):
                              hc.match_side(st["teams"][str(hc._default_slot(st))], teamid, user,
                                            hc._tactics(st)[1]),
                              # the AI clubs only; my own cards keep the grades I gave them
-                             hc.match_side(hc.set_card_grade(hc.roster_team(opp), hc.CUP_AI_GRADE), opp))
+                             hc.match_side(hc.set_card_grade(hc.roster_team(opp), hc.CUP_AI_GRADE),
+                                           opp, cpu_form=True))
     gs = match["gamesettings"]
     gs["home"] = home == teamid
     gs["kit"] = ["home", "away"] if gs["home"] else ["away", "home"]

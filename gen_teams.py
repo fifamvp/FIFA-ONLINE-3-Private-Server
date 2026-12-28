@@ -897,7 +897,9 @@ def compose(rows, size, mins=None, max_gk=MAX_GK, quota=None, prefs=None):
         midfielders from squeezing the defenders out. `GK` doubles as the keeper cap. The quota
         need not add up to `size`: 3+8+7+4 = 22 of 23 leaves one WILDCARD place, taken at the end
         from the highest-rated card left in the whole pool, regardless of line or role -- except a
-        keeper once the quota is met (no fourth GK unless the pool cannot field `size`).
+        keeper once the quota is met (no fourth GK unless the pool cannot field `size`). A roster
+        larger than 23 (the 26-man Super World Cup) keeps that same 23rd wildcard, and its extra
+        places beyond 23 take one defender, one midfielder, then the best cards left by rating.
       * `prefs` (config `roster_prefs`, needs `quota`) refines each line into POSITION roles,
         e.g. {"DF":{"CB":4,"RB":2,"LB":2},"MF":{"CDM":1,"CM":2},"FW":{"ST":2},
               "_team":{"W":2}}. Each role's number is a TARGET head count: take that many best
@@ -1028,6 +1030,30 @@ def compose(rows, size, mins=None, max_gk=MAX_GK, quota=None, prefs=None):
         #    i.e. the best players who did not make the structured 22. Keepers are excluded once
         #    the quota is met: a fourth keeper only happens when the pool itself is too small to
         #    field `size` (compose returns early in that case, so the wildcard never smuggles one in).
+        def wildcard_ok(i, ln):
+            return i not in keep and not (ln == "GK" and counts.get("GK", 0) >= gk_cap)
+
+        # 6a) The standard 23rd place: highest-rated card left in the pool, any line.
+        first = max(0, min(size, ROSTER_SIZE) - structured)
+        while first > 0:
+            i = next((i for i, r in enumerate(rows) if wildcard_ok(i, line_of(r))), None)
+            if i is None:
+                break
+            add(i, line_of(rows[i]))
+            first -= 1
+        # 6b) Places beyond the 23-man baseline (the 26-man Super World Cup has three): one
+        #     defender, one midfielder, then the rest by rating. Without these, all four
+        #     wildcards went to the best-rated cards left and a 26-man squad could carry only
+        #     its quota of 8 DF / 7 MF while stacking forwards.
+        if size > ROSTER_SIZE:
+            for ln in ("DF", "MF"):
+                if len(keep) >= size:
+                    break
+                i = next((i for i, r in enumerate(rows)
+                          if i not in keep and line_of(r) == ln), None)
+                if i is not None:
+                    add(i, ln)
+        # 6c) Everything left: best cards by rating (same keeper cap as above).
         for i, r in enumerate(rows):
             if len(keep) >= size:
                 break

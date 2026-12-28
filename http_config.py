@@ -47,13 +47,14 @@ from modules.localization import (LANGUAGE, is_chinese, localize_pack_terms, loc
 # re-exported here so the call sites below (and any tool importing http_config) still see the
 # old names; the rules themselves live in the module.
 from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHTS,
-                                   FITNESS_PREFIXES, INJURY_ENABLED, INJURY_REST_MATCHES,
-                                   SQUAD_CONDITION_DEFAULT, SQUAD_STAMINA_DEFAULT,
-                                   STAMINA_ENABLED, STAMINA_REST_GAIN,
+                                   FITNESS_PREFIXES, INJURY_ENABLED,
+                                   INJURY_REST_MATCHES, SQUAD_CONDITION_DEFAULT,
+                                   SQUAD_STAMINA_DEFAULT, STAMINA_ENABLED, STAMINA_REST_GAIN,
                                    apply_cup_kickoff_recovery, apply_fitness,
-                                   apply_league_kickoff_recovery, randomize_cpu_fitness,
-                                   match_condition_grade, roll_match_conditions,
-                                   store_match_fitness)
+                                   apply_league_kickoff_recovery, condition_factor,
+                                   cpu_card_form_score, randomize_cpu_fitness,
+                                   select_cpu_lineup, match_condition_grade,
+                                   roll_match_conditions, store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
 from modules.tournaments import (advance_league_discipline, apply_league_discipline,
@@ -915,17 +916,22 @@ def roster_team(teamid):
     return roster(teamid)["team"]
 
 
-def match_side(raw, teamid, user=None, tactics=None, colors=False):
+def match_side(raw, teamid, user=None, tactics=None, colors=False, cpu_form=False):
     """match.side.<left|right>: PlayerListUtil.generateCaptainFromMatchInfo reads side.team
     {teamid, squad, players}, side.players (the users: id, name, levelinfo), MatchProxy
     fetchMatchSide* read squad, tactics, ready. tactics is the preset ARRAY (as
     /game/my/tactic/all): native 0x949170 iterates it ({id, bus, cc, def, teammentality}).
 
+    `cpu_form` marks an AI side: roll its per-card condition/stamina BEFORE the XI is picked and
+    re-pick the XI and bench by that form (see modules/player_status.select_cpu_lineup). Never
+    pass it on the player's own side or on a cached roster object.
     `colors` gives an AI side the team colors its XI meets -- a Liga opponent plays with the same
     club / nation / grade bonuses my side gets (a tournament's CPU side takes them too, in
     modules/cup_api.ep_cup_match). It stays off by default because an AI side is a whole club, so
     its club color is +4 for free."""
-    team = owned_team(raw)
+    if cpu_form:  # roll the AI's form BEFORE the XI is picked, so selection uses the same grades
+        randomize_cpu_fitness(raw, select=True)
+    team = owned_team(raw, cpu_card_form_score if cpu_form else None)
     # HUD grades go on the match side only -- owned_team() (squad / market / pre-match
     # lists) keeps its float OVR multiplier. See modules/player_status.py.
     roll_match_conditions(team)
@@ -1251,7 +1257,7 @@ def ep_match_campaign(query, body):
     # stage "created" call connectToTheSession -> native LobbyManager::ConnectSession, which
     # needs relayServer.address (crash without it).
     match = new_match("League_league", match_side(st["teams"][str(slot)], me["teamid"], user, _tactics(st)[1]),
-                      match_side(roster_team(ai), ai))
+                      match_side(roster_team(ai), ai, cpu_form=True))
     return _json({"result": True, "resources": [{"uri": f"/match/{match['id']}", "body": match}]})
 
 
@@ -2661,15 +2667,16 @@ def active_teamcolors(team):
     return out
 
 
-def fill_squad(sq, players):
+def fill_squad(sq, players, score=None):
     """11 starters + 7 subs (Enums.PLAYERPOSITION "SUB"; without a bench the squad screen says
     "Tidak cukup pemain"). A hole in the XI (issue #7: an upgrade of two starters of one
     player) takes the best sub; the bench is topped up with the best Tim inti cards. One card
     per player in the 18, like the client (PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_DUPLICATIONPLAYER).
-    ponytail: by rating, not by position; the manager re-arranges in Formasi."""
+    ponytail: by rating, not by position; the manager re-arranges in Formasi. `score` overrides
+    the card rating (CPU sides pass their condition/stamina-weighted score)."""
     pos = sq["positions"]
     card = {p["id"]: p for p in players}
-    best = lambda ps: sorted(ps, key=lambda p: -player_ovr(card.get(p["id"], p)))
+    best = lambda ps: sorted(ps, key=lambda p: -(score(p) if score else player_ovr(card.get(p["id"], p))))
     taken = {int(s["spid"]) % 1000000 for s in pos}
     spare = []
     for p in best(p for p in players if p.get("state") == "first"):  # Tim inti only
@@ -2739,9 +2746,10 @@ def player_form(card_id, day=None):
         roll -= w
 
 
-def owned_team(raw):
+def owned_team(raw, score=None):
     """A stored team ({players:[{spid,...}], squad:{positions,captain,kickers,...}}) in the
-    shape the client expects for a club it can show and play with (coach.team, match side.team)."""
+    shape the client expects for a club it can show and play with (coach.team, match side.team).
+    `score` is passed to fill_squad() to rank spare/bench cards (CPU form selection)."""
     team = dict(raw)
     # An owned club refers to player *instances*: PlayerListUtil.getBestEleven maps
     # squad.positions[].id -> players[]._id (spid alone gives an empty XI -> null -> the
@@ -2772,7 +2780,7 @@ def owned_team(raw):
                        for p in team["players"]]
     sq = dict(team["squad"])
     sq["positions"] = [dict(p, id=str(p.get("id") or p["spid"])) for p in sq["positions"]]
-    fill_squad(sq, team["players"])
+    fill_squad(sq, team["players"], score)
     # like the kickers below: a captain outside the XI (a stale/old save, or one moved
     # to the bench) would leave Formasi's default selection and the Peran panel empty
     sq["captain"] = squad_captain(sq, team["players"])
@@ -3586,10 +3594,10 @@ def league_match_body(st, req, playtype):
     grade = cpu_grade(lg.get("difficultyselect", 10))  # normal: +0 cards at LV.1..23 (rising per tier)
     level = cpu_level(lg.get("difficultyselect", 10))  # master: +N cards, every one at LV.23
     # No CPU fitness is persisted: the server only sees matches I actually play, so an AI
-    # club's other fixtures cannot be tracked. Roll a fresh 0.9..1.0 bar each kickoff, on a
-    # private copy so a cached roster object never gets mutated.
+    # club's other fixtures cannot be tracked. match_side(cpu_form=True) rolls a fresh
+    # condition + 0.9..1.0 bar and re-picks the XI on this private copy, so a cached roster
+    # object never gets mutated.
     cpu_raw = copy.deepcopy(graded_roster_team(opp, grade, level))
-    randomize_cpu_fitness(cpu_raw)
     # Suspended cards are removed from a copy of my stored club so the saved squad is untouched;
     # owned_team/fill_squad refills the 18 slots from the remaining cards.
     my_raw = copy.deepcopy(st["teams"][str(_default_slot(st))])
@@ -3598,7 +3606,7 @@ def league_match_body(st, req, playtype):
                       match_side(my_raw, teamid, user, _tactics(st)[1]),
                       # colors=True: the CPU club plays with the club / nation / grade bonuses its
                       # XI meets, the way my side does (it used to play with none at all)
-                      match_side(cpu_raw, opp, colors=True))
+                      match_side(cpu_raw, opp, colors=True, cpu_form=True))
     gs = match["gamesettings"]
     gs["home"] = req["home"] == teamid  # I am always the left side
     gs["kit"] = ["home", "away"] if gs["home"] else ["away", "home"]
@@ -8793,7 +8801,8 @@ def vm_colors_staff(team, vm):
 def vm_side(vm):
     """match.side for a virtual manager: his squad (each card at its grade and level) with its
     team colors and his staff, his style's tactic, his name on it (not "COM")."""
-    side = match_side(copy.deepcopy(vm_team(vm["_id"])), vm["teamid"], tactics=[style_tactic(vm_style(vm))])
+    side = match_side(copy.deepcopy(vm_team(vm["_id"])), vm["teamid"],
+                      tactics=[style_tactic(vm_style(vm))], cpu_form=True)
     vm_colors_staff(side["team"], vm)
     side["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
     return side
@@ -9528,7 +9537,7 @@ def ladder_match(st, room):
     mine = match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1])
     if kind == "vscom":
         vm, ai = None, room_ai_team(room)
-        match = new_match("League_2_league", mine, match_side(roster_team(ai), ai))
+        match = new_match("League_2_league", mine, match_side(roster_team(ai), ai, cpu_form=True))
         away = ai
     elif kind == "exhibition":  # each side the club picked in the room, at its own squad
         guest = room["side"]["right"]["players"]
@@ -9536,7 +9545,7 @@ def ladder_match(st, room):
         lt = room["side"]["left"].get("authTeamId") or EXHIBITION_TEAMS[0]
         away = room["side"]["right"].get("authTeamId") or EXHIBITION_TEAMS[1]
         mine = match_side(roster_team(lt), lt, user, [default_tactic(0)])
-        theirs = match_side(roster_team(away), away, tactics=[style_tactic(vm_style(vm))])
+        theirs = match_side(roster_team(away), away, tactics=[style_tactic(vm_style(vm))], cpu_form=True)
         theirs["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
         mine["team"]["teamcolors"] = []
         match = new_match("League_2_league", mine, theirs)
@@ -9549,7 +9558,7 @@ def ladder_match(st, room):
         lt = run["teamid"]
         away, grade, vm = arena_opponent(run, len(run["matches"]) + 1)
         mine = match_side(roster_team(lt), lt, user, [default_tactic(0)])
-        theirs = match_side(roster_team(away), away, tactics=[style_tactic(vm_style(vm))])
+        theirs = match_side(roster_team(away), away, tactics=[style_tactic(vm_style(vm))], cpu_form=True)
         theirs["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
         mine["team"]["teamcolors"] = []
         match = new_match("League_2_league", mine, theirs)
