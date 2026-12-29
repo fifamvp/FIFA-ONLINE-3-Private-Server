@@ -8712,8 +8712,9 @@ def vm_theme_keys():
 def vm_theme_pool(kind, key):
     """{role: [VmCard]} of the cards a club / nation / color theme takes."""
     hist = tc_static()[1]
+    spids = tc_special_sets()[key][0] if kind == "color" else None
     fits = {"club": lambda c: c.team == key or key in hist.get(c.pid, ()), "nation": lambda c: c.nation == key,
-            "color": lambda c: c.spid in tc_special_sets()[key][0]}[kind]
+            "color": lambda c: c.spid in spids}[kind]
     return {role: [c for c in cs if fits(c)] for role, cs in vm_card_pool().items()}
 
 
@@ -12845,6 +12846,21 @@ class H(http.server.BaseHTTPRequestHandler):
         pass  # we do our own logging
 
 
+def warm_vm():
+    """Fill the VM caches the Rank screens and matchmaking need, in the background: the first
+    /ladder/friends/info (20 vm_ratings) used to take ~10 s cold and hold the Rank screen, and
+    the first opponent squad hit the same unmade caches. Only reads static config + players."""
+    import traceback
+    try:
+        virtual_managers()
+        vm_theme_keys()
+        day = vm_day()
+        for m in vm_friends():
+            vm_ratings(m["_id"], day)
+    except Exception:
+        traceback.print_exc()
+
+
 def init():
     """One-time warm-up before the server takes requests. Keep it synchronous-friendly: the
     caller runs it before serve_forever so the first match request cannot race the warm-up."""
@@ -12853,6 +12869,7 @@ def init():
     # Only reads static config + players, no state.
     tc_build()
     threading.Thread(target=warm_packs, daemon=True, name="packs").start()
+    threading.Thread(target=warm_vm, daemon=True, name="vmwarm").start()
     threading.Thread(target=presence_loop, daemon=True, name="presence").start()
     threading.Thread(target=market_loop, daemon=True, name="market").start()
     threading.Thread(target=live_boost_loop, daemon=True, name="liveboost").start()
