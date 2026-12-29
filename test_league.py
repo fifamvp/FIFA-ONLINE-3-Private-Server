@@ -413,7 +413,7 @@ def main():
         day, (cards, hist), seen = hc.vm_day(), hc.tc_static(), Counter()
         for vm in hc.virtual_managers()[::15]:
             _, rec = hc.vm_origin(vm["_id"], day)
-            centre = 64 + (max(rec["elo"]) - hc.LADDER_START) * 18 // 780
+            centre = hc.vm_centre(rec, hc.vm_live_elo(vm["_id"], day))
             xi_slots = hc.style_slots(hc.vm_style(rec)) or hc.roster_team(rec["teamid"])["squad"]["positions"]
             kind, key = hc.vm_theme(vm["_id"], centre, tuple(hc.POS_ROLE[s["pos"]] for s in xi_slots), rec["teamid"])
             seen[kind] += 1

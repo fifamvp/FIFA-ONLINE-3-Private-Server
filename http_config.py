@@ -51,13 +51,14 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    INJURY_REST_MATCHES, SQUAD_CONDITION_DEFAULT,
                                    SQUAD_STAMINA_DEFAULT, STAMINA_ENABLED, STAMINA_REST_GAIN,
                                    apply_cup_kickoff_recovery, apply_fitness,
-                                   apply_league_kickoff_recovery, condition_factor,
+                                   apply_ladder_kickoff_recovery, apply_league_kickoff_recovery, condition_factor,
                                    cpu_card_form_score, randomize_cpu_fitness,
                                    select_cpu_lineup, match_condition_grade,
                                    roll_match_conditions, store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
-from modules.tournaments import (advance_league_discipline, apply_league_discipline,
+from modules.tournaments import (advance_ladder_discipline, advance_league_discipline,
+                                 apply_ladder_discipline, apply_league_discipline,
                                  cup_lineup_side, cup_or_tournament_meta,
                                  league_discipline_rule, store_league_discipline)
 
@@ -2773,7 +2774,7 @@ def owned_team(raw, score=None):
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
     team["players"] = [{**({} if p.get("team2") and iid(p) not in in18 else {"state": "first"}), "grade": 0, "life": 100,
                         "stamina": SQUAD_STAMINA_DEFAULT, "condition": SQUAD_CONDITION_DEFAULT,
-                        **{k: v for k, v in p.items() if k not in ("team2", "_last_match_played")},
+                        **{k: v for k, v in p.items() if k != "team2" and not k.startswith("_")},
                         "levelinfo": player_levelinfo(p),
                         "__badges": card_badges(p["spid"]),
                         "_id": iid(p), "id": iid(p), "price": card_price(p["spid"], grade_of(p))}
@@ -8383,8 +8384,8 @@ def vm_set_generation(gen):
     with open(VM_GEN_FILE, "w", encoding="utf-8") as f:
         json.dump({"gen": gen}, f)
     VM_GEN = gen
-    for f in (vm_crowd, vm_skill, vm_thirds, vm_base, vm_extra, vm_newcomers, vm_theme, vm_squad, vm_ratings,
-              vm_value, club_vm_points, ai_clubs):
+    for f in (vm_crowd, vm_skill, vm_thirds, vm_base, vm_extra, vm_newcomers, vm_theme, vm_live_elo, vm_squad,
+              vm_ratings, vm_value, club_vm_points, ai_clubs):
         f.cache_clear()
     VM_SEASON.clear()
 VM_MAX = 2000  # the crowd stops growing here (user: "max player ai online 1000"; issue #36: doubled)
@@ -8640,11 +8641,29 @@ def vm_card_pool():
 #   star    a card of one famous player (reputation 4+), the rest his top club's or nation's mates
 #   meta    the stats that win games in FO3 by role (VM_META: pace up front, size and strength at the back)
 #   stat    one stat group (VM_STAT_THEMES): pace, power, technique, passing, defence, shooting, youth, old school
-# A theme takes cards near his rating only (+-VM_THEME_WIDTH: no stronger squads), a slot it cannot
-# fill takes any card, and a club, nation, color or star theme must fill VM_THEME_MIN of his XI.
+# A theme takes cards near his rating only (+-vm_theme_width(centre): no stronger squads), a slot it
+# cannot fill takes any card, and a club, nation, color or star theme must fill VM_THEME_MIN of his XI.
 VM_THEMES = (("free", 30, 15, 5), ("club", 25, 20, 15), ("nation", 15, 15, 15), ("color", 5, 15, 20),
              ("star", 5, 10, 10), ("meta", 5, 10, 20), ("stat", 15, 15, 15))  # (theme, beginner, intermediate, advanced)
 VM_THEME_WIDTH, VM_THEME_MIN = 8, 9
+VM_THEME_UNDER = 6  # from 传奇A on: a theme card may sit at most this far under his centre
+
+
+def vm_theme_width(centre):
+    """Theme window above his rating: VM_THEME_WIDTH below 传奇A (centre 86), then wider where
+    the card pool thins out above 90: 10 at 86-90 and 12 from 92 up (see vm_theme_fit)."""
+    return VM_THEME_WIDTH if centre < 86 else 10 if centre < 92 else 12
+
+
+def vm_theme_fit(ovr, centre):
+    """Whether a card of rating ovr fits a theme squad centred at centre: +-VM_THEME_WIDTH below
+    传奇A (centre 86), else VM_THEME_UNDER under and vm_theme_width above (no weak floaters, no
+    stronger squads)."""
+    if centre < 86:
+        return abs(ovr - centre) <= VM_THEME_WIDTH
+    return centre - VM_THEME_UNDER <= ovr <= centre + vm_theme_width(centre)
+
+
 VM_TOP_CLUBS = (243, 241, 240, 11, 10, 5, 9, 1, 18, 21, 22, 45, 47, 44, 52, 48, 73)  # Real Madrid .. PSG
 VM_TOP_NATIONS = (54, 52, 45, 21, 18, 14, 27, 34, 38, 7, 60, 10)  # Brazil .. Croatia
 VM_STAT_THEMES = ("pace", "power", "tech", "passing", "defence", "shooting", "youth", "veteran")
@@ -8700,7 +8719,7 @@ def vm_theme_pool(kind, key):
 def vm_theme_cover(kind, key, roles, centre):
     """XI slots (roles) a club / nation / color theme fills near the rating centre."""
     pool = vm_theme_pool(kind, key)
-    return sum(min(n, sum(abs(c.ovr - centre) <= VM_THEME_WIDTH for c in pool.get(role, ())))
+    return sum(min(n, sum(vm_theme_fit(c.ovr, centre) for c in pool.get(role, ())))
                for role, n in collections.Counter(roles).items())
 
 
@@ -8742,8 +8761,11 @@ def vm_theme_cards(theme, role, centre, used):
         return []
     pool = (vm_theme_pool(*key[1:]) if kind == "star" else vm_theme_pool(kind, key)
             if kind in ("club", "nation", "color") else vm_card_pool())
-    for width in (4, VM_THEME_WIDTH):
-        cand = [c for c in pool.get(role, ()) if abs(c.ovr - centre) <= width and c.pid not in used]
+    width0 = vm_theme_width(centre)
+    for width in (4, width0):
+        cand = [c for c in pool.get(role, ())
+                if (abs(c.ovr - centre) <= width if width == 4 else vm_theme_fit(c.ovr, centre))
+                and c.pid not in used]
         if cand and kind in ("meta", "stat"):  # the best fifth of the cards near his rating
             cand.sort(key=lambda c: -vm_score(c, role, key if kind == "stat" else kind))
             return cand[:max(3, len(cand) // 5)]
@@ -8802,26 +8824,54 @@ def vm_origin(vid, day):
                 next(((0, m) for m in vm_base() + vm_extra() if m["_id"] == vid), None))
 
 
+@functools.lru_cache(maxsize=None)
+def vm_live_elo(vid, day):
+    """His best ladder rating at the start of crowd day `day` (the crowd virtual_managers builds,
+    hour 0); his base rating on another day (a test's day, team value history)."""
+    _, base = vm_origin(vid, day)
+    if day != vm_day():
+        return max(base["elo"])
+    t = VM_EPOCH + day * 86400
+    sid = ladder_season(t)[0]
+    m = next((m for m in vm_crowd(sid, time.gmtime(t).tm_mday, 0) if m["_id"] == vid), None)
+    return max(m["elo"]) if m else max(base["elo"])
+
+
+def vm_centre(vm, live):
+    """His card rating centre: 64 (a beginner) to 82 by his first ladder rating, or from 传奇A
+    (live rating 1700) on: 86 at 1700, 90 at 1800, 92 at 1860, 96 at 1920, 100 at 1980 (the
+    ultimate legends)."""
+    if live >= 1700:
+        return 100 if live >= 1980 else 96 if live >= 1920 else 92 if live >= 1860 else 90 if live >= 1800 else 86
+    return 64 + (max(vm["elo"]) - LADDER_START) * 18 // 780
+
+
 @functools.lru_cache(maxsize=512)
 def vm_squad(vid, day):
     """His squad on crowd day `day` (user: "skuad lawan kurang random session"): his style's
     formation (VM_STYLES; else his club's) and his club's kit, every position a random card of any
     season in that role, rated by his first ladder rating (about 64 for a beginner to 82 at
-    Legendary, +-4), plus 7 on the bench. Each card has its own grade (his grade +-1) and level
+    Legendary, +-4; see vm_centre for 传奇A and up), plus 7 on the bench. Each card has its own grade (his grade +-1) and level
     (1..2 for a beginner up to 1..8, by his rating). Then every day since he joined lives
     (VM_LIFE, seeded by his id and the day): a transfer swaps one of his 18 for another card of
     that role, an upgrade try moves one card by the Upgrade odds (ENHANCE_RATE; a failed try from
-    +ENHANCE_DROP_FROM drops a grade; at most his grade + 2), and each starter may gain a level
-    (at most 3 over his range)."""
+    +ENHANCE_DROP_FROM drops a grade; at most his grade + 2, or gold (+8) and up from 传奇A 100 分
+    (1800, +9 from 1860, +10 from 1920, all +10 from 1980); never below his floor), and each
+    starter may gain a level (at most 3 over his range)."""
     joined, vm = vm_origin(vid, day)
     rnd, rc = random.Random(vmseed(vid)), random.Random(vmseed(f"{vid}/cards"))
     club = roster_team(vm["teamid"])
     slots = style_slots(vm_style(vm))
     formation = next((f["formationid"] for f in formation_table()["common"]
                       if slots and f["formationname"] == VM_STYLES[vm_style(vm)][2]), club["squad"].get("formation"))
-    centre = 64 + (max(vm["elo"]) - LADDER_START) * 18 // 780
     top = 2 + (max(vm["elo"]) - LADDER_START) * 6 // 780  # his cards' levels: 1..top
-    gmax, lmax = min(10, vm["grade"] + 2), min(PLAYER_MAX_LEVEL, top + 3)
+    live = vm_live_elo(vid, day)
+    centre = vm_centre(vm, live)
+    # 传奇A (1700) 100 分以上 (1800): every card is gold (+8) or better; +9 from 1860, +10 from
+    # 1920; from 1980 every card is +10
+    gfloor = 10 if live >= 1980 else 8 if live >= 1800 else 1
+    gmax = min(10, max(vm["grade"] + 2, gfloor + max(0, live - 1800) // 60))
+    lmax = min(PLAYER_MAX_LEVEL, top + 3)
     pool = vm_card_pool()
     xi = slots or club["squad"]["positions"]
     roles = tuple(POS_ROLE[s["pos"]] for s in xi)
@@ -8838,7 +8888,10 @@ def vm_squad(vid, day):
             if cand:
                 break
         c = r.choice(cand)
-        grade = max(1, min(gmax, vm["grade"] + rc.choice((-1, 0, 0, 1))))
+        if gfloor > 1:  # 金卡以上: +8 起步, 随分数到 +9 / +10
+            grade = max(gfloor, gmax - rc.choice((0, 0, 1, 2)))
+        else:
+            grade = max(1, min(gmax, vm["grade"] + rc.choice((-1, 0, 0, 1))))
         return [slot, c.ovr, c.spid, c.pid, grade, rc.randint(1, top)]
 
     chosen = []
@@ -8866,7 +8919,7 @@ def vm_squad(vid, day):
                 # Virtual managers have no material card: use the diagonal cell
                 # (material = target), identical to the old 1D rate for old configs.
                 p = ENHANCE_RATE[g][g - 1] if 1 <= g < len(ENHANCE_RATE) else 1.0
-                c[4] += 1 if r.random() < p else -(g >= ENHANCE_DROP_FROM)
+                c[4] += 1 if r.random() < p else -(g >= ENHANCE_DROP_FROM and g > gfloor)
         for c in chosen:
             if c[0]["pos"] < POS_SUB and r.random() < VM_LIFE[2]:
                 c[5] = min(lmax, c[5] + 1)
@@ -9653,7 +9706,19 @@ def ladder_match(st, room):
         kind = "friendly"  # no run to play: an ordinary match
     me = coach_me(st, _default_slot(st)); teamid = me["teamid"]
     user = {"id": me["id"], "name": me["name"], "levelinfo": me["levelinfo"]}
-    mine = match_side(st["teams"][str(_default_slot(st))], teamid, user, _tactics(st)[1])
+    if kind in ("ladder", "koth"):
+        # Rank reads/writes rankedstamina and KOTH es2stamina; neither shares the league's
+        # `stamina` slot, so apply their kickoff percentages to their own slot before building
+        # the side. League and cup recovery never touches these slots.
+        apply_ladder_kickoff_recovery(st, "ranked" if kind == "ladder" else "es2")
+    my_team = st["teams"][str(_default_slot(st))]
+    if kind == "ladder":
+        # Rank suspensions: remove card(s) serving a ban from a copy of my club so the squad
+        # screen / kickoff auto-replaces them while the saved squad stays untouched. The copy
+        # also keeps the kicked-off (recovered) stamina values just written above.
+        my_team = copy.deepcopy(my_team)
+        apply_ladder_discipline(my_team, st)
+    mine = match_side(my_team, teamid, user, _tactics(st)[1])
     if kind == "vscom":
         vm, ai = None, room_ai_team(room)
         match = new_match("League_2_league", mine, match_side(roster_team(ai), ai, cpu_form=True))
@@ -9724,9 +9789,21 @@ def ladder_match(st, room):
             for p in match["side"][side]["players"]:
                 p["matchstats"] = [{"type": "Regional_League", "elorating": elo}]
             # PlayerListUtil takes a Regional_League card's stamina from es2stamina (no default:
-            # my squad screen showed empty stamina bars)
+            # my squad screen showed empty stamina bars); KOTH keeps its own es2 slot, so only
+            # fill cards that never had one rather than borrowing the league's stamina.
             for card in match["side"][side]["team"]["players"]:
-                card["es2stamina"] = card.get("stamina", 1)
+                if card.get("es2stamina") is None:
+                    card["es2stamina"] = 1.0
+    if kind == "ladder":
+        # PlayerListUtil / SquadUtil read a Ladder card's stamina from rankedstamina. A CPU
+        # side carries only the rolled `stamina` (randomize_cpu_fitness), so its Rank squad
+        # screen showed empty stamina bars while the match HUD was fine; mirror the CPU's
+        # rolled bar onto rankedstamina. My own cards get 1.0 only when the slot is missing,
+        # never the league slot's value.
+        for side in ("left", "right"):
+            for card in match["side"][side]["team"]["players"]:
+                if card.get("rankedstamina") is None:
+                    card["rankedstamina"] = card.get("stamina", 1.0) if side == "right" else 1.0
     # The opponent stays a side user (generateCaptainFromMatchInfo, the game setting screen) but
     # nameless while the match is "created": connectToTheSession leaves users whose name is
     # undefined out of the native session, so it has one user and nobody to wait for (no relay
@@ -9765,6 +9842,7 @@ def ladder_result(st, mid, req):
         mine, theirs, sh, sa = theirs, mine, sa, sh
     if p.get("kind", "ladder") == "ladder":
         ladder_record(st, p["index"], vm, mine, theirs, sh, sa)
+        advance_ladder_discipline(st)  # the ban served in this completed Rank match
     elif p["kind"] == "koth":
         old, new, streak = koth_record(st, vm, mine, theirs, sh, sa)
         if (st.get("match") or {}).get("id") == mid and "reward" in st["match"]:  # the reward screen's "Poin Divisi"

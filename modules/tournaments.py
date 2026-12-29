@@ -1555,16 +1555,9 @@ def advance_league_discipline(st, rnd):
             rec["suspended"] = max(0, int(rec.get("suspended") or 0) - 1)
 
 
-def apply_league_discipline(raw, st):
-    """On a copy of the coach's stored club before a league kickoff, remove suspended cards
-    and their squad slots (owned_team/fill_squad then refills the 18) and record the served
-    suspensions on the season's discipline state so advance_league_discipline() consumes
-    exactly one match. Returns the number of suspended cards removed."""
-    disc = league_discipline_state(st)
-    suspended = discipline_suspended(disc) if disc else {}
-    if not suspended or not raw:
-        return 0
-    disc["_suspended"] = sorted(suspended)
+def _remove_suspended_from_raw(raw, suspended):
+    """Drop suspended spids from a raw club copy's players and squad slots (owned_team /
+    fill_squad then refills the 18). Returns the number of card instances removed."""
     players = raw.get("players") or []
     bad_iids = {str(hc.iid(p)) for p in players if str(p.get("spid")) in suspended}
     bad_spids = {str(p.get("spid")) for p in players if str(p.get("spid")) in suspended}
@@ -1575,6 +1568,74 @@ def apply_league_discipline(raw, st):
                            if str(s.get("id") or s.get("spid")) not in bad_iids
                            and str(s.get("spid")) not in bad_spids]
     return len(bad_iids)
+
+
+def apply_league_discipline(raw, st):
+    """On a copy of the coach's stored club before a league kickoff, remove suspended cards
+    and their squad slots (owned_team/fill_squad then refills the 18) and record the served
+    suspensions on the season's discipline state so advance_league_discipline() consumes
+    exactly one match. Returns the number of suspended cards removed."""
+    disc = league_discipline_state(st)
+    suspended = discipline_suspended(disc) if disc else {}
+    if not suspended or not raw:
+        return 0
+    disc["_suspended"] = sorted(suspended)
+    return _remove_suspended_from_raw(raw, suspended)
+
+
+# --- Rank (Ladder) : same cards rule, fixed per the game's ladder rule ---------------------
+# Red card -> miss the next Rank match; every 3rd single yellow -> miss the next Rank match.
+# Accumulated cards are cleared when the suspension is triggered (and on a red).
+LADDER_YELLOW_LIMIT = 3
+LADDER_YELLOW_SUSPENSION = 1
+LADDER_RED_SUSPENSION = 1
+LADDER_DISCIPLINE_RULE = {"yellow_limit": LADDER_YELLOW_LIMIT,
+                          "yellow_suspension": LADDER_YELLOW_SUSPENSION,
+                          "red_suspension": LADDER_RED_SUSPENSION, "clear_after": []}
+
+
+def ladder_discipline_state(st):
+    """The Rank card ledger on the saved state (`st["ladder_discipline"]`), created lazily.
+    Shared by every Ladder_* mode (1v1 / 2v2 / 3v3 / Manager)."""
+    if not isinstance(st, dict):
+        return None
+    disc = st.get("ladder_discipline")
+    if not isinstance(disc, dict):
+        disc = {"rule": dict(LADDER_DISCIPLINE_RULE), "cards": {}, "cleared": []}
+        st["ladder_discipline"] = disc
+    return disc
+
+
+def store_ladder_discipline(st, match, stats):
+    """Accumulate the cards my side received in a Rank match (matchStats cards:[yellow, red])."""
+    disc = ladder_discipline_state(st)
+    return accumulate_discipline(disc, (disc or {}).get("rule"), stats, match, mine=True, tag="ladder")
+
+
+def apply_ladder_discipline(raw, st):
+    """On a copy of my stored club before a Rank kickoff, remove suspended cards / squad slots
+    and record the served list so advance_ladder_discipline() consumes exactly one match."""
+    disc = ladder_discipline_state(st)
+    suspended = discipline_suspended(disc) if disc else {}
+    if not suspended or not raw:
+        return 0
+    disc["_suspended"] = sorted(suspended)
+    return _remove_suspended_from_raw(raw, suspended)
+
+
+def advance_ladder_discipline(st):
+    """After a completed Rank match: consume one match of each suspension that was served.
+    An abandoned match never reaches this, so the card stays suspended for the next one."""
+    disc = ladder_discipline_state(st)
+    if not disc:
+        return
+    cards = disc.setdefault("cards", {})
+    for spid in disc.pop("_suspended", None) or []:
+        rec = cards.get(str(spid))
+        if rec:
+            rec["suspended"] = max(0, int(rec.get("suspended") or 0) - 1)
+            if rec["suspended"] == 0 and not rec.get("yellow"):
+                cards.pop(str(spid), None)
 
 
 def advance_cup_discipline(cup, phase, rnd):
