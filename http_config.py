@@ -8724,6 +8724,29 @@ def vm_theme_cover(kind, key, roles, centre):
                for role, n in collections.Counter(roles).items())
 
 
+@functools.lru_cache(maxsize=1)
+def vm_nation_teamids():
+    """{nationality code: national teamid} of the game's national sides (config/nations.json).
+    VM_TOP_NATIONS holds EA nationality codes; a match side's teamid is the national team's
+    own id (league 78), which is what the cup picker and kit loader use."""
+    out = {}
+    for tid, code in sorted(gen_teams.nation_codes().items()):
+        out.setdefault(code, tid)
+    return out
+
+
+def vm_theme_teamid(vm, theme):
+    """The team a manager's side plays under: a club or nation theme takes that club / national
+    side so its crest and kit match the cards. Season / special-color, star, meta and stat themes
+    have no single club (e.g. the 终极巨星 color) and keep the manager's own teamid."""
+    kind, key = theme
+    if kind == "club":
+        return key
+    if kind == "nation":
+        return vm_nation_teamids().get(key, vm["teamid"])
+    return vm["teamid"]
+
+
 @functools.lru_cache(maxsize=4096)
 def vm_theme(vid, centre, roles, teamid):
     """(theme, key) of a manager's squad (VM_THEMES), seeded by his id: drawn by his tier (by his
@@ -8940,7 +8963,8 @@ def vm_squad(vid, day):
     best = sorted(xi, key=lambda x: -x[1])  # the kickers: his best outfield players (never the GK)
     squad = {"positions": [{**slot, "spid": spid} for slot, _, spid in xi], "captain": best[0][2],
              "kickers": [spid for slot, _, spid in best if slot["pos"]][:KICKERS], "formation": formation}
-    return {"teamid": vm["teamid"], "squad": squad, "players": players, "formations": club.get("formations", [])}
+    return {"teamid": vm_theme_teamid(vm, theme), "squad": squad, "players": players,
+            "formations": club.get("formations", [])}
 
 
 VM_STAFF_ORDER = ("FW", "MF", "DF", "GK", "MEDICAL", "PREMIUM", "FRONT")  # the role frames a manager fills as he rises
@@ -8973,8 +8997,11 @@ def vm_colors_staff(team, vm):
 
 def vm_side(vm):
     """match.side for a virtual manager: his squad (each card at its grade and level) with its
-    team colors and his staff, his style's tactic, his name on it (not "COM")."""
-    side = match_side(copy.deepcopy(vm_team(vm["_id"])), vm["teamid"],
+    team colors and his staff, his style's tactic, his name on it (not "COM"). His club / nation
+    theme also supplies the side's teamid (kit and crest), while season / special-color themes
+    keep his own club."""
+    team = copy.deepcopy(vm_team(vm["_id"]))
+    side = match_side(team, team["teamid"],
                       tactics=[style_tactic(vm_style(vm))], cpu_form=True)
     vm_colors_staff(side["team"], vm)
     side["players"] = [{"id": vm["_id"], "name": vm["name"], "levelinfo": {"level": vm["level"], "exp": 0}}]
@@ -9758,8 +9785,9 @@ def ladder_match(st, room):
         guest = room["side"]["right"]["players"] if kind == "friendly" else []
         vm = (vm_by_id(guest[0]["id"]) if guest else None) or (koth_opponent(st) if kind == "koth" else ladder_opponent(st, i))
         i = KOTH_LADDER if kind == "koth" else i
-        match = new_match("League_2_league_MGR" if i == 3 else "League_2_league", mine, vm_side(vm))
-        away = vm["teamid"]
+        theirs = vm_side(vm)
+        match = new_match("League_2_league_MGR" if i == 3 else "League_2_league", mine, theirs)
+        away = theirs["team"]["teamid"]
     apply_prematch(st, match)  # the game setting screen's stadium / time / weather / length steppers
     if kind in ("ladder", "koth") or kind == "boxing" and not arena:
         # a level score goes to extra time, then penalties (Enums.DRAWMODE_EXTRATIME; native end rule
@@ -9840,7 +9868,7 @@ def ladder_result(st, mid, req):
     h, a = req.get("home") or {}, req.get("away") or {}
     mine, theirs = int(h.get("score") or 0), int(a.get("score") or 0)
     sh, sa = int(h.get("shootout") or 0), int(a.get("shootout") or 0)
-    if str(h.get("id")) == str(vm["teamid"]) and str(a.get("id")) != str(h.get("id")):
+    if str(h.get("id")) == str(p.get("teamid")) and str(a.get("id")) != str(h.get("id")):
         mine, theirs, sh, sa = theirs, mine, sa, sh
     if p.get("kind", "ladder") == "ladder":
         ladder_record(st, p["index"], vm, mine, theirs, sh, sa)

@@ -486,6 +486,7 @@ def main():
             assert not hc.has_kit(113595) and hc.has_kit(1476)
             assert all(hc.has_kit(t) for _, ls in hc.club_index() for _, ts in ls for t in ts)
             assert all(hc.has_kit(m["teamid"]) for m in hc.virtual_managers())
+            assert all(hc.has_kit(hc.vm_side(vm)["team"]["teamid"]) for vm in hc.virtual_managers())
         # a Rank match: the PvP type, my user as the native session reads it, the opponent left
         # out of that session (nameless, unready) until the squad stage gives him back
         pushed = []  # ladder_found / ladder_squad push to the game over messenger.py: never to a running one
@@ -509,8 +510,11 @@ def main():
         assert "ladder_total" not in body(hc.ENDPOINTS["/ladder/my/info"]("", b""))
         # the result as matchStats sends it, his side first: I win 2-0
         vm, mine = hc.vm_by_id(hc._state()["ladder_pending"]["opponent"]), m["side"]["left"]["team"]["teamid"]
-        assert vm["teamid"] != mine
-        stats = {"home": {"id": vm["teamid"], "score": 0}, "away": {"id": mine, "score": 2}}
+        their = m["side"]["right"]["team"]["teamid"]  # club / nation themes play under their own teamid
+        # his side first: I win 2-0. If both sides share a teamid, home/away ids cannot tell them
+        # apart and the result follows gamesettings.home=True (my side is home).
+        stats = ({"home": {"id": their, "score": 0}, "away": {"id": mine, "score": 2}} if their != mine
+                 else {"home": {"id": mine, "score": 2}, "away": {"id": their, "score": 0}})
         body(hc.route(f"/match/{m['id']}/end")("", json.dumps(stats).encode()))
         st = hc._state(); lad = hc.my_ladder(st)
         assert lad["wins"][3] == lad["games"][3] == 1 and lad["elo"][3] > hc.LADDER_START and "ladder_pending" not in st
@@ -650,7 +654,8 @@ def main():
             assert answer[1]["body"] in mine("reply") and not answer[1]["myside"]
             assert len(post({"message": "tim", "target": "team"})) == 1 and not post({"message": "<P>x</P>", "type": "chat"})
             # the result: he wins 1-0; his word on it comes back as a banner on the Rank screen
-            stats = {"home": {"id": st["match"]["side"]["left"]["team"]["teamid"], "score": 0}, "away": {"id": vm["teamid"], "score": 1}}
+            stats = {"home": {"id": st["match"]["side"]["left"]["team"]["teamid"], "score": 0},
+                     "away": {"id": st["match"]["side"]["right"]["team"]["teamid"], "score": 1}}
             body(hc.route(f"/match/{mid}/end")("", json.dumps(stats).encode()))
             (uri, text), = after(lambda: hc.route("/room/1/back")("", b"{}"))
             assert uri == "/alert/vm/latest" and any(text == f"<FONT COLOR='#ffcc00'>{vm['name']}</FONT>: {line}" for line in mine("win"))
