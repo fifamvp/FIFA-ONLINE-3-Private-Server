@@ -57,7 +57,8 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    roll_match_conditions, store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
-from modules.tournaments import (advance_ladder_discipline, advance_league_discipline,
+from modules.tournaments import (advance_es2_discipline, advance_ladder_discipline,
+                                 advance_league_discipline, apply_es2_discipline,
                                  apply_ladder_discipline, apply_league_discipline,
                                  cup_lineup_side, cup_or_tournament_meta,
                                  league_discipline_rule, store_league_discipline)
@@ -9712,12 +9713,13 @@ def ladder_match(st, room):
         # the side. League and cup recovery never touches these slots.
         apply_ladder_kickoff_recovery(st, "ranked" if kind == "ladder" else "es2")
     my_team = st["teams"][str(_default_slot(st))]
-    if kind == "ladder":
-        # Rank suspensions: remove card(s) serving a ban from a copy of my club so the squad
-        # screen / kickoff auto-replaces them while the saved squad stays untouched. The copy
-        # also keeps the kicked-off (recovered) stamina values just written above.
+    if kind in ("ladder", "koth"):
+        # Rank / KOTH suspensions: remove card(s) serving a ban from a copy of my club so the
+        # squad screen / kickoff auto-replaces them while the saved squad stays untouched. The
+        # copy also keeps the kicked-off (recovered) stamina values just written above. The two
+        # modes read different ledgers, so a ban in one never removes a card in the other.
         my_team = copy.deepcopy(my_team)
-        apply_ladder_discipline(my_team, st)
+        (apply_ladder_discipline if kind == "ladder" else apply_es2_discipline)(my_team, st)
     mine = match_side(my_team, teamid, user, _tactics(st)[1])
     if kind == "vscom":
         vm, ai = None, room_ai_team(room)
@@ -9844,6 +9846,7 @@ def ladder_result(st, mid, req):
         ladder_record(st, p["index"], vm, mine, theirs, sh, sa)
         advance_ladder_discipline(st)  # the ban served in this completed Rank match
     elif p["kind"] == "koth":
+        advance_es2_discipline(st)  # the ban served in this completed Regional_League match
         old, new, streak = koth_record(st, vm, mine, theirs, sh, sa)
         if (st.get("match") or {}).get("id") == mid and "reward" in st["match"]:  # the reward screen's "Poin Divisi"
             st["match"]["reward"].update(preveloinfo={"elo": old}, eloinfo={"elo": new, "streak": streak, "goaldiff": mine - theirs})

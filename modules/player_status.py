@@ -617,3 +617,6 @@ def store_match_fitness(st, match, stats, cup=None):
     elif mtype.startswith("Ladder_"):
         from modules import tournaments
         tournaments.store_ladder_discipline(st, match, stats)
+    elif mtype == "Regional_League":
+        from modules import tournaments
+        tournaments.store_es2_discipline(st, match, stats)

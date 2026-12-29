@@ -1583,39 +1583,44 @@ def apply_league_discipline(raw, st):
     return _remove_suspended_from_raw(raw, suspended)
 
 
-# --- Rank (Ladder) : same cards rule, fixed per the game's ladder rule ---------------------
-# Red card -> miss the next Rank match; every 3rd single yellow -> miss the next Rank match.
+# --- Rank (Ladder) and Regional_League (KOTH) : same cards rule, fixed per the game's rule ----
+# Red card -> miss the next match in that mode; every 3rd single yellow -> miss the next match.
 # Accumulated cards are cleared when the suspension is triggered (and on a red).
+# The two modes keep separate ledgers (like their separate stamina slots), so a ban in one
+# does not carry into the other.
 LADDER_YELLOW_LIMIT = 3
 LADDER_YELLOW_SUSPENSION = 1
 LADDER_RED_SUSPENSION = 1
 LADDER_DISCIPLINE_RULE = {"yellow_limit": LADDER_YELLOW_LIMIT,
                           "yellow_suspension": LADDER_YELLOW_SUSPENSION,
                           "red_suspension": LADDER_RED_SUSPENSION, "clear_after": []}
+ES2_DISCIPLINE_KEY = "es2_discipline"
 
 
-def ladder_discipline_state(st):
-    """The Rank card ledger on the saved state (`st["ladder_discipline"]`), created lazily.
-    Shared by every Ladder_* mode (1v1 / 2v2 / 3v3 / Manager)."""
+def ladder_discipline_state(st, key="ladder_discipline"):
+    """The card ledger on the saved state (`st["ladder_discipline"]` or `st["es2_discipline"]`),
+    created lazily. `ladder_discipline` is shared by every Ladder_* mode (1v1 / 2v2 / 3v3 /
+    Manager); `es2_discipline` is Regional_League (KOTH)'s own ledger."""
     if not isinstance(st, dict):
         return None
-    disc = st.get("ladder_discipline")
+    disc = st.get(key)
     if not isinstance(disc, dict):
         disc = {"rule": dict(LADDER_DISCIPLINE_RULE), "cards": {}, "cleared": []}
-        st["ladder_discipline"] = disc
+        st[key] = disc
     return disc
 
 
-def store_ladder_discipline(st, match, stats):
-    """Accumulate the cards my side received in a Rank match (matchStats cards:[yellow, red])."""
-    disc = ladder_discipline_state(st)
-    return accumulate_discipline(disc, (disc or {}).get("rule"), stats, match, mine=True, tag="ladder")
+def store_ladder_discipline(st, match, stats, key="ladder_discipline"):
+    """Accumulate the cards my side received in a Rank / KOTH match (matchStats cards:[yellow, red])."""
+    disc = ladder_discipline_state(st, key)
+    return accumulate_discipline(disc, (disc or {}).get("rule"), stats, match, mine=True,
+                                 tag="ladder" if key == "ladder_discipline" else "es2")
 
 
-def apply_ladder_discipline(raw, st):
-    """On a copy of my stored club before a Rank kickoff, remove suspended cards / squad slots
-    and record the served list so advance_ladder_discipline() consumes exactly one match."""
-    disc = ladder_discipline_state(st)
+def apply_ladder_discipline(raw, st, key="ladder_discipline"):
+    """On a copy of my stored club before a Rank / KOTH kickoff, remove suspended cards / squad
+    slots and record the served list so advance_ladder_discipline() consumes exactly one match."""
+    disc = ladder_discipline_state(st, key)
     suspended = discipline_suspended(disc) if disc else {}
     if not suspended or not raw:
         return 0
@@ -1623,10 +1628,10 @@ def apply_ladder_discipline(raw, st):
     return _remove_suspended_from_raw(raw, suspended)
 
 
-def advance_ladder_discipline(st):
-    """After a completed Rank match: consume one match of each suspension that was served.
+def advance_ladder_discipline(st, key="ladder_discipline"):
+    """After a completed Rank / KOTH match: consume one match of each suspension that was served.
     An abandoned match never reaches this, so the card stays suspended for the next one."""
-    disc = ladder_discipline_state(st)
+    disc = ladder_discipline_state(st, key)
     if not disc:
         return
     cards = disc.setdefault("cards", {})
@@ -1636,6 +1641,22 @@ def advance_ladder_discipline(st):
             rec["suspended"] = max(0, int(rec.get("suspended") or 0) - 1)
             if rec["suspended"] == 0 and not rec.get("yellow"):
                 cards.pop(str(spid), None)
+
+
+def es2_discipline_state(st):
+    return ladder_discipline_state(st, ES2_DISCIPLINE_KEY)
+
+
+def store_es2_discipline(st, match, stats):
+    return store_ladder_discipline(st, match, stats, ES2_DISCIPLINE_KEY)
+
+
+def apply_es2_discipline(raw, st):
+    return apply_ladder_discipline(raw, st, ES2_DISCIPLINE_KEY)
+
+
+def advance_es2_discipline(st):
+    return advance_ladder_discipline(st, ES2_DISCIPLINE_KEY)
 
 
 def advance_cup_discipline(cup, phase, rnd):
