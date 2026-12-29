@@ -54,7 +54,8 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    apply_ladder_kickoff_recovery, apply_league_kickoff_recovery, condition_factor,
                                    cpu_card_form_score, randomize_cpu_fitness,
                                    select_cpu_lineup, match_condition_grade,
-                                   roll_match_conditions, store_match_fitness)
+                                   PLAYER_MATCH_RATING, match_late_bonus, match_player_rating,
+                                   match_rating_adjust, roll_match_conditions, store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
 from modules.tournaments import (advance_es2_discipline, advance_ladder_discipline,
@@ -3691,8 +3692,12 @@ def sim_result(match, events, my_home, rng=random):
                 # role = the squad position (0 = keeper put every player at the goal) and spid = the
                 # card's, whose season the labels show (issue #26); id/dbid stay the player id
                 "id": str(pid), "spid": int(p["spid"]), "dbid": pid, "role": p["pos"], "x": start[2], "y": round(1 - start[3], 4),
-                "rating": round(min(10.0, max(4.0, 6.0 + goals + 0.5 * assists + 0.3 * saves - 0.4 * yellow
-                                                   + rng.uniform(-0.4, 0.9))), 1),
+                "rating": round(min(PLAYER_MATCH_RATING["max"], max(PLAYER_MATCH_RATING["min"],
+                                    PLAYER_MATCH_RATING["base"] + goals + PLAYER_MATCH_RATING["goal_extra"] * max(0, goals - 1)
+                                    + PLAYER_MATCH_RATING["assist"] * assists
+                                    + PLAYER_MATCH_RATING["assist_extra"] * max(0, assists - 1)
+                                    + PLAYER_MATCH_RATING["save"] * saves + PLAYER_MATCH_RATING["yellow"] * yellow
+                                    + rng.uniform(*PLAYER_MATCH_RATING["noise"]))), 1),
                 "goals": goals, "assists": assists, "saves": saves, "shotsOnGoal": goals + shots,
                 "shotAttempt": goals + shots + rng.randint(0, 1) * bool(p["pos"]),
                 "passes": pair(20, 50, rng.uniform(0.7, 0.92)) if p["pos"] else pair(5, 15, 0.8),
@@ -3721,10 +3726,9 @@ def sim_result(match, events, my_home, rng=random):
                               "df": rng.randint(10, 30), "mf": rng.randint(40, 60), "fw": rng.randint(10, 30)}
     me, opp = ("home", "away") if my_home else ("away", "home")
     side = {me: teams[0], opp: teams[1]}
-    team_of, best = max(((name, p) for name, team in side.items() for p in team["players"]), key=lambda x: x[1]["rating"])
-    return {"myTeam": me, "opponentTeam": opp, "home": side["home"], "away": side["away"], "matchFinishedTime": 5400,
-            "forfeits": 0, "motm": {"team": team_of, "id": best["id"], "spid": best["spid"], "dbid": best["dbid"],
-                                    "rating": best["rating"], "name": "XXDISPLAYNAMEXX"}}
+    result = {"myTeam": me, "opponentTeam": opp, "home": side["home"], "away": side["away"], "matchFinishedTime": 5400,
+              "forfeits": 0, "motm": {}}
+    return match_rating_adjust(result, events=events)
 
 
 def ep_l2_match(query, body, sim=False):
@@ -4364,6 +4368,8 @@ def ep_match_end(mid, query, body):
         cp = st.get("cup_pending") or {}
         cup = (st.get("cups") or {}).get(cp.get("cupid") or "") if cp.get("id") == mid else None
         store_match_fitness(st, match, req, cup=cup)
+        if p and p.get("id") == mid and not forfeit:  # real league round: shared rating formula
+            match_rating_adjust(req)
         match["result"] = {k: v for k, v in req.items() if k != "_method"}
         if forfeit:
             mine_side = req.get("myTeam") if req.get("myTeam") in ("home", "away") else "home"

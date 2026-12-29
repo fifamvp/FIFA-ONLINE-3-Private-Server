@@ -6,7 +6,9 @@ SIGNED INTEGER grade (5/2/0/-2/-5) instead.  roll_match_conditions() therefore
 replaces the field on the match side only, leaving the squad side as a float.
 MatchStats reports injuries and long-term stamina per player;
 store_match_fitness() writes those back to the player's own stored instances
-after the match and ticks the rest counters.
+after the match and ticks the rest counters. PLAYER_MATCH_RATING and the shared
+post-match rating helpers also live here so every player-stat-driven rule
+that consumes MatchStats sits in one module.
 
 `hc` is http_config, resolved on first use (see modules/__init__.py): this
 module only needs iid() and _default_slot() from the host, never at import time.
@@ -620,3 +622,143 @@ def store_match_fitness(st, match, stats, cup=None):
     elif mtype == "Regional_League":
         from modules import tournaments
         tournaments.store_es2_discipline(st, match, stats)
+
+
+# Shared post-match rating parameters. Currently wired to league matches only, but the
+# naming is mode-neutral so the same formula can be enabled elsewhere later. Both real
+# matchStats reports and simulated results carry the same per-player fields; http_config
+# imports these names and uses them in ep_match_end() and sim_result().
+PLAYER_MATCH_RATING = {
+    "base": 6.0, "min": 2.0, "max": 10.0,
+    # per-player stat score (both real reports and simulated results carry the same fields)
+    "goal": 1.0, "goal_extra": 0.6,
+    "assist": 0.8, "assist_extra": 0.5,
+    "save": 0.3, "save_cap": 2.1,
+    "shot": 0.08, "shot_cap": 0.4,
+    "pass_base": 0.75, "pass_gain": 1.2, "pass_cap": 0.3, "pass_min_tries": 5,
+    "dribble": 0.1, "dribble_cap": 0.5,
+    "tackle": 0.2, "tackle_cap": 1.0,
+    "yellow": -0.4, "red": -1.0,
+    # result bonus (GK + DF also get the clean-sheet / conceded-goal adjustment)
+    "win": 1.0, "big_win": 1.5, "big_win_margin": 3,
+    "draw": 0.0, "loss": -0.5, "big_loss": -1.2,
+    "clean_sheet": 1.0, "conceded": -0.2, "defense_role_max": 8,
+    # simulated-only late winner bonus (no goal timestamps in real reports)
+    "late_goal_minute": 85, "late_goal": 0.5, "late_assist": 0.3,
+    "noise": (-0.4, 0.9),  # simulated baseline only
+}
+
+
+def _rating_pair(s, key):
+    v = s.get(key) if isinstance(s, dict) else None
+    return (list(v) + [0, 0])[:2] if isinstance(v, (list, tuple)) else [0, 0]
+
+
+def substitution_scale(p, stats):
+    """Fraction of the match a substitute was on the pitch, used to scale result bonuses.
+
+    `outTime` in MatchStats is the substitution minute (subOrder 0/1/2 -> 58/60/77 in the
+    saved report), so playing time = match length - outTime; matchFinishedTime is in seconds.
+    Missing/zero outTime leaves the scale at 1.0 (no scaling).
+    """
+    try:
+        out = float(p.get("outTime") or 0)
+        total = float((stats or {}).get("matchFinishedTime") or 5400) / 60.0
+    except (TypeError, ValueError):
+        return 1.0
+    if total <= 0 or out <= 0:
+        return 1.0
+    return min(1.0, max(0.0, (total - out) / total))
+
+
+def match_player_rating(p, gf, ga, cfg=PLAYER_MATCH_RATING, result_scale=1.0):
+    """Server-side match rating from one player's stats + the match result.
+    Keepers are not penalised for failed passes; GK + DF share clean-sheet and conceded-goal
+    adjustments so the defensive unit is graded on the goals it let in. `result_scale` only
+    scales the result/defensive bonus for substitutes -- individual stats stay unscaled."""
+    step = lambda n, first, extra: 0 if n <= 0 else first + extra * (n - 1)
+    goals, assists = int(p.get("goals") or 0), int(p.get("assists") or 0)
+    saves, sog = int(p.get("saves") or 0), int(p.get("shotsOnGoal") or 0)
+    pas, pat = _rating_pair(p, "passes")
+    drb, _ = _rating_pair(p, "dribbles")
+    tkl, _ = _rating_pair(p, "tackles")
+    yel, red = _rating_pair(p, "cards")
+    keeper = int(p.get("role") or 0) == 0
+    defender = int(p.get("role") or 0) <= cfg["defense_role_max"]
+    rate = (pas / pat - cfg["pass_base"]) * cfg["pass_gain"] if pat >= cfg["pass_min_tries"] else 0
+    if keeper:  # keepers may kick long; failed passes should not drag their rating down
+        rate = max(0, rate)
+    score = (cfg["base"]
+             + step(goals, cfg["goal"], cfg["goal_extra"])
+             + step(assists, cfg["assist"], cfg["assist_extra"])
+             + min(saves * cfg["save"], cfg["save_cap"])
+             + min(max(0, sog - goals) * cfg["shot"], cfg["shot_cap"])
+             + max(-cfg["pass_cap"], min(cfg["pass_cap"], rate))
+             + min(drb * cfg["dribble"], cfg["dribble_cap"])
+             + min(tkl * cfg["tackle"], cfg["tackle_cap"])
+             + cfg["yellow"] * yel + cfg["red"] * red)
+    margin = gf - ga
+    result = (cfg["big_win"] if margin >= cfg["big_win_margin"]
+              else cfg["win"] if margin > 0
+              else cfg["big_loss"] if margin <= -cfg["big_win_margin"]
+              else cfg["loss"] if margin < 0 else cfg["draw"])
+    if defender:
+        result += cfg["clean_sheet"] if ga == 0 else cfg["conceded"] * ga
+    return min(cfg["max"], max(cfg["min"], score + result * result_scale))
+
+
+def match_late_bonus(events, cfg=PLAYER_MATCH_RATING):
+    """Simulated-only: a winning goal at/after late_goal_minute gives its scorer and assister
+    a bonus. Real matchStats carry no goal timestamps, so this never fires for played leagues."""
+    score, goals = [0, 0], []
+    for e in events or []:
+        if e.get("event") == "GOAL_EVENT":
+            score[int(e.get("team") or 0)] += 1
+            goals.append((e, tuple(score)))
+    if score[0] == score[1]:
+        return {}
+    win = 0 if score[0] > score[1] else 1
+    last = next((e for e, sc in reversed(goals)
+                 if int(e.get("team") or 0) == win and sc[win] > sc[1 - win]), None)
+    if not last or int(last.get("time") or 0) < cfg["late_goal_minute"]:
+        return {}
+    minute, team, scorer = last.get("time"), int(last.get("team") or 0), int(last.get("player") or 0)
+    bonus = {scorer: cfg["late_goal"]}
+    for e in events or []:
+        if e.get("event") == "ASSIST_EVENT" and e.get("time") == minute and int(e.get("team") or 0) == team:
+            pid = int(e.get("player") or 0)
+            bonus[pid] = bonus.get(pid, 0) + cfg["late_assist"]
+    return bonus
+
+
+def match_rating_adjust(stats, cfg=PLAYER_MATCH_RATING, events=None):
+    """Apply the shared league rating formula to a matchStats dict, keeping the higher of the
+    client's rating and the server's computed one. Recomputes team ratings and MOTM."""
+    late = match_late_bonus(events, cfg) if events else {}
+    g = lambda s: int((stats.get(s) or {}).get("score") or 0)
+    for side, other in (("home", "away"), ("away", "home")):
+        t = stats.get(side) or {}
+        gf, ga = g(side), g(other)
+        # Starters get the full result bonus; substitutes scale only that shared result/defensive
+        # part by playing time (their own goals/assists/stats stay unscaled).
+        for arr, fixed_scale in ((t.get("players") or [], 1.0), (t.get("substitutes") or [], None)):
+            for p in arr:
+                r = float(p.get("rating") or 0)
+                if r <= 0:
+                    continue
+                scale = fixed_scale if fixed_scale is not None else substitution_scale(p, stats)
+                server = match_player_rating(p, gf, ga, cfg, result_scale=scale)
+                bonus = late.get(int(p.get("spid") or 0), 0)
+                p["rating"] = round(min(cfg["max"], max(cfg["min"], max(r, server) + bonus)), 1)
+        ps = t.get("players") or []
+        if ps:
+            t["rating"] = round(sum(float(p["rating"]) for p in ps) / len(ps), 2)
+    best = max(((s, p) for s in ("home", "away")
+                for p in (stats.get(s) or {}).get("players") or []),
+               key=lambda x: float(x[1]["rating"]), default=(None, None))
+    if best[1]:
+        motm = stats.get("motm") or {}
+        motm.update(team=best[0], id=best[1]["id"], spid=best[1]["spid"],
+                    dbid=best[1]["dbid"], rating=best[1]["rating"])
+        stats["motm"] = motm
+    return stats
