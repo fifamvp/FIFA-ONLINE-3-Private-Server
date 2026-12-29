@@ -12083,12 +12083,12 @@ ENDPOINTS.update({
 # are worth far more than a club earns). While cards are rented the club keeps 18 of its own
 # (rental_keeps), so the month's end never leaves it short of players.
 # --------------------------------------------------------------------------- #
-RENTAL_GRADE_MAX = 5  # config.search.grade: candidates come at +1..+5
+RENTAL_GRADE_MAX = 8  # config.search.grade: candidates come at +1..+8
 RENTAL_COST = 100  # config.scout.point: scout points of one transfer
 RENTAL_POINTS = (0, 1, 3)  # scout points of a live match of mine: loss, draw, win
-RENTAL_BUDGET = (86, 5)  # the squad value limit: eleven cards of this rating at this grade
+RENTAL_BUDGET = (88, 8)  # the squad value limit: eleven cards of this rating at this grade
 RENTAL_SHARE = 0.35  # of the limit: the dearest candidate
-RENTAL_MIN_OVR = 70  # candidates' lowest rating
+RENTAL_MIN_OVR = 83  # candidates' lowest rating
 RENTAL_ROWS = 8  # candidates per rating (of a line, in a season)
 RENTAL_LINE = {i: line for line, r in LINES.items() for i in r}  # Enums.PLAYERPOSITION -> GK|DF|MF|FW
 
