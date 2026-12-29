@@ -4043,7 +4043,8 @@ def _refresh_unsafe_vm_side(st, match):
     """A ladder match saved before the NG gap list was widened can still carry an opponent card
     whose bare has no engine row -- restarting the server alone will not rewrite that stored
     side. Rebuild only that VM side at kickoff, from the same day-seeded squad but with the new
-    card pool. My own cards are never filtered; an exhibition borrows a real club instead."""
+    card pool, at the matched ladder slot's rating. My own cards are never filtered; an
+    exhibition borrows a real club instead."""
     lp = st.get("ladder_pending") or {}
     if lp.get("id") != match.get("id") or not lp.get("opponent") or lp.get("kind") == "exhibition":
         return
@@ -4056,7 +4057,7 @@ def _refresh_unsafe_vm_side(st, match):
     vm = vm_by_id(lp["opponent"])
     if vm is None:
         return
-    fresh = vm_side(vm)
+    fresh = vm_side(vm, vm["elo"][lp["index"]])
     fresh["ready"] = ((match.get("side") or {}).get("right") or {}).get("ready", False)
     match["side"]["right"] = fresh
 
