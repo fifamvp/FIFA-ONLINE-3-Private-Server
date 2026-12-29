@@ -8644,10 +8644,12 @@ def vm_card_pool():
 #   stat    one stat group (VM_STAT_THEMES): pace, power, technique, passing, defence, shooting, youth, old school
 # A theme takes cards near his rating only (+-vm_theme_width(centre): no stronger squads), a slot it
 # cannot fill takes any card, and a club, nation, color or star theme must fill VM_THEME_MIN of his XI.
-VM_THEMES = (("free", 30, 15, 5), ("club", 25, 20, 15), ("nation", 15, 15, 15), ("color", 5, 15, 20),
-             ("star", 5, 10, 10), ("meta", 5, 10, 20), ("stat", 15, 15, 15))  # (theme, beginner, intermediate, advanced)
+VM_THEMES = (("free", 30, 15, 5), ("club", 25, 20, 24), ("nation", 15, 15, 22), ("color", 5, 15, 20),
+             ("star", 5, 10, 10), ("meta", 5, 10, 15), ("stat", 15, 15, 3))  # (theme, beginner, intermediate, advanced)
 VM_THEME_WIDTH, VM_THEME_MIN = 8, 9
 VM_THEME_UNDER = 6  # from 传奇A on: a theme card may sit at most this far under his centre
+VM_THEME_UNDER_CLUB = 18  # club pools thin out most at 90+: allow lower OVR, upgraded to +10
+VM_THEME_UNDER_NATION = 12  # nation pools are wider than single clubs, but still need room
 
 
 def vm_theme_width(centre):
@@ -8656,13 +8658,15 @@ def vm_theme_width(centre):
     return VM_THEME_WIDTH if centre < 86 else 10 if centre < 92 else 12
 
 
-def vm_theme_fit(ovr, centre):
+def vm_theme_fit(ovr, centre, kind=None):
     """Whether a card of rating ovr fits a theme squad centred at centre: +-VM_THEME_WIDTH below
     传奇A (centre 86), else VM_THEME_UNDER under and vm_theme_width above (no weak floaters, no
-    stronger squads)."""
+    stronger squads). Club / nation themes may reach deeper under centre: those extra cards get a
+    floor grade in vm_squad (+10 from 1800, +8 from 1600) so the squad stays gold-heavy."""
     if centre < 86:
         return abs(ovr - centre) <= VM_THEME_WIDTH
-    return centre - VM_THEME_UNDER <= ovr <= centre + vm_theme_width(centre)
+    under = VM_THEME_UNDER_CLUB if kind == "club" else VM_THEME_UNDER_NATION if kind == "nation" else VM_THEME_UNDER
+    return centre - under <= ovr <= centre + vm_theme_width(centre)
 
 
 VM_TOP_CLUBS = (243, 241, 240, 11, 10, 5, 9, 1, 18, 21, 22, 45, 47, 44, 52, 48, 73)  # Real Madrid .. PSG
@@ -8721,7 +8725,7 @@ def vm_theme_pool(kind, key):
 def vm_theme_cover(kind, key, roles, centre):
     """XI slots (roles) a club / nation / color theme fills near the rating centre."""
     pool = vm_theme_pool(kind, key)
-    return sum(min(n, sum(vm_theme_fit(c.ovr, centre) for c in pool.get(role, ())))
+    return sum(min(n, sum(vm_theme_fit(c.ovr, centre, kind) for c in pool.get(role, ())))
                for role, n in collections.Counter(roles).items())
 
 
@@ -8786,17 +8790,12 @@ def vm_theme_cards(theme, role, centre, used):
         return []
     pool = (vm_theme_pool(*key[1:]) if kind == "star" else vm_theme_pool(kind, key)
             if kind in ("club", "nation", "color") else vm_card_pool())
-    width0 = vm_theme_width(centre)
-    for width in (4, width0):
-        cand = [c for c in pool.get(role, ())
-                if (abs(c.ovr - centre) <= width if width == 4 else vm_theme_fit(c.ovr, centre))
-                and c.pid not in used]
-        if cand and kind in ("meta", "stat"):  # the best fifth of the cards near his rating
-            cand.sort(key=lambda c: -vm_score(c, role, key if kind == "stat" else kind))
-            return cand[:max(3, len(cand) // 5)]
-        if cand:
-            return cand
-    return []
+    cand = [c for c in pool.get(role, ())
+            if vm_theme_fit(c.ovr, centre, kind) and c.pid not in used]
+    if cand and kind in ("meta", "stat"):  # the best fifth of the cards near his rating
+        cand.sort(key=lambda c: -vm_score(c, role, key if kind == "stat" else kind))
+        return cand[:max(3, len(cand) // 5)]
+    return cand
 
 
 # A virtual manager's playing style (issue #30). The match reads side.<x>.tactics[squad.tactic or 0]
@@ -8838,9 +8837,10 @@ def style_slots(name):
     return form and [{"pos": p, "starting": [*line(p), o["x"], o["y"]]} for p, o in zip(form["positions"], form["offsets"])]
 
 
-def vm_team(vid, day=None):
-    """A virtual manager's squad on crowd day `day` (today by default): vm_squad."""
-    return vm_squad(vid, vm_day() if day is None else day)
+def vm_team(vid, day=None, elo=None):
+    """A virtual manager's squad on crowd day `day` (today by default): vm_squad. `elo` overrides
+    his strength rating with the ladder slot being played (matching's rating, not his best slot)."""
+    return vm_squad(vid, vm_day() if day is None else day, elo)
 
 
 def vm_origin(vid, day):
@@ -8871,32 +8871,77 @@ def vm_centre(vm, live):
     return 64 + (max(vm["elo"]) - LADDER_START) * 18 // 780
 
 
+def vm_grade_range(live):
+    """(gfloor, gmax) card upgrade range by the opponent's live ladder rating: +5 silver from
+    职业C (1300), occasional +8 gold from 世界级 (1450), silver/gold mix from 传奇C (1600),
+    mostly +8 from 传奇B (1650), all +8 from 传奇A (1700), occasional +9 from 1750,
+    +10 from 1800 and all +10 from 1920. See vm_grade_draw for the per-tier draw weights."""
+    if live >= 1920:
+        return 10, 10
+    if live >= 1860:
+        return 9, 10
+    if live >= 1800:
+        return 8, 10
+    if live >= 1750:
+        return 8, 9
+    if live >= 1700:
+        return 8, 8
+    if live >= 1650:
+        return 7, 8
+    if live >= 1600:
+        return 6, 8
+    if live >= 1450:
+        return 6, 8
+    if live >= 1350:
+        return 5, 6
+    if live >= 1300:
+        return 5, 5
+    if live >= 1150:
+        return 2, 4
+    return 1, 3
+
+
+def vm_grade_draw(live):
+    """Offsets below gmax when drawing a new card: how often it sits at gmax vs lower."""
+    if live >= 1860:
+        return (0, 0, 1, 2)
+    if live >= 1800:
+        return (0, 1, 1, 2)
+    if live >= 1750:
+        return (0, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+    if live >= 1700:
+        return (0,)
+    if live >= 1650:
+        return (0, 0, 0, 1)
+    if live >= 1600:
+        return (0, 0, 1, 1, 2)
+    if live >= 1450:
+        return (0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2)
+    return (0, 1, 1, 2)
+
+
 @functools.lru_cache(maxsize=512)
-def vm_squad(vid, day):
+def vm_squad(vid, day, elo=None):
     """His squad on crowd day `day` (user: "skuad lawan kurang random session"): his style's
     formation (VM_STYLES; else his club's) and his club's kit, every position a random card of any
     season in that role, rated by his first ladder rating (about 64 for a beginner to 82 at
-    Legendary, +-4; see vm_centre for 传奇A and up), plus 7 on the bench. Each card has its own grade (his grade +-1) and level
-    (1..2 for a beginner up to 1..8, by his rating). Then every day since he joined lives
+    Legendary, +-4; see vm_centre for 传奇A and up), plus 7 on the bench. Each card has its own grade
+    and is at PLAYER_MAX_LEVEL (23). Then every day since he joined lives
     (VM_LIFE, seeded by his id and the day): a transfer swaps one of his 18 for another card of
     that role, an upgrade try moves one card by the Upgrade odds (ENHANCE_RATE; a failed try from
-    +ENHANCE_DROP_FROM drops a grade; at most his grade + 2, or gold (+8) and up from 传奇A 100 分
-    (1800, +9 from 1860, +10 from 1920, all +10 from 1980); never below his floor), and each
-    starter may gain a level (at most 3 over his range)."""
+    +ENHANCE_DROP_FROM drops a grade; bounded by vm_grade_range(live) / vm_grade_draw(live):
+    +5 silver from 职业C, occasional +8 from 世界级, silver/gold mix from 传奇C, mostly +8
+    from 传奇B, all +8 from 传奇A (1700), occasional +9 from 1750, all +10 from 1920;
+    never below his floor)."""
     joined, vm = vm_origin(vid, day)
     rnd, rc = random.Random(vmseed(vid)), random.Random(vmseed(f"{vid}/cards"))
     club = roster_team(vm["teamid"])
     slots = style_slots(vm_style(vm))
     formation = next((f["formationid"] for f in formation_table()["common"]
                       if slots and f["formationname"] == VM_STYLES[vm_style(vm)][2]), club["squad"].get("formation"))
-    top = 2 + (max(vm["elo"]) - LADDER_START) * 6 // 780  # his cards' levels: 1..top
-    live = vm_live_elo(vid, day)
+    live = vm_live_elo(vid, day) if elo is None else elo
     centre = vm_centre(vm, live)
-    # 传奇A (1700) 100 分以上 (1800): every card is gold (+8) or better; +9 from 1860, +10 from
-    # 1920; from 1980 every card is +10
-    gfloor = 10 if live >= 1980 else 8 if live >= 1800 else 1
-    gmax = min(10, max(vm["grade"] + 2, gfloor + max(0, live - 1800) // 60))
-    lmax = min(PLAYER_MAX_LEVEL, top + 3)
+    gfloor, gmax = vm_grade_range(live)
     pool = vm_card_pool()
     xi = slots or club["squad"]["positions"]
     roles = tuple(POS_ROLE[s["pos"]] for s in xi)
@@ -8913,11 +8958,13 @@ def vm_squad(vid, day):
             if cand:
                 break
         c = r.choice(cand)
-        if gfloor > 1:  # 金卡以上: +8 起步, 随分数到 +9 / +10
-            grade = max(gfloor, gmax - rc.choice((0, 0, 1, 2)))
+        if live >= 1300 and c.ovr < centre - VM_THEME_UNDER:  # lower OVR admitted by the wider club/nation window
+            grade = 10 if live >= 1800 else 8 if live >= 1600 else 7 if live >= 1450 else 5
+        elif gfloor >= 5:  # silver / gold: sit near gmax, with 50% +10 from 1860
+            grade = max(gfloor, gmax - rc.choice(vm_grade_draw(live)))
         else:
-            grade = max(1, min(gmax, vm["grade"] + rc.choice((-1, 0, 0, 1))))
-        return [slot, c.ovr, c.spid, c.pid, grade, rc.randint(1, top)]
+            grade = max(1, gfloor, min(gmax, vm["grade"] + rc.choice((-1, 0, 0, 1))))
+        return [slot, c.ovr, c.spid, c.pid, grade, PLAYER_MAX_LEVEL]
 
     chosen = []
     for slot in xi + [{"pos": POS_SUB}] * 7:
@@ -8945,9 +8992,6 @@ def vm_squad(vid, day):
                 # (material = target), identical to the old 1D rate for old configs.
                 p = ENHANCE_RATE[g][g - 1] if 1 <= g < len(ENHANCE_RATE) else 1.0
                 c[4] += 1 if r.random() < p else -(g >= ENHANCE_DROP_FROM and g > gfloor)
-        for c in chosen:
-            if c[0]["pos"] < POS_SUB and r.random() < VM_LIFE[2]:
-                c[5] = min(lmax, c[5] + 1)
     with closing(_db()) as c:
         players = [{"spid": spid, "expandme": "player", "price": ovr, "jersey": n + 1, "grade": g,
                     "levelinfo": {"level": lv, "exp": 0}, "jerseyname": gen_teams.jersey_name(c, pid, spid),
@@ -8996,12 +9040,13 @@ def vm_colors_staff(team, vm):
     return team
 
 
-def vm_side(vm):
+def vm_side(vm, elo=None):
     """match.side for a virtual manager: his squad (each card at its grade and level) with its
     team colors and his staff, his style's tactic, his name on it (not "COM"). His club / nation
     theme also supplies the side's teamid (kit and crest), while season / special-color themes
-    keep his own club."""
-    team = copy.deepcopy(vm_team(vm["_id"]))
+    keep his own club. `elo` is the ladder slot being played, so his cards match the rating shown
+    on the match screen instead of his best slot's rating."""
+    team = copy.deepcopy(vm_team(vm["_id"], elo=elo))
     side = match_side(team, team["teamid"],
                       tactics=[style_tactic(vm_style(vm))], cpu_form=True)
     vm_colors_staff(side["team"], vm)
@@ -9266,7 +9311,7 @@ def ep_ladder_season_info(query, body):
 LADDER_START, LADDER_K = 1000, 32
 # A fresh player / new season starts here in both Ladder and KOTH (PROFESSIONAL_A / expert A,
 # division rating 1400). This is only the player's starting rating; LADDER_START stays the fixed
-# zero point of the difficulty formula (10 + (vm_elo - LADDER_START)//55), the VM strength curves
+# zero point of the difficulty formula (10 + (vm_elo - LADDER_START)//50), the VM strength curves
 # and the rating floor, so raising it makes opponents stronger without inflating their displayed
 # difficulty or weakening the VMs.
 START_RATING = 1400
@@ -9610,9 +9655,11 @@ def ep_room(query, body):
 
 
 def ladder_opponent(st, i, rng=random):
-    """One of the five virtual managers nearest my rating on ladder i."""
+    """One of the virtual managers nearest my rating on ladder i: the 5 closest below 传奇A,
+    widened to 12 from 传奇A (1700) so the thin top of the crowd still yields varied themes."""
     elo = my_ladder(st)["elo"][i]
-    return rng.choice(sorted(virtual_managers(), key=lambda m: abs(m["elo"][i] - elo))[:5])
+    near = sorted(virtual_managers(), key=lambda m: abs(m["elo"][i] - elo))[:12 if elo >= 1700 else 5]
+    return rng.choice(near)
 
 
 MESSENGER_PUSH = ("127.0.0.1", 28003)  # messenger.py PUSH_PORT
@@ -9786,7 +9833,7 @@ def ladder_match(st, room):
         guest = room["side"]["right"]["players"] if kind == "friendly" else []
         vm = (vm_by_id(guest[0]["id"]) if guest else None) or (koth_opponent(st) if kind == "koth" else ladder_opponent(st, i))
         i = KOTH_LADDER if kind == "koth" else i
-        theirs = vm_side(vm)
+        theirs = vm_side(vm, vm["elo"][i])
         match = new_match("League_2_league_MGR" if i == 3 else "League_2_league", mine, theirs)
         away = theirs["team"]["teamid"]
     apply_prematch(st, match)  # the game setting screen's stadium / time / weather / length steppers
@@ -9798,7 +9845,7 @@ def ladder_match(st, room):
     # Liga levels 10..24 by his rating; vs COM the picker's 0..4 (Amateur..Legendary, the game's own)
     match["gamesettings"]["difficulty"] = (max(0, min(4, int(room["AI"]["index"].get("difficulty") or 0))) if kind == "vscom"
                                            else boxing_level(run) if kind == "boxing"
-                                           else 10 + min(14, (vm["elo"][i] - LADDER_START) // 55))
+                                           else 10 + min(14, (vm["elo"][i] - LADDER_START) // 50))
     match["leagueparam"] = {"matchtype": "ladder" if kind == "ladder" else "friendly", "round": 0, "home": teamid,
                             "away": away, "leagueid": 0}
     if vm:

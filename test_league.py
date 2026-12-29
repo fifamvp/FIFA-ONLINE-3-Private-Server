@@ -316,7 +316,7 @@ def main():
         assert all(1 <= p["grade"] <= g + 2 and 1 <= p["levelinfo"]["level"] <= hc.PLAYER_MAX_LEVEL for p in s90["players"])
         assert [p["grade"] for p in s0["players"]] != [p["grade"] for p in s90["players"]]
         hc.vm_squad.cache_clear()
-        assert hc.vm_squad("vm0095", 90) == s90 and len({p["levelinfo"]["level"] for p in s0["players"]}) > 1
+        assert hc.vm_squad("vm0095", 90) == s90 and all(p["levelinfo"]["level"] == hc.PLAYER_MAX_LEVEL for p in s0["players"])
         # the crowd plays through the season: ratings and records move, the same hour gives the same crowd
         early, late = hc.vm_crowd(202611, 1, 0), hc.vm_crowd(202611, 20, 23)
         assert [{k: v for k, v in m.items() if k != "hours"} for m in early] == hc.vm_base() + hc.vm_extra()  # nothing played at 00
