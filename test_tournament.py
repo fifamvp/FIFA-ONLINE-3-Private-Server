@@ -895,7 +895,9 @@ def check_club_endpoints(tmp):
                  payload={"squad": squad, "captain": squad.get("captain"),
                           "kickers": squad.get("kickers")})
     assert saved["result"], saved
-    assert hc._state()["teams"]["0"]["squad"]["formation"] == 63
+    # A club cup plays with my own club: the pre-match tweak lives on the match side only,
+    # never on st["teams"] (Tim > Formasi owns that).
+    assert saved["resources"][0]["body"]["side"][side_key]["team"]["squad"]["formation"] == 63
     assert not (cup.get("lineup") or {}), "a club cup must not keep a cup-side lineup"
 
     # group stage down, then the knock-out tie is served leg by leg. One state object, one save:
@@ -1060,7 +1062,9 @@ def check_squads():
         assert tournaments._licensed_spid(c, 77009676)["spid"] == 77009676  # exact hit, licensed
         pid, season = tournaments._playerid("52009676", {}, {})  # 52 = a season that does not exist
         assert pid == 9676 and season is None, (pid, season)
-        assert tournaments._fallback_card(c, pid, chain)["spid"] == 77009676  # 14W, not season 52
+        # The 10002 season chain is [79, 88] now: 79W is preferred over the older 14W card,
+        # and neither is season 52 (which does not exist in the DB).
+        assert tournaments._fallback_card(c, pid, chain)["spid"] == 79009676
         pid, _ = tournaments._playerid(20231942, {}, {})  # an unlicensed 20-season spid
         assert pid == 231942
         assert tournaments._licensed_spid(c, 20231942) is None  # unlicensed: the exact spid is refused
@@ -1072,10 +1076,11 @@ def check_squads():
         wang = next(iter(tournaments.lineup_entry(entry, 1413)["players"].values()))
         assert tournaments._fallback_card(c, wang, [81, 88])["spid"] // 1000000 == 81
 
-    # a team with no entry keeps what gen_teams makes (4-4-2, XI + 7 role-shaped subs) -- and
-    # still gets a legal 23
+    # a team with no entry keeps its client formations.json shape (4-4-2 when absent),
+    # with XI + 7 role-shaped subs and a legal 23
     plain = tournaments.tournament_roster(1322, entry)["team"]  # Austria: not in the config
-    assert plain["squad"]["formation"] == 1
+    form = hc.club_formation(1322)
+    assert plain["squad"]["formation"] == (form["formationid"] if form else 1)
     assert sum(p["pos"] < hc.POS_SUB for p in plain["squad"]["positions"]) == 11
     assert sum(p["pos"] == hc.POS_SUB for p in plain["squad"]["positions"]) == 7
     assert len(plain["players"]) == int(entry["squad_size"]), "the generated roster is not 23"
@@ -1215,7 +1220,10 @@ def check_endpoints(tmp):
     assert [m["metaid"] for m in call("/cup/list", "type=wcpve")] == \
         [e["metaid"] for e in tournaments.tournament_config() if not tournaments.is_club_cup(e)]
     listed = call("/cup/list")
-    assert [m["metaid"] for m in listed][:len(hc.CUPS)] == [m["metaid"] for m in hc.CUPS]
+    # ep_cup_list() sorts every tile by descending quality, so CUPS are not a prefix any more.
+    assert {m["metaid"] for m in hc.CUPS} <= {m["metaid"] for m in listed}
+    qualities = [int(m.get("quality") or 0) for m in listed]
+    assert qualities == sorted(qualities, reverse=True)
     assert entry["metaid"] in [m["metaid"] for m in listed]
 
     # /cup/new: a resources entry per cup AND /coach/me; both keys on every entry (#1010 in

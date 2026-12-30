@@ -691,8 +691,10 @@ def _best(rows, used, pos):
     """The best unused card for a slot, on the line that slot belongs to (a missing left back is
     replaced by another defender, not by the best striker), scored like gen_teams does it: rating
     at the slot plus FIT_BONUS for a natural position. A squad with no keeper left still gets a
-    body in goal rather than a hole."""
-    free = {s: r for s, r in rows.items() if s not in used}
+    body in goal rather than a hole. Skip engine-less cards up front: safe_lineup() drops them
+    afterwards, which would leave a hole in the XI / bench instead of filling it with a safe card."""
+    blocked = gen_teams.ng_blocked_bares()
+    free = {s: r for s, r in rows.items() if s not in used and int(s) % 1000000 not in blocked}
     line = gen_teams.player_line(pos)
     tiers = ({s: r for s, r in free.items() if (r["preferredposition1"] == 0) == (pos == 0)
               and gen_teams.player_line(r["preferredposition1"]) == line},
@@ -719,7 +721,9 @@ def _best(rows, used, pos):
 
 def _best_sub(rows, used):
     """The best unused card for the bench, by the rating the client shows (any position)."""
-    free = [(r["overallrating"], str(s)) for s, r in rows.items() if s not in used]
+    blocked = gen_teams.ng_blocked_bares()
+    free = [(r["overallrating"], str(s)) for s, r in rows.items()
+            if s not in used and int(s) % 1000000 not in blocked]
     return max(free)[1] if free else None
 
 
@@ -746,8 +750,10 @@ def _best_sub_shaped(rows, used, lines):
         need = int(floor) - got.get(ln, 0)
         if need <= 0:
             continue
+        blocked = gen_teams.ng_blocked_bares()
         free = [s for s, r in rows.items()
-                if s not in used and gen_teams.player_line(r["preferredposition1"]) == ln]
+                if s not in used and int(s) % 1000000 not in blocked
+                and gen_teams.player_line(r["preferredposition1"]) == ln]
         if free:  # the best of that line (overallrating, then a fuller row as a tiebreak)
             return max(free, key=lambda s: (rows[s]["overallrating"], s))
     return _best_sub(rows, used)
@@ -804,6 +810,14 @@ def apply_lineup(team, entry, teamid):
                             rows[spid] = r
                             pid_spids.setdefault(pid, []).append(spid)
                             jersey.setdefault(spid, gen_teams.jersey_name(c, pid, spid))
+            # A configured name can also resolve to an engine-less (ng_blocked) card: pick a
+            # different season of the same player if there is one, else let the bench filler
+            # take the seat. safe_lineup() would otherwise drop the card afterwards and leave
+            # a hole in the XI / bench.
+            blocked = gen_teams.ng_blocked_bares()
+            if spid is not None and int(spid) % 1000000 in blocked:
+                spid = next((s for s in (pid_spids.get(pid) or ())
+                             if s not in (used or ()) and int(s) % 1000000 not in blocked), None)
             if spid is None:
                 if str(ref) not in warned:
                     warned.add(str(ref))
