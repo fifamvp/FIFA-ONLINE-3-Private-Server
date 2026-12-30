@@ -224,6 +224,15 @@ def check_shipped_config():
             # my own club is seated by the draw, so no picker: "user" is what makes the client
             # skip it (a club picker would ask for a licensed national team)
             assert e.get("teamselect") == "user", e["name"]
+        for pot in e.get("pots") or ():
+            rnd = pot.get("random") or {}
+            if rnd.get("exclude"):
+                assert all(isinstance(t, int) for t in rnd["exclude"]), (e["name"], rnd["exclude"])
+    # random.exclude removes teamids from the pool (before top / count)
+    pool = tournaments.tournament_random_pool(
+        {"card_sources": [{"current": True}]},
+        {"mode": "teams", "teams": [[45, "尤文图斯"], [114153, "皮埃蒙特"]], "exclude": [45]})
+    assert pool == [(114153, "皮埃蒙特")], pool
 
 
 # --------------------------------------------------------------------------- #

@@ -219,6 +219,8 @@ def tournament_random_pool(entry, rnd):
 
     rnd.teams      explicit ids (same shape as a pot's teams)
     rnd.leagues    keep only clubs of these league ids (gamedata/team_league.json)
+    rnd.exclude    drop these teamids (e.g. the legacy licensed id 45 "尤文图斯" when 114153
+                   "皮埃蒙特" is the unlicensed Juventus already seeded in another pot)
     rnd.top        keep only the strongest N of what is left (a rank cut: 64 = ranks 1..64)
     rnd.count      how many to draw (default: the pot's missing places)
 
@@ -227,9 +229,11 @@ def tournament_random_pool(entry, rnd):
     wider than current (allseason / a seasons list) passes that source down, so a club whose
     current-season cards fall short but that the source CAN field (e.g. AC Milan under allseason's
     player-history pool) still joins the draw -- the pool matches the cup's actual card source."""
+    excluded = {int(t) for t in (rnd.get("exclude") or ())}
     explicit = () if rnd.get("mode") == "league" else (rnd.get("teams") or ())
     if explicit:
-        return [(int(t[0]), str(t[1]) if len(t) > 1 else "") for t in explicit]
+        return [(int(t[0]), str(t[1]) if len(t) > 1 else "")
+                for t in explicit if int(t[0]) not in excluded]
     # The cup-level card source (not a per-team override: the pool is a list of clubs, not one
     # team's cards). Pick the first source that widens beyond current, else stay current.
     sources = (entry or {}).get("card_sources") or TOURNAMENT_DEFAULTS["card_sources"]
@@ -242,6 +246,8 @@ def tournament_random_pool(entry, rnd):
         keep = {int(t) for lid in leagues
                 for t in (tl.get(str(int(lid))) or {}).get("teamids") or ()}
         ids = [t for t in ids if t in keep]
+    if excluded:
+        ids = [t for t in ids if t not in excluded]
     if rnd.get("top"):
         ids = ids[:int(rnd["top"])]
     return [(t, "") for t in ids]

@@ -84,6 +84,8 @@
     "             记在它真实的联赛下）。这是引擎里唯一区分世界杯和欧冠的东西，其余全在 pots/format。",
     "             写进杯实例（cup.scope），改配置不会把进行中的杯变成另一种。",
     "random       某一档留空随机：{\"random\": {\"leagues\": [...], \"top\": 64, \"count\": 8}}，",
+    "              exclude:[id,...] 在 leagues/top 之前剔除指定 teamid（如旧授权 id 45 尤文图斯，",
+    "              现行无版权 id 是 114153 皮埃蒙特，同一个队不能占两席）；",
     "             每次新建杯从 hc.cup_club_ids()（当前赛季能凑出阵容的俱乐部，按实力降序）里抽，",
     "             leagues 限联赛（gamedata/team_league.json），top 限前 N 强，count 抽几支；",
     "             省略就是补满该档缺的位置。已在其它档里的队不会重复抽到。",
@@ -386,12 +388,20 @@
       "reward": 6000000,
       "trophy": "300000",
       "skin": "101500",
+      "card_grade": 10,
+      "cpu_difficulty": {
+        "0": {"grade": 10, "level": 1},
+        "1": {"grade": 10, "level": 6},
+        "2": {"grade": 10, "level": 11},
+        "3": {"grade": 10, "level": 17},
+        "4": {"grade": 10, "level": 23}
+      },
       "card_sources": [{"current": true}],
       "pots": [
         {
           "pot": 1,
           "teams": [[240, "马德里竞技"], [243, "皇家马德里"], [241, "巴塞罗那"], [73, "巴黎圣日耳曼"],
-                    [10, "曼城"], [21, "拜仁慕尼黑"], [45, "尤文图斯"], [9, "利物浦"]]
+                    [10, "曼城"], [21, "拜仁慕尼黑"], [114153, "皮埃蒙特"], [9, "利物浦"]]
         },
         {
           "pot": 2,
@@ -407,8 +417,65 @@
           "pot": 4,
           "_comment": "留空随机：从欧洲 12 个联赛的最强 64 支里抽 8 支（前 24 已在上面三档）",
           "random": {"leagues": [13, 19, 31, 53, 16, 68, 50, 41, 1, 56, 65, 66],
-                     "top": 64, "count": 8}
+                     "exclude": [45], "top": 64, "count": 8}
         }
+      ],
+      "format": {
+        "group_names": "ABCDEFGH",
+        "group_size": 4,
+        "group_rounds": 6,
+        "group_schedule": "HAHAAH",
+        "qualify_per_group": 2,
+        "best_thirds": 0,
+        "knockout_legs": 2,
+        "final_legs": 1,
+        "knockout_pairs": [[0, 3], [4, 7], [8, 11], [12, 15], [2, 1], [6, 5], [10, 9], [14, 13]]
+      }
+    },
+    {
+      "_comment": [
+        "超级欧冠：全赛季卡（allseason）俱乐部版，沿用 310 的 32 队欧冠赛制，teamselect=user 直接带队打自己俱乐部。",
+        "前三档 24 支按全赛季卡池候选（cup_club_ids(src=allseason)，不再要求当前赛季 16 张卡）",
+        "的全赛季实力（tournament_strength = 23 人名单里最高的 11 张卡价均值）从欧洲 12 个联赛",
+        "降序取前 24 分三档；第四档每次建杯从同一批联赛里随机抽 8 支（tournament_random_pool",
+        "会把 allseason 源传给 cup_club_ids，只抽全赛季卡能凑出阵容的俱乐部，且排除前三档）。",
+        "我方走 st[teams]（自己练的卡和等级），只有对手从全赛季卡源现拼；NG 屏蔽表仍生效。",
+        "赛制照 310：8 组 × 4 队，小组双循环 6 轮（group_schedule HAHAAH），每组前 2 出线 16 强，",
+        "R16/QF/SF 主客两回合，决赛单场，matchcount 13 = 小组 6 + 淘汰 2*3 + 决赛 1。",
+        "trophy/skin 复用 310 的欧冠资源（300000 / 101500）。",
+        "card_grade=10 + cpu_difficulty 五档全 grade=10：对手全部 +10 卡（我方仍是自己练的卡）。"
+      ],
+      "metaid": 91003,
+      "name": "超级欧冠",
+      "enabled": true,
+      "listed": true,
+      "scope": "club",
+      "teamselect": "user",
+      "quality": 5,
+      "matchcount": 13,
+      "reward": 10000000,
+      "trophy": "300000",
+      "skin": "101500",
+      "card_grade": 10,
+      "cpu_difficulty": {
+        "0": {"grade": 10, "level": 1},
+        "1": {"grade": 10, "level": 6},
+        "2": {"grade": 10, "level": 11},
+        "3": {"grade": 10, "level": 17},
+        "4": {"grade": 10, "level": 23}
+      },
+      "card_sources": [{"allseason": true}],
+      "pots": [
+        {"pot": 1, "teams": [[241, "巴塞罗那"], [47, "AC米兰"], [243, "皇家马德里"], [114153, "皮埃蒙特"],
+                             [5, "切尔西"], [11, "曼联"], [44, "国际米兰"], [1, "阿森纳"]]},
+        {"pot": 2, "teams": [[21, "拜仁慕尼黑"], [69, "摩纳哥"], [10, "曼城"], [19, "西汉姆联"],
+                             [46, "拉齐奥"], [9, "利物浦"], [73, "巴黎圣日耳曼"], [48, "那不勒斯"]]},
+        {"pot": 3, "teams": [[110374, "佛罗伦萨"], [50, "帕尔马"], [240, "马德里竞技"], [18, "托特纳姆热刺"],
+                             [481, "塞维利亚"], [13, "纽卡斯尔联"], [1837, "桑普多利亚"], [219, "马赛"]]},
+        {"pot": 4,
+         "_comment": "留空随机：从欧洲 12 个联赛的最强 64 支里抽 8 支（前三档 24 支已排除）",
+         "random": {"leagues": [13, 19, 31, 53, 16, 68, 50, 41, 1, 56, 65, 66],
+                    "exclude": [45], "top": 64, "count": 8}}
       ],
       "format": {
         "group_names": "ABCDEFGH",

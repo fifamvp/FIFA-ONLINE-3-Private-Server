@@ -4435,7 +4435,7 @@ def cup_meta(metaid, name, trophy, quality, matchcount, teams, reward):
     # skips the teamids/leagueids whitelist ("Tim ini tidak dapat bergabung")
     return {"metaid": metaid, "_id": str(metaid), "name": name, "type": "pve", "teamselect": "user", "visible": True,
             "difficulty": 0, "quality": quality, "matchcount": matchcount, "teamcount_desc": teams,
-            "proviso_desc": "PVECUP_INFO_OPTION_NO", "trophy": trophy, "skin": str(metaid),
+            "proviso_desc": "PVECUP_INFO_OPTION_NO", "trophy": trophy, "skin": "120223",#change to default instead of str(metaid)
             # onCupDetailInternal sums bestrewards[-1][*].count where itemid == 1 (EP)
             "bestrewards": [[{"itemid": 1, "count": reward}]],
             "startat": "2020-01-01T00:00:00.000Z", "endat": "2030-12-31T00:00:00.000Z",
@@ -4521,6 +4521,10 @@ def set_card_grade(team, grade, level=0):
     return dict(team, players=players)
 
 
+_CUP_CLUB_IDS_CACHE = {}
+_CUP_CLUB_IDS_MTIME = None
+
+
 def cup_club_ids(min_players=16, src=None):
     """Club teamids that can field a starting XI under a card source, strongest first.
 
@@ -4533,9 +4537,21 @@ def cup_club_ids(min_players=16, src=None):
     None / {"current": True} keeps the old current-season SQL (plus the NG filter). An allseason /
     multi-season source adds the clubs whose current-season cards fall short but that the source
     CAN field -- e.g. AC Milan (47) has only 10 current cards after the NG filter yet 300+ under
-    allseason's player-history pool. Route B: the current pool is fetched in one GROUP BY as
-    before, and only the clubs that fall short of it are re-checked against `src` (a handful), so
-    an allseason cup does not scan every club per source."""
+    allseason's player-history pool. Route B re-checks those clubs in one batch via
+    gen_teams.can_field_batch(), and the whole result is cached by (min_players, src, DB mtime)
+    so repeated draws in one process do not re-scan the DB."""
+    global _CUP_CLUB_IDS_MTIME
+    try:
+        mtime = os.stat(gen_teams.DB).st_mtime_ns
+    except OSError:
+        mtime = None
+    if mtime != _CUP_CLUB_IDS_MTIME:
+        _CUP_CLUB_IDS_CACHE.clear()
+        _CUP_CLUB_IDS_MTIME = mtime
+    key = (int(min_players), json.dumps(src or {}, sort_keys=True, default=str))
+    hit = _CUP_CLUB_IDS_CACHE.get(key)
+    if hit is not None:
+        return list(hit)
     blocked = gen_teams.ng_blocked_teams()
     with closing(_db()) as c:
         rows = c.execute(f"""SELECT p.teamid FROM players p
@@ -4548,17 +4564,19 @@ def cup_club_ids(min_players=16, src=None):
                          (gen_teams.CURRENT_SEASON, min_players)).fetchall()
         ids = [r[0] for r in rows if r[0] not in blocked]
         if not (src and (src.get("allseason") or src.get("seasons"))):
-            return ids
+            result = tuple(ids)
+            _CUP_CLUB_IDS_CACHE[key] = result
+            return list(result)
         # The source is wider than current: add any club the current pool missed but the source can
-        # field. Only clubs not already in the pool are checked, so this stays cheap in the common
-        # case (a cup whose allseason clubs all have current squads too).
+        # field, in one batch instead of one full-table query per club.
         have = set(ids)
-        for tid in _cup_candidate_teamids(c):
-            if tid in have or tid in blocked:
-                continue
-            if gen_teams.can_field(c, tid, src):
-                ids.append(tid)
-    return ids
+        todo = [tid for tid in _cup_candidate_teamids(c)
+                if tid not in have and tid not in blocked]
+        ok = gen_teams.can_field_batch(c, todo, src)
+        ids.extend(tid for tid in todo if tid in ok)
+    result = tuple(ids)
+    _CUP_CLUB_IDS_CACHE[key] = result
+    return list(result)
 
 
 def _cup_candidate_teamids(c):

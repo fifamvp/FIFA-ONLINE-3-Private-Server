@@ -467,6 +467,54 @@ def can_field(c, teamid, src, nation=None):
     return len(rows) >= 11 and any(r["preferredposition1"] == 0 for r in rows)
 
 
+def can_field_batch(c, teamids, src):
+    """can_field for many clubs in one pass: {teamid} that can field a starting XI.
+
+    The plain allseason club source (no team override / seasons / exclude_seasons) is answered
+    with ONE scan of licensed+NG-safe players plus ONE scan of playerhistory, rebuilt per team in
+    memory with the exact `_source_rows` dedupe rule (best card per distinct playerid, then
+    >= 11 cards and at least one GK). Any other source shape falls back to per-team can_field,
+    so the answer is always identical to calling can_field in a loop -- only faster.
+
+    fifadb has no indexes on players/permid, so the old 337 per-team allseason queries cost ~7.7s
+    of full-table scans (23ms each); this brings the whole cup pool down to ~0.2s."""
+    src = src or {}
+    if not (src.get("allseason") and not (src.get("team") or src.get("seasons")
+                                         or src.get("exclude_seasons") or src.get("season"))):
+        return {t for t in teamids if can_field(c, t, src)}
+    teamids = [int(t) for t in teamids]
+    if not teamids:
+        return set()
+    rows = c.execute(f"""SELECT p.playerid, p.teamid, p.spid, p.overallrating,
+                                p.preferredposition1, p.historyopen
+                         FROM players p JOIN permid m ON m.spid = p.spid AND m.licensed = 1
+                         WHERE 1 = 1{_ng_sql()}""").fetchall()
+    filed = {}  # teamid -> {playerid: (rating, spid, preferredposition1)}
+    hist = {}   # playerid -> best card among historyopen=1 cards (independent of teamid)
+    for r in rows:
+        pid, tid, spid, rating, pos = r[0], r[1], r[2], r[3], r[4]
+        card = (rating, spid, pos)
+        d = filed.setdefault(tid, {})
+        if pid not in d or card[:2] > d[pid][:2]:
+            d[pid] = card
+        if r[5]:
+            if pid not in hist or card[:2] > hist[pid][:2]:
+                hist[pid] = card
+    team_hist = {}
+    for tid, pid in c.execute("SELECT teamid, playerid FROM playerhistory"):
+        team_hist.setdefault(tid, set()).add(pid)
+    ok = set()
+    for tid in teamids:
+        best = dict(filed.get(tid, {}))
+        for pid in team_hist.get(tid, ()):
+            card = hist.get(pid)
+            if card and (pid not in best or card[:2] > best[pid][:2]):
+                best[pid] = card
+        if len(best) >= 11 and any(card[2] == 0 for card in best.values()):
+            ok.add(tid)
+    return ok
+
+
 def squad_pool(c, teamid, sources=None, nation=None):
     """Every card the sources offer, one list per source, in priority order."""
     return ([_source_rows(c, teamid, src, nation) for src in sources] if sources
