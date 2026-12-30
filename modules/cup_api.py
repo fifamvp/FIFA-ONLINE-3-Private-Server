@@ -17,7 +17,8 @@ import json
 import time
 
 from modules import hc  # http_config, resolved lazily (see modules/__init__.py)
-from modules.tournaments import (apply_cup_discipline, apply_cup_lineup, cup_or_tournament_meta, is_club_cup, lineup_tactic,
+from modules.tournaments import (apply_cup_discipline, apply_cup_lineup, cup_or_tournament_meta,
+                                 discipline_suspended, is_club_cup, lineup_tactic,
                                  new_tournament_cup, tournament_config, tournament_cpu_boost,
                                  tournament_entry, tournament_meta, tournament_play_round,
                                  tournament_squad)
@@ -251,11 +252,14 @@ def ep_cup_match(cupid, query, body):
     opp = away if home == teamid else home
     user = {"id": coach["_id"], "name": coach["name"], "levelinfo": hc.coach_levelinfo(coach)}
     def my_own_club_side():
-        """My stored club with any cup suspension served out of a copy: the saved squad is
-        untouched, and cup["_suspended"] lets advance_cup_discipline() consume exactly one match."""
+        """My stored club on a copy: suspended cards stay in players[] with the client's red-card
+        badge (cupcards / seasoncards trigger) but are kept out of the 18 slots by owned_team,
+        and cup["_suspended"] lets advance_cup_discipline() consume exactly one match."""
         raw = copy.deepcopy(st["teams"][str(hc._default_slot(st))])
-        apply_cup_discipline(raw, cup)
-        return hc.match_side(raw, teamid, user, hc._tactics(st)[1])
+        apply_cup_discipline(raw, cup, remove=False)
+        return hc.match_side(raw, teamid, user, hc._tactics(st)[1],
+                             st=st, cup=cup, exclude_spids=discipline_suspended(cup) or set(),
+                             badge_trigger=True)
     if tournament:
         entry = tournament_entry(cup.get("metaid"))
         club_cup = is_club_cup(cup)
@@ -286,7 +290,7 @@ def ep_cup_match(cupid, query, body):
             # ep_match_squad): a fresh round otherwise starts from the generated 4-4-2 again. A
             # copy, because tournament_squad is cached and shared with the draw and the rounds.
             mine = copy.deepcopy(tournament_squad(entry, teamid))
-            apply_cup_discipline(mine, cup)
+            apply_cup_discipline(mine, cup, remove=False)
             apply_cup_lineup(mine, cup.get("lineup"))
             # Cup percentages apply at kickoff, not at the previous match's end, so an abandoned
             # match still recovers. Stamps are cleared here, so this cannot double-recover later.
@@ -295,7 +299,9 @@ def ep_cup_match(cupid, query, body):
             # pre-match squad screen and the match side do not reset to a full bar each round.
             hc.apply_fitness(mine, cup.get("fitness"))
             mine_side = hc.match_side(hc.set_card_grade(mine, grade, level), teamid, user,
-                                      hc._tactics(st)[1])
+                                      hc._tactics(st)[1], st=st, cup=cup,
+                                      exclude_spids=discipline_suspended(cup) or set(),
+                                      badge_trigger=True)
         # The CPU side gets what my side gets: the event's +N cards and EXP level, the team colors
         # its XI meets (match_side leaves an AI side empty on purpose -- "an AI side is a whole
         # club, +4 for free" -- so a World Cup opponent played without the club / nation / season

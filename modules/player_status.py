@@ -383,7 +383,10 @@ def fitness_for_card(inst, entry, prefix="", rest_gain=STAMINA_REST_GAIN):
         stamina = lt = 1.0  # default: full bar, whatever matchStats said
     inst[keys["type"]] = grade
     inst[keys["part"]] = part
-    inst[keys["injured"]] = bool(grade)
+    # The client interpolates `injured` into '{0}比赛' / '{0}需要休息' (it is NOT a
+    # boolean flag): send the remaining match count so the tooltip reads "5比赛", not
+    # "true比赛". 0 is falsy for every AS3 `data.injured > 0` / Boolean() check.
+    inst[keys["injured"]] = int(rest) if grade else 0
     # Orange: can still play but only at 50% stamina until the rest counter expires.
     # With stamina switched off the default 1.0 wins over that cap.
     inst[keys["stamina"]] = round(min(stamina, 0.5) if grade == 2 and STAMINA_ENABLED else stamina, 6)
@@ -409,6 +412,10 @@ def apply_kickoff_recovery(inst, played, fractions, prefix=""):
     for k in (keys["stamina"], keys["long"]):
         if k and k in inst:
             inst[k] = _recover_fraction(inst[k], fraction)
+    # The orange-injury 50% cap lasts for the whole injury, not just the match it was
+    # picked up in: kickoff recovery must not undo the cap set by store_match_fitness().
+    if STAMINA_ENABLED and int(inst.get(keys["type"]) or 0) == 2 and keys["stamina"] in inst:
+        inst[keys["stamina"]] = min(inst[keys["stamina"]], 0.5)
     inst[keys["stamp"]] = None
 
 
@@ -450,6 +457,29 @@ def apply_cup_kickoff_recovery(cup):
                                    (CUP_PLAYED_RECOVERY, CUP_RESTED_RECOVERY))
 
 
+def normalize_injury_flags(p):
+    """Coerce `injured` / `rankedinjured` / `es2injured` from a legacy bool to the
+    remaining-match count the client expects. Old saves and manually seeded samples
+    store `True` with the count in `injury_rest_matches` (or no count at all), which
+    made the client's '{0}比赛' / '{0}需要休息' tooltips render "true比赛". All AS3
+    checks are `injured > 0` or Boolean(injured), so an integer is fully compatible."""
+    if not isinstance(p, dict):
+        return p
+    for prefix in FITNESS_PREFIXES:
+        keys = _fitness_keys(prefix)
+        grade = int(p.get(keys["type"]) or 0)
+        flag = p.get(keys["injured"])
+        rest = int(p.get(keys["rest"]) or 0)
+        if grade > 0 and (flag or rest > 0):
+            if rest <= 0:
+                lo, hi = INJURY_REST_MATCHES.get(grade, (1, 1))
+                rest = max(1, (lo + hi) // 2 if hi > lo else lo)
+            p[keys["injured"]] = rest
+        else:
+            p[keys["injured"]] = 0
+    return p
+
+
 def apply_fitness(team, fitness_map):
     """Put a cup's persisted fitness on a freshly generated squad, keyed by spid (the stable
     key a tournament lineup also uses). Called after apply_cup_lineup so both the pre-match
@@ -467,6 +497,7 @@ def apply_fitness(team, fitness_map):
                   "injury_rest_matches"):
             if k in saved:
                 p[k] = saved[k]
+        normalize_injury_flags(p)
 
 
 def _report_label(stats, match, mine=True):

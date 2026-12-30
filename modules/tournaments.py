@@ -1576,17 +1576,18 @@ def _remove_suspended_from_raw(raw, suspended):
     return len(bad_iids)
 
 
-def apply_league_discipline(raw, st):
-    """On a copy of the coach's stored club before a league kickoff, remove suspended cards
-    and their squad slots (owned_team/fill_squad then refills the 18) and record the served
-    suspensions on the season's discipline state so advance_league_discipline() consumes
-    exactly one match. Returns the number of suspended cards removed."""
+def apply_league_discipline(raw, st, remove=True):
+    """Before a league kickoff, record the served suspensions on the season's discipline state
+    so advance_league_discipline() consumes exactly one match. With `remove=True` (default) the
+    cards and their squad slots are also stripped from the raw squad copy; with `remove=False`
+    they stay in players[] for the pre-match list's red-card badge, and owned_team()/fill_squad()
+    excludes them from the 18 slots instead."""
     disc = league_discipline_state(st)
     suspended = discipline_suspended(disc) if disc else {}
     if not suspended or not raw:
         return 0
     disc["_suspended"] = sorted(suspended)
-    return _remove_suspended_from_raw(raw, suspended)
+    return _remove_suspended_from_raw(raw, suspended) if remove else len(suspended)
 
 
 # --- Rank (Ladder) and Regional_League (KOTH) : same cards rule, fixed per the game's rule ----
@@ -1623,15 +1624,17 @@ def store_ladder_discipline(st, match, stats, key="ladder_discipline"):
                                  tag="ladder" if key == "ladder_discipline" else "es2")
 
 
-def apply_ladder_discipline(raw, st, key="ladder_discipline"):
-    """On a copy of my stored club before a Rank / KOTH kickoff, remove suspended cards / squad
-    slots and record the served list so advance_ladder_discipline() consumes exactly one match."""
+def apply_ladder_discipline(raw, st, key="ladder_discipline", remove=True):
+    """On a copy of my stored club before a Rank / KOTH kickoff, record the served list so
+    advance_ladder_discipline() consumes exactly one match. With `remove=False` the cards stay in
+    players[] with their `rankedcards` badge and owned_team()'s exclude_spids keeps them out of
+    the 18 slots, like the league and cup pre-match sides."""
     disc = ladder_discipline_state(st, key)
     suspended = discipline_suspended(disc) if disc else {}
     if not suspended or not raw:
         return 0
     disc["_suspended"] = sorted(suspended)
-    return _remove_suspended_from_raw(raw, suspended)
+    return _remove_suspended_from_raw(raw, suspended) if remove else len(suspended)
 
 
 def advance_ladder_discipline(st, key="ladder_discipline"):
@@ -1704,12 +1707,14 @@ def _suspended_replacement(players, used, pos):
     return max(cands, key=score) if cands else None
 
 
-def apply_cup_discipline(team, cup):
-    """On a raw generated squad (before owned_team), swap suspended cards out of the XI
-    and bench with the best eligible cards in the same squad, and record the served
-    suspension on the cup so advance_cup_discipline() consumes exactly one match.
+def apply_cup_discipline(team, cup, remove=True):
+    """On a raw generated squad (before owned_team), record the served suspensions on the cup
+    so advance_cup_discipline() consumes exactly one match. With `remove=True` (default) the
+    suspended cards are swapped out of the XI and bench with the best eligible cards in the
+    same squad; with `remove=False` they stay in players[] so the pre-match list shows the
+    client's red-card badge, and owned_team()/fill_squad() excludes them from the 18 slots.
 
-    Returns the number of suspended cards removed.
+    Returns the number of suspended cards handled.
     """
     suspended = discipline_suspended(cup)
     if not suspended or not team:
@@ -1723,6 +1728,8 @@ def apply_cup_discipline(team, cup):
     if not removed:
         return 0
     cup["_suspended"] = removed
+    if not remove:
+        return len(removed)
     out = set(removed)
     players = [p for p in raw_players if str(p.get("spid")) not in out]
     team["players"] = players
@@ -1887,7 +1894,7 @@ def apply_cup_lineup(team, lineup):
     return True
 
 
-def cup_lineup_side(cup, req):
+def cup_lineup_side(cup, req, st=None):
     """My side of a tournament match rebuilt from the cup's own squad + the squad the client just
     sent: the pre-match screen's swap / formation changes land on the CUP, not on the coach's club
     (ep_match_squad used to write them into st["teams"], so a World Cup side came back as the
@@ -1900,10 +1907,14 @@ def cup_lineup_side(cup, req):
     # LV.1), so without the boost every pre-match squad PUT downgraded my XI while the AI kept the
     # event's cards (2026-11-26 for the grade; the level comes from the same cpu_difficulty entry).
     grade, level = tournament_cpu_boost(entry, cup.get("difficulty"))
-    # Suspended cards are stripped from the raw squad first so neither the pre-match
-    # screen nor the client's lineup PUT can field them.
-    apply_cup_discipline(base, cup)
-    team = hc.owned_team(hc.set_card_grade(base, grade, level))
+    # Suspended cards stay in the pre-match list with the client's native red-card badge
+    # (cupcards / seasoncards trigger from attach_discipline_cards); owned_team keeps them
+    # out of the 18 slots, so a ban can never be played around via the lineup PUT.
+    apply_cup_discipline(base, cup, remove=False)
+    excl = discipline_suspended(cup) or set()
+    team = hc.owned_team(hc.set_card_grade(base, grade, level), st=st, exclude_spids=excl)
+    if st is not None:
+        hc.attach_discipline_cards(team, st, cup=cup, badge_trigger=True)
     apply_cup_lineup(team, cup.get("lineup"))
     hc.apply_cup_kickoff_recovery(cup)  # cup percentages at kickoff; clears the played/rested stamp
     hc.apply_fitness(team, cup.get("fitness"))  # carry accumulated stamina across rounds

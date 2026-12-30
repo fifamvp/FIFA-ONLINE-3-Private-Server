@@ -55,14 +55,17 @@ from modules.player_status import (CONDITION_GRADE_FIXED, CONDITION_GRADE_WEIGHT
                                    cpu_card_form_score, randomize_cpu_fitness,
                                    select_cpu_lineup, match_condition_grade,
                                    PLAYER_MATCH_RATING, match_late_bonus, match_player_rating,
-                                   match_rating_adjust, roll_match_conditions, store_match_fitness)
+                                   match_rating_adjust, normalize_injury_flags,
+                                   roll_match_conditions, store_match_fitness)
 from modules.team_picker import (club_index, ep_authentic_team, ep_sortleague, ep_sortnation,
                                  ep_sortteam, _CLUB_POWER)
 from modules.tournaments import (advance_es2_discipline, advance_ladder_discipline,
                                  advance_league_discipline, apply_es2_discipline,
                                  apply_ladder_discipline, apply_league_discipline,
                                  cup_lineup_side, cup_or_tournament_meta,
-                                 league_discipline_rule, store_league_discipline)
+                                 discipline_suspended, es2_discipline_state,
+                                 ladder_discipline_state, league_discipline_rule,
+                                 store_league_discipline)
 
 
 def cup_uses_own_club(cup):
@@ -684,9 +687,37 @@ def ep_match_squad(mid, side, query, body):
     req = json.loads(body or b"{}")
     cp = st.get("cup_pending") or {}
     cup = (st.get("cups") or {}).get(cp.get("cupid") or "") if cp.get("id") == mid else None
+    lp = st.get("ladder_pending") or {}
+    ranked = lp.get("id") == mid
+    is_ladder = ranked and lp.get("kind") == "ladder"
+    is_koth = ranked and lp.get("kind") == "koth"
     exhibition = match.get("type") == "Exhibition_PvP"  # the club of that side, not mine
+    if cup is not None:
+        excl = discipline_suspended(cup)
+    elif is_ladder:
+        excl = discipline_suspended(ladder_discipline_state(st, "ladder_discipline"))
+    elif is_koth:
+        excl = discipline_suspended(es2_discipline_state(st))
+    elif (match.get("type") or "").startswith("League"):
+        excl = discipline_suspended((st.get("league2") or {}).get("discipline"))
+    else:
+        excl = set()
+    # SquadScreenHandler.onSwapPlayers() sends the swapped instance ids straight to the server
+    # without calling SquadUtil.isRejectedPlayer(), so a suspended or red-injured card in the
+    # reserve list would otherwise silently replace a starter (and fill_squad's exclude then
+    # shifted slots). Refuse the PUT so the client's own callback shows the native popup instead.
+    # Keep the ledger in sync with ladder_match(): only ladder / koth use ranked / es2, while
+    # friendly / vscom / quick / boxing matches built through ladder_pending use the bare ledger.
+    injury_kind = "ranked" if is_ladder else "es2" if is_koth else "league"
+    side_players = s["team"].get("players") or []
+    bad = set(excl) | unusable_injury_spids(side_players, injury_kind)
+    spid_of = {str(p.get("id")): str(p.get("spid")) for p in side_players}
+    if bad and any(spid_of.get(str(p.get("id"))) in bad
+                   for p in (req.get("squad") or {}).get("positions") or []):
+        return _json({"result": False,
+                      "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
     if cup is not None and not cup_uses_own_club(cup):
-        team = cup_lineup_side(cup, req)
+        team = cup_lineup_side(cup, req, st)
         if team is None:
             return _json({"result": False,
                           "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
@@ -695,6 +726,16 @@ def ep_match_squad(mid, side, query, body):
         # only live on this match. The saved club squad is left alone. An exhibition's side is
         # already a detached copy of the other club, so it can be edited in place.
         team = s["team"] if exhibition else copy.deepcopy(s["team"])
+        if not exhibition:
+            # owned_team() strips `team2` from the side's cards (the client identifies Tim
+            # Cadangan by the absence of `state`). Rebuilding the already-converted side
+            # through match_side() -> owned_team() would promote every Tim Cadangan card to
+            # `state="first"`, so restore the stored flags before the rebuild.
+            stored = (st.get("teams") or {}).get(str(slot)) or {}
+            second = {iid(p) for p in stored.get("players") or [] if p.get("team2")}
+            for p in team.get("players") or ():
+                if iid(p) in second:
+                    p["team2"] = True
         if team is None or not apply_squad(team, req):
             return _json({"result": False,
                           "reason": "PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_UNUSABLEPLAYER"})
@@ -712,7 +753,10 @@ def ep_match_squad(mid, side, query, body):
             p["conditiongrade"] = old["condition"]
         if "buffs" in old:
             p["buffs"] = old["buffs"]
-    s.update(match_side(team, s["team"]["teamid"], s["players"][0], s["tactics"]), ready=s["ready"])
+    s.update(match_side(team, s["team"]["teamid"], s["players"][0], s["tactics"],
+                        st=st, cup=cup, exclude_spids=bad, badge_trigger=cup is not None,
+                        injury_kind=injury_kind),
+             ready=s["ready"])
     if exhibition:
         s["team"]["teamcolors"] = []
     _save(st)
@@ -765,7 +809,8 @@ def ep_match_condition_fix(mid, itemid, query, body):
     after = p.get("condition")
     if "stamina" in eff:  # full bar, both the match HUD and the long-term value the client reports
         bar = round(max(0.0, min(1.0, float(eff["stamina"]))), 6)
-        p["stamina"] = bar
+        # An orange injury caps the playable bar at 50% for its whole duration.
+        p["stamina"] = min(bar, 0.5) if STAMINA_ENABLED and int(p.get("injurytype") or 0) == 2 and p.get("injured") else bar
         p["longTermStamina"] = bar
     # PlayerListItemTeamColorRenderer.getConditionName() appends "_Buff" to the status frame
     # whenever `_data.buffs != null`. Only a potion that actually changes the HUD grade gets
@@ -780,9 +825,13 @@ def ep_match_condition_fix(mid, itemid, query, body):
         coach["items"].remove(it)
     match.setdefault("conditionfix", {})["used"] = used + 1
     _save(st)
+    # Reply with the full match, not push_match(): the latter trims team.players to the 18
+    # squad slots to stay under the 64 KB push limit, which made the pre-match squad list
+    # lose all reserve cards right after using a condition potion. Squad PUT returns the
+    # full match too; only the actual messenger pushes need the trimmed copy.
     return _json({"result": True, "usedcount": used + 1,
                   "condition_before": before, "condition_after": after,
-                  "resources": [{"uri": f"/match/{mid}", "body": push_match(match)}] + coach_me_resources(st, slot)})
+                  "resources": [{"uri": f"/match/{mid}", "body": match}] + coach_me_resources(st, slot)})
 
 
 KICKERS = 5  # squad.kickers slots, Enums.KICKER_TYPES: left corner, right corner, free kick, penalty, free kick 2
@@ -919,7 +968,22 @@ def roster_team(teamid):
     return roster(teamid)["team"]
 
 
-def match_side(raw, teamid, user=None, tactics=None, colors=False, cpu_form=False):
+UNUSABLE_INJURY_TYPE = 3  # SquadUtil.isRejectedPlayer -> needToRejectInjury: injured && injurytype >= injury_red
+
+
+def unusable_injury_spids(players, kind="league"):
+    """Full spids of cards with a red injury, the only injury level the client's
+    SquadUtil.isRejectedPlayer() refuses to field (orange/yellow can play with a stamina cap).
+    `kind` picks the mode's own fitness ledger: "" (league/cup/other), "ranked", "es2"."""
+    pre = {"ranked": "ranked", "es2": "es2"}.get(kind, "")
+    typ, flag = pre + "injurytype", pre + "injured"
+    return {str(p["spid"]) for p in players or ()
+            if p.get("spid") is not None and p.get(flag)
+            and int(p.get(typ) or 0) >= UNUSABLE_INJURY_TYPE}
+
+
+def match_side(raw, teamid, user=None, tactics=None, colors=False, cpu_form=False,
+               st=None, cup=None, exclude_spids=None, badge_trigger=False, injury_kind="league"):
     """match.side.<left|right>: PlayerListUtil.generateCaptainFromMatchInfo reads side.team
     {teamid, squad, players}, side.players (the users: id, name, levelinfo), MatchProxy
     fetchMatchSide* read squad, tactics, ready. tactics is the preset ARRAY (as
@@ -934,7 +998,24 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False, cpu_form=Fals
     its club color is +4 for free."""
     if cpu_form:  # roll the AI's form BEFORE the XI is picked, so selection uses the same grades
         randomize_cpu_fitness(raw, select=True)
-    team = owned_team(raw, cpu_card_form_score if cpu_form else None)
+    if user and raw and any(p.get("team2") for p in raw.get("players") or ()):
+        # The pre-match squad screen renders every card in side.team.players without checking
+        # `state` (PlayerListUtil.generateFormatedPlayerList / SquadScreenHandler), so Tim
+        # Cadangan cards would show up as reserve players even though owned_team() marks them
+        # without `state`. coach_me() still sends them for Skuad's Tim Cadangan tab; a match
+        # side only carries Tim inti (keeping a team2 card that is somehow in the 18).
+        in18spid = {str(s.get("spid")) for s in (raw.get("squad") or {}).get("positions") or []}
+        raw = dict(raw, players=[p for p in raw["players"]
+                                 if not p.get("team2") or str(p.get("spid")) in in18spid])
+    ex = set(exclude_spids or ())
+    if user:
+        # A red injury is unusable exactly like a suspension (SquadUtil.isRejectedPlayer), but
+        # lives in the fitness ledger, not discipline. Without this, fill_squad()'s spare picker
+        # can auto-promote a red-injured reserve into the XI even when it was not in the saved
+        # 18, and the pre-match swap PUT has to reject it separately.
+        ex |= unusable_injury_spids((raw or {}).get("players"), injury_kind)
+    team = owned_team(raw, cpu_card_form_score if cpu_form else None,
+                      exclude_spids=ex if user else None)
     # HUD grades go on the match side only -- owned_team() (squad / market / pre-match
     # lists) keeps its float OVR multiplier. See modules/player_status.py.
     roll_match_conditions(team)
@@ -956,11 +1037,20 @@ def match_side(raw, teamid, user=None, tactics=None, colors=False, cpu_form=Fals
     # dengan skuad": 86 over a list of 79-83); the colors and staff still apply in the match
     team.update(teamid=teamid, summary=team_summary(dict(team, teamcolors=[], staffroles=[]), teamid), kit=team_kit(teamid))
     for p in team["players"]:  # "Pilihan terbaik" in a Rank squad screen: SquadUtil's best-XI filter
-        p["rankedcards"] = None  # reads rankedcards.red/.yellow unless it is null (missing = TypeError)
+        # SquadUtil.best-XI reads rankedcards.red/.yellow (missing field = TypeError), while
+        # PlayerListDetailsItemRenderer.setData() (pre-match "details" tab) checks
+        # `data.rankedcards !== undefined` and then reads .red directly: a JSON null passes
+        # that check and throws #1009 for every card. An empty ledger satisfies both.
+        p["rankedcards"] = {"red": 0, "yellow": 0}
         # PlayerListItemTeamColorRenderer.isShowConditionFixButton() gates the little potion
         # button on data.__conditionFixButtonVisible. The client only ever reads this field
         # (nothing assigns it), so the pre-match side's card list has to carry it.
         p["__conditionFixButtonVisible"] = True
+    if user and st is not None:
+        # Suspended cards stay in players[] for the pre-match list's red-card badge; they were
+        # kept out of the 18 slots by exclude_spids above.
+        attach_discipline_cards(team, st, cup=cup, badge_trigger=badge_trigger,
+                                include_cup=cup is not None)
     if user:  # the pre-match squad screen's formation list (side.<mine>.team.formations; was empty, issue #16)
         team["formations"] = team_formations(teamid)
     # ready: a user side starts unready -- MatchController.sendReady skips the PUT .../ready
@@ -2670,19 +2760,22 @@ def active_teamcolors(team):
     return out
 
 
-def fill_squad(sq, players, score=None):
+def fill_squad(sq, players, score=None, exclude=None):
     """11 starters + 7 subs (Enums.PLAYERPOSITION "SUB"; without a bench the squad screen says
     "Tidak cukup pemain"). A hole in the XI (issue #7: an upgrade of two starters of one
     player) takes the best sub; the bench is topped up with the best Tim inti cards. One card
     per player in the 18, like the client (PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_DUPLICATIONPLAYER).
     ponytail: by rating, not by position; the manager re-arranges in Formasi. `score` overrides
-    the card rating (CPU sides pass their condition/stamina-weighted score)."""
+    the card rating (CPU sides pass their condition/stamina-weighted score). `exclude` is a set
+    of full spids (serving a suspension) that stay in players[] for the pre-match list's red-card
+    badge but may never occupy one of the 18 slots."""
+    exclude = exclude or set()
     pos = sq["positions"]
     card = {p["id"]: p for p in players}
     best = lambda ps: sorted(ps, key=lambda p: -(score(p) if score else player_ovr(card.get(p["id"], p))))
-    taken = {int(s["spid"]) % 1000000 for s in pos}
+    taken = {int(s["spid"]) % 1000000 for s in pos if str(s.get("spid")) not in exclude}
     spare = []
-    for p in best(p for p in players if p.get("state") == "first"):  # Tim inti only
+    for p in best(p for p in players if p.get("state") == "first" and str(p.get("spid")) not in exclude):  # Tim inti only
         if int(p["spid"]) % 1000000 not in taken:
             taken.add(int(p["spid"]) % 1000000)
             spare.append({"spid": p["spid"], "pos": POS_SUB, "id": p["id"]})
@@ -2692,7 +2785,7 @@ def fill_squad(sq, players, score=None):
     shape = form["positions"]
     used = {s["pos"] for s in pos if s["pos"] < POS_SUB}
     holes = [x for x in shape if x not in used][:max(0, 11 - len(used))]
-    for hole, s in zip(holes, best(s for s in pos if s["pos"] == POS_SUB) + spare):
+    for hole, s in zip(holes, best(s for s in pos if s["pos"] == POS_SUB and str(s.get("spid")) not in exclude) + spare):
         s["pos"] = hole
         s.pop("starting", None)
         if s not in pos:
@@ -2749,10 +2842,81 @@ def player_form(card_id, day=None):
         roll -= w
 
 
-def owned_team(raw, score=None):
+def attach_discipline_cards(team, st, cup=None, badge_trigger=False, include_cup=True):
+    """Attach the client's native per-mode card ledgers to an owned club's cards so a
+    suspended player stays visible in the squad lists with a red-card badge / tooltip
+    instead of vanishing. `red` = an active suspension, `yellow` = accumulated cautions
+    in that mode's ledger; the client checks `red > 0 || yellow >= 5` for the icon and
+    best-XI filter, and `MATCH_RULES.cards.<mode>.yellow_max` for item-use rejection.
+    The server keeps suspended cards out of the 18 squad slots (owned_team's `exclude`),
+    so this is display-only and cannot let a banned card play.
+
+    `cupcards` has no cup id in the client protocol, so it mirrors the cup referenced by
+    `cup` (when building a cup match) or `st["cup_pending"]` (the one the player is in).
+    `badge_trigger` is set on cup pre-match sides: SquadAssets' PlayerListItemTeamColorRenderer
+    only checks seasoncards/rankedcards/es2cards under the ZONE_LEAGUE/LADDER/REGIONAL_LEAGUE
+    branches (the cupcards branch is in an else that requires `condition === undefined`, which
+    never happens on a match side). Its zone-independent trigger is `pdragon` as a status name,
+    so a cup suspension sets `pdragon="redCard"` to show the badge; cupcards still carries the
+    real ledger for SquadUtil's rejection, and seasoncards[0].red is set for the tooltip text.
+    """
+    if not team or not st:
+        return team
+    lg = st.get("league2") or {}
+    leagueid = lg.get("leagueid")
+    league_cards = ((lg.get("discipline") or {}).get("cards") or {})
+    ladder_cards = ((st.get("ladder_discipline") or {}).get("cards") or {})
+    es2_cards = ((st.get("es2_discipline") or {}).get("cards") or {})
+    if cup is None:
+        cp = st.get("cup_pending") or {}
+        cups = st.get("cups") or {}
+        cup = cups.get(cp.get("cupid")) or {}
+        if not cup.get("discipline"):
+            # No pending fixture: fall back to the most recently added cup with a card ledger.
+            cup = next((v for v in reversed(list(cups.values()))
+                        if (v.get("discipline") or {}).get("cards")), {})
+    cup_cards = ((cup.get("discipline") or {}).get("cards") or {}) if include_cup else {}
+
+    def pair(rec):
+        rec = rec or {}
+        return {"red": 1 if int(rec.get("suspended") or 0) > 0 else 0,
+                "yellow": int(rec.get("yellow") or 0)}
+
+    for p in team.get("players") or []:
+        spid = str(p.get("spid") or "")
+        if not spid:
+            continue
+        lr = pair(league_cards.get(spid))
+        if leagueid is not None and (lr["red"] or lr["yellow"]):
+            p["seasoncards"] = [dict(lr, leagueid=leagueid)]
+        rr = pair(ladder_cards.get(spid))
+        if rr["red"] or rr["yellow"]:
+            p["rankedcards"] = rr
+        er = pair(es2_cards.get(spid))
+        if er["red"] or er["yellow"]:
+            p["es2cards"] = er
+        cr = pair(cup_cards.get(spid))
+        if cr["red"] or cr["yellow"]:
+            p["cupcards"] = cr
+        if badge_trigger and cr["red"]:
+            p["pdragon"] = "redCard"  # PlayerListItemTeamColorRenderer.setPlayerStatus(status)
+            if leagueid is not None:
+                cards = p.get("seasoncards") or []
+                match = next((c for c in cards if c.get("leagueid") == leagueid), None)
+                if match is None:
+                    match = {"red": 0, "yellow": 0, "leagueid": leagueid}
+                    cards.append(match)
+                match["red"] = 1
+                p["seasoncards"] = cards
+    return team
+
+
+def owned_team(raw, score=None, st=None, exclude_spids=None):
     """A stored team ({players:[{spid,...}], squad:{positions,captain,kickers,...}}) in the
     shape the client expects for a club it can show and play with (coach.team, match side.team).
-    `score` is passed to fill_squad() to rank spare/bench cards (CPU form selection)."""
+    `score` is passed to fill_squad() to rank spare/bench cards (CPU form selection).
+    `exclude_spids` are cards serving a suspension: they remain in players[] for the pre-match
+    list's red-card badge but are never placed in the 18 squad slots or the kickers."""
     team = dict(raw)
     # An owned club refers to player *instances*: PlayerListUtil.getBestEleven maps
     # squad.positions[].id -> players[]._id (spid alone gives an empty XI -> null -> the
@@ -2774,6 +2938,10 @@ def owned_team(raw, score=None):
     # The 5 match-HUD grades are applied later by match_side() only; this squad-side field stays a
     # float so the client's best-XI / team-rating math is not wrecked by an integer grade code.
     in18 = {str(s.get("id") or s["spid"]) for s in team["squad"]["positions"]}
+    # Normalise against the stored instance BEFORE the `_`-prefixed rest counters are
+    # stripped below, so a ranked/es2 injury keeps its exact remaining-match count.
+    for p in team["players"]:
+        normalize_injury_flags(p)
     team["players"] = [{**({} if p.get("team2") and iid(p) not in in18 else {"state": "first"}), "grade": 0, "life": 100,
                         "stamina": SQUAD_STAMINA_DEFAULT, "condition": SQUAD_CONDITION_DEFAULT,
                         **{k: v for k, v in p.items() if k != "team2" and not k.startswith("_")},
@@ -2781,9 +2949,25 @@ def owned_team(raw, score=None):
                         "__badges": card_badges(p["spid"]),
                         "_id": iid(p), "id": iid(p), "price": card_price(p["spid"], grade_of(p))}
                        for p in team["players"]]
+    if STAMINA_ENABLED:
+        # Orange injury: can still play, but its stamina bar is capped at 50% for the whole
+        # injury (store_match_fitness applies the same cap when the injury is recorded). Clamp
+        # on output too so coach / match sides never show a full bar for a manually seeded or
+        # restored orange-injury card, nor after a kickoff recovery / stamina potion.
+        for p in team["players"]:
+            for tkey, fkey, skey in (("injurytype", "injured", "stamina"),
+                                     ("rankedinjurytype", "rankedinjured", "rankedstamina"),
+                                     ("es2injurytype", "es2injured", "es2stamina")):
+                if int(p.get(tkey) or 0) == 2 and p.get(fkey):
+                    try:
+                        p[skey] = min(float(p[skey]), 0.5)
+                    except (TypeError, ValueError, KeyError):
+                        pass
+    exclude = {str(s) for s in (exclude_spids or ())}
     sq = dict(team["squad"])
-    sq["positions"] = [dict(p, id=str(p.get("id") or p["spid"])) for p in sq["positions"]]
-    fill_squad(sq, team["players"], score)
+    sq["positions"] = [dict(p, id=str(p.get("id") or p["spid"])) for p in sq["positions"]
+                       if str(p.get("spid")) not in exclude]
+    fill_squad(sq, team["players"], score, exclude=exclude)
     # like the kickers below: a captain outside the XI (a stale/old save, or one moved
     # to the bench) would leave Formasi's default selection and the Peran panel empty
     sq["captain"] = squad_captain(sq, team["players"])
@@ -2797,6 +2981,8 @@ def owned_team(raw, score=None):
     # PlayerListUtil.generateCaptainFromCoachInfo (Tim > Formasi) reads these at team level
     team.update({"captain": sq["captain"], "kickers": sq["kickers"], "presetidx": team.get("presetidx", 0)})
     team.setdefault("formations", [])
+    if st is not None:
+        attach_discipline_cards(team, st)
     return team
 
 
@@ -3052,7 +3238,7 @@ def coach_me(st, slot):
     resource to validate before signing on."""
     coach = next(c for c in st["coaches"] if c["slot"] == slot)
     raw = st["teams"].get(str(slot), {"squad": {"positions": [], "kickers": []}, "players": []})
-    team = owned_team(raw)
+    team = owned_team(raw, st=st)
     team.update(staff_team(raw))  # Tim > Manajemen Staff; summary.ovr below counts the working ones
     teamid = coach["teamid"]
     team["formations"] = team_formations(teamid)
@@ -3618,12 +3804,15 @@ def league_match_body(st, req, playtype):
     # condition + 0.9..1.0 bar and re-picks the XI on this private copy, so a cached roster
     # object never gets mutated.
     cpu_raw = copy.deepcopy(graded_roster_team(opp, grade, level))
-    # Suspended cards are removed from a copy of my stored club so the saved squad is untouched;
-    # owned_team/fill_squad refills the 18 slots from the remaining cards.
+    # Suspended cards stay on a copy of my stored club for the pre-match list's red-card badge
+    # (seasoncards from attach_discipline_cards); owned_team/fill_squad keeps them out of the 18
+    # slots, and the saved squad is untouched.
     my_raw = copy.deepcopy(st["teams"][str(_default_slot(st))])
-    apply_league_discipline(my_raw, st)
+    apply_league_discipline(my_raw, st, remove=False)
+    excl = discipline_suspended(lg.get("discipline")) or set()
     match = new_match("League_2_league_MGR" if playtype == "mgr" else "League_2_league",
-                      match_side(my_raw, teamid, user, _tactics(st)[1]),
+                      match_side(my_raw, teamid, user, _tactics(st)[1],
+                                 st=st, exclude_spids=excl),
                       # colors=True: the CPU club plays with the club / nation / grade bonuses its
                       # XI meets, the way my side does (it used to play with none at all)
                       match_side(cpu_raw, opp, colors=True, cpu_form=True))
@@ -9813,14 +10002,20 @@ def ladder_match(st, room):
         # the side. League and cup recovery never touches these slots.
         apply_ladder_kickoff_recovery(st, "ranked" if kind == "ladder" else "es2")
     my_team = st["teams"][str(_default_slot(st))]
+    excl = set()
     if kind in ("ladder", "koth"):
-        # Rank / KOTH suspensions: remove card(s) serving a ban from a copy of my club so the
-        # squad screen / kickoff auto-replaces them while the saved squad stays untouched. The
-        # copy also keeps the kicked-off (recovered) stamina values just written above. The two
-        # modes read different ledgers, so a ban in one never removes a card in the other.
+        # Rank / KOTH suspensions: keep the card in players[] with its `rankedcards` red badge
+        # for the pre-match list, and keep it out of the 18 slots with exclude_spids. The saved
+        # squad stays untouched, and the copy still carries the recovered stamina above. Each
+        # mode reads its own ledger.
         my_team = copy.deepcopy(my_team)
-        (apply_ladder_discipline if kind == "ladder" else apply_es2_discipline)(my_team, st)
-    mine = match_side(my_team, teamid, user, _tactics(st)[1])
+        dkey = "ladder_discipline" if kind == "ladder" else "es2_discipline"
+        disc = ladder_discipline_state(st, dkey) if kind == "ladder" else es2_discipline_state(st)
+        apply_ladder_discipline(my_team, st, key=dkey, remove=False)
+        excl = discipline_suspended(disc)
+    injury_kind = "ranked" if kind == "ladder" else "es2" if kind == "koth" else "league"
+    mine = match_side(my_team, teamid, user, _tactics(st)[1], st=st,
+                      exclude_spids=excl or None, injury_kind=injury_kind)
     if kind == "vscom":
         vm, ai = None, room_ai_team(room)
         match = new_match("League_2_league", mine, match_side(roster_team(ai), ai, cpu_form=True))
