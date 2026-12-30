@@ -2655,6 +2655,16 @@ def main():
         # record, missing heads and bodies: the deformed officials at the line-up)
         assert m["gamesettings"]["refereeIdSelector"] == 112 and 0 not in m["gamesettings"]["subRefereeIds"]
         hc.HALF_LENGTH = hl
+        # Rank's length stepper is off, but halfLength still comes from matchprefs as in every mode
+        st = hc._state(); st["matchprefs"] = {"stadium": 137, "tod": 1, "weather": 0,
+                                              "halfLength": 60, "ball": 0}; hc._save(st)
+        hc.ladder_match(st, {"roomid": 1, "type": "pvp_ladder_mgr", "side": {"right": {}}})
+        hc._save(st)
+        m = hc._state()["match"]; gs = m["gamesettings"]
+        assert m["type"] == "Ladder_MGR_PvP_1v1" and gs["halfLength"] == 60
+        assert not gs["matchtimechange"] and gs["stadiumchange"] and gs["timechange"] and gs["weatherchange"]
+        assert (gs["stadium"], gs["tod"]) == (137, 1)
+        st = hc._state(); st.pop("match"); st.pop("matchprefs"); hc._save(st)
         # issue #30's economy request: harder, configurable prices (admin Ekonomi tab). Easy = as it was
         assert A("economy") == dict(hc.ECONOMY_DEFAULT, shopfree=hc.SHOP_FREE) and hc.SHOP_FREE
         m88, p1, pk = 88158023, hc.card_price(88158023), next(iter(hc.PACKS))

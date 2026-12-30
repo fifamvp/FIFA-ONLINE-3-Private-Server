@@ -1122,10 +1122,12 @@ def match_prefs(st):
     return p
 
 
-def apply_prematch(st, match, rnd=random):
+def apply_prematch(st, match, rnd=random, *, fixed_half_length=False):
     """A new match's stadium / tod / weather / halfLength from match_prefs, and the Rank screen's
     steppers on. Call after gamesettings.home is set ("home" = the home side's club stadium).
-    Night + dusk (tod=3, weather=3) hangs the client loading, so it falls back to day + dusk."""
+    Night + dusk (tod=3, weather=3) hangs the client loading, so it falls back to day + dusk.
+    fixed_half_length (Rank): leave matchtimechange False so Rank's length stepper is off;
+    halfLength still comes from match_prefs (the admin page / last choice), like every mode."""
     p, gs = match_prefs(st), match["gamesettings"]
     stadium = p["stadium"]
     if stadium == "home":
@@ -1140,8 +1142,9 @@ def apply_prematch(st, match, rnd=random):
     gs.update(stadium=stadium if stadium in STADIUMS_SAFE else STADIUM_DEFAULT,
               tod=tod, weather=weather, halfLength=p["halfLength"],
               ball={"id": p["ball"], "availables": list(BALLS)},  # ints: MatchProxy maps each to BALL_NAME_TYPE<id>
-              # a FO3_HALF_LENGTH off the stepper's list keeps the length fixed
-              stadiumchange=True, timechange=True, weatherchange=True, matchtimechange=p["halfLength"] in HALF_LENGTHS)
+              # a FO3_HALF_LENGTH off the stepper's list, or Rank's fixed length, keeps the length fixed
+              stadiumchange=True, timechange=True, weatherchange=True,
+              matchtimechange=not fixed_half_length and p["halfLength"] in HALF_LENGTHS)
 
 
 def ep_stadium_list(query, body):
@@ -10127,7 +10130,7 @@ def ladder_match(st, room):
         theirs = vm_side(vm, vm["elo"][i])
         match = new_match("League_2_league_MGR" if i == 3 else "League_2_league", mine, theirs)
         away = theirs["team"]["teamid"]
-    apply_prematch(st, match)  # the game setting screen's stadium / time / weather / length steppers
+    apply_prematch(st, match, fixed_half_length=(kind == "ladder"))  # Rank's length is fixed
     if kind in ("ladder", "koth") or kind == "boxing" and not arena:
         # a level score goes to extra time, then penalties (Enums.DRAWMODE_EXTRATIME; native end rule
         # 9: the half-end check plays two extra halves and a shootout if still level). The shootout
