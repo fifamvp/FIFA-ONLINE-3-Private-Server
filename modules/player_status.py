@@ -577,6 +577,11 @@ def store_match_fitness(st, match, stats, cup=None):
     if cup is not None and not hc.cup_uses_own_club(cup):
         store_cup_fitness(cup, match, stats)
         return
+    if cup is not None:
+        # A cup played with my own stored club: the fitness path above is for generated sides,
+        # but the yellow/red card ledger lives on the cup either way.
+        from modules import tournaments
+        tournaments.store_cup_discipline(cup, match, stats)
     league = mtype.startswith("League_2_league")
     prefix = match_fitness_prefix(match)
     sides = match.get("side") or {}

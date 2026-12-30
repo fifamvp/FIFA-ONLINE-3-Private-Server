@@ -250,6 +250,12 @@ def ep_cup_match(cupid, query, body):
     home = g["teams"][leg["homeidx"]]["teamid"]; away = g["teams"][leg["awayidx"]]["teamid"]
     opp = away if home == teamid else home
     user = {"id": coach["_id"], "name": coach["name"], "levelinfo": hc.coach_levelinfo(coach)}
+    def my_own_club_side():
+        """My stored club with any cup suspension served out of a copy: the saved squad is
+        untouched, and cup["_suspended"] lets advance_cup_discipline() consume exactly one match."""
+        raw = copy.deepcopy(st["teams"][str(hc._default_slot(st))])
+        apply_cup_discipline(raw, cup)
+        return hc.match_side(raw, teamid, user, hc._tactics(st)[1])
     if tournament:
         entry = tournament_entry(cup.get("metaid"))
         club_cup = is_club_cup(cup)
@@ -274,8 +280,7 @@ def ep_cup_match(cupid, query, body):
             # A scope-"club" cup is my own club against the draw's clubs: my side is the club I
             # built (its own cards, formations and grades -- ep_match_squad keeps writing the XI
             # into st["teams"]), and only the opponent is generated from the event's card sources.
-            mine_side = hc.match_side(st["teams"][str(hc._default_slot(st))], teamid, user,
-                                      hc._tactics(st)[1])
+            mine_side = my_own_club_side()
         else:
             # My XI / formation as left on the pre-match squad screen (cup["lineup"], written by
             # ep_match_squad): a fresh round otherwise starts from the generated 4-4-2 again. A
@@ -306,8 +311,7 @@ def ep_cup_match(cupid, query, body):
         match = hc.new_match("Cup_PvE", mine_side, theirs)
     else:
         match = hc.new_match("Cup_PvE",
-                             hc.match_side(st["teams"][str(hc._default_slot(st))], teamid, user,
-                                           hc._tactics(st)[1]),
+                             my_own_club_side(),
                              # the AI clubs only; my own cards keep the grades I gave them
                              hc.match_side(hc.set_card_grade(hc.roster_team(opp), hc.CUP_AI_GRADE),
                                            opp, cpu_form=True))

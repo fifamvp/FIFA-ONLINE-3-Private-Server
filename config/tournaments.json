@@ -443,7 +443,8 @@
         "赛制照 310：8 组 × 4 队，小组双循环 6 轮（group_schedule HAHAAH），每组前 2 出线 16 强，",
         "R16/QF/SF 主客两回合，决赛单场，matchcount 13 = 小组 6 + 淘汰 2*3 + 决赛 1。",
         "trophy/skin 复用 310 的欧冠资源（300000 / 101500）。",
-        "card_grade=10 + cpu_difficulty 五档全 grade=10：对手全部 +10 卡（我方仍是自己练的卡）。"
+        "card_grade=10 + cpu_difficulty 五档全 grade=10：对手全部 +10 卡（我方仍是自己练的卡）。",
+        "discipline：3 张单黄或红牌 → 下一场停赛 1 场，与联赛默认一致；只统计我方自己的卡。"
       ],
       "metaid": 91003,
       "name": "超级欧冠",
@@ -465,6 +466,8 @@
         "4": {"grade": 10, "level": 23}
       },
       "card_sources": [{"allseason": true}],
+      "discipline": {"yellow_limit": 3, "yellow_suspension": 1,
+                     "red_suspension": 1, "clear_after": []},
       "pots": [
         {"pot": 1, "teams": [[241, "巴塞罗那"], [47, "AC米兰"], [243, "皇家马德里"], [114153, "皮埃蒙特"],
                              [5, "切尔西"], [11, "曼联"], [44, "国际米兰"], [1, "阿森纳"]]},
