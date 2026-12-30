@@ -87,6 +87,9 @@ _args = [a for a in sys.argv[1:] if a != "--tls"]
 PORT = int(_args[0]) if _args and _args[0].isdigit() else 8080  # (imported by tools: their own args)
 LOG = os.path.join(HERE, "captures", "http_config.log")
 CERT = os.path.join(HERE, "certs", "server.pem")  # self-signed, CN/SAN APSEODESK172
+# 运行期外部网络访问总开关：默认关闭，只有显式 FO3_EXTERNAL_NETWORK=1 才允许请求
+# Google Trends/News、fut.gg、fifaaddict、FO4 CDN 等外部站点；关闭时功能优雅降级。
+EXTERNAL_NETWORK = os.environ.get("FO3_EXTERNAL_NETWORK", "").strip().lower() in ("1", "true", "yes", "on")
 os.makedirs(os.path.dirname(LOG), exist_ok=True)
 
 import json
@@ -10893,7 +10896,10 @@ def news_fetch(region, get=None):
     """The football topics now of a region ("" = the global ones), trends first: [{title, source,
     trend}] (at most 40)."""
     import urllib.parse, urllib.request, xml.etree.ElementTree as ET
-    get = get or (lambda u: urllib.request.urlopen(urllib.request.Request(u, headers=FUTGG_UA), timeout=20).read())
+    if get is None:
+        if not EXTERNAL_NETWORK:
+            return []
+        get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers=FUTGG_UA), timeout=20).read()
     _, hl, gl, ceid, q, _ = NEWS_REGIONS[region] if region else NEWS_GLOBAL
     ns = {"ht": "https://trends.google.com/trending/rss"}
     items = []
@@ -10938,6 +10944,8 @@ def news_refresh(now=None):
 
 def news_loop():
     """The server's thread: the channel's topics of the day (offline: none, the old idle lines)."""
+    if not EXTERNAL_NETWORK:
+        return
     while True:
         try:
             news_refresh()
@@ -12132,6 +12140,8 @@ def totw_pid(card, c, pids, fo4):
 def totw_fetch(now=None, get=_futgg):
     """Fetch the newest Team of the Week into LIVEBOOST (the week kept as it is when it is not new)."""
     import importlib.util
+    if get is _futgg and not EXTERNAL_NETWORK:
+        return live_boost()
     now = time.time() if now is None else now
     game, week, released, cards = totw_cards(now, get)
     old = live_boost()
@@ -12197,6 +12207,8 @@ def live_boost_weekid(lb=None):
 
 def live_boost_loop():
     """The server's thread: the Team of the Week at start and whenever a new week is due (hourly)."""
+    if not EXTERNAL_NETWORK:
+        return
     while True:
         lb = live_boost()
         if not lb or time.time() >= lb["released"] + WEEK:
@@ -13207,8 +13219,9 @@ def init():
     threading.Thread(target=warm_vm, daemon=True, name="vmwarm").start()
     threading.Thread(target=presence_loop, daemon=True, name="presence").start()
     threading.Thread(target=market_loop, daemon=True, name="market").start()
-    threading.Thread(target=live_boost_loop, daemon=True, name="liveboost").start()
-    threading.Thread(target=news_loop, daemon=True, name="news").start()
+    if EXTERNAL_NETWORK:
+        threading.Thread(target=live_boost_loop, daemon=True, name="liveboost").start()
+        threading.Thread(target=news_loop, daemon=True, name="news").start()
 
 
 if __name__ == "__main__":
