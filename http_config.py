@@ -799,11 +799,10 @@ def ep_match_condition_fix(mid, itemid, query, body):
     eff = ITEMS[int(itemid)][3]
     want = eff.get("condition")
     before = p.get("condition")
-    if want == "random":  # a random-grade potion: roll any of the five HUD grades
+    if int(itemid) in CONDITION_POTION_ITEMS:
+        want = roll_condition_grade(int(itemid), int(before or 0))
+    elif want == "random":  # a random-grade potion: roll any of the five HUD grades
         want = random.choice(tuple(CONDITION_GRADE_WEIGHTS))
-    elif int(itemid) in CONDITION_POTION_ROLLS:
-        rolls = CONDITION_POTION_ROLLS[int(itemid)]
-        want = random.choices([g for g, _ in rolls], weights=[w for _, w in rolls], k=1)[0]
     if isinstance(want, int):
         cur = int(before or 0)
         if cur >= 5:  # already 极佳: no potion can improve the card
@@ -6774,20 +6773,36 @@ ITEMS = {  # itemid: (name, icon, type, effect, description)
     # `stamina` 0..1 is the stamina bar. The grade potions (6010/6011) change ONLY the HUD grade;
     # the stamina bar is a separate item (6012), so using a condition potion no longer refills it.
     # Icons: the client cache has no condition-potion art; reuse the small EXP/plus graphics.
-    6010: ("Condition potion", 82233598, "CONDITION_FIX", {"condition": 2},
-           "Kondisi satu pemain: 一般 60% / 佳 30% / 极佳 10% (tidak menurun)."),
-    6011: ("Premium condition potion", 82233597, "CONDITION_FIX", {"condition": 5},
-           "Kondisi satu pemain: 佳 70% / 极佳 30% (tidak menurun)."),
+    6010: ("Premium condition potion", 82233597, "CONDITION_FIX", {"condition": 5},
+           "Naikkan kondisi satu pemain minimal 1 tingkat."),
+    6011: ("Condition potion", 82233598, "CONDITION_FIX", {"condition": 2},
+           "Ubah kondisi satu pemain (tidak menurun)."),
     6012: ("Stamina recovery (single)", 82233599, "CONDITION_FIX", {"stamina": 1.0},
            "Pulihkan stamina penuh satu pemain."),
 }
-# Condition potion grade rolls (HUD grade, weight): 6010 = 一般/佳/极佳 6:3:1,
-# 6011 = 佳/极佳 7:3. `condition` in ITEMS is kept only as the marker that triggers the
-# `_Buff` status frame; ep_match_condition_fix() rolls from these weights.
-CONDITION_POTION_ROLLS = {
-    6010: ((0, 6), (2, 3), (5, 1)),
-    6011: ((2, 7), (5, 3)),
-}
+# Condition potion rolls. The popup sorts items by ascending itemid, so 6010 is guide-icon
+# slot 0 (getConditionIndex(condition)-1: every grade above the current one) and 6011 is
+# slot 1 (getConditionIndex(condition): the current grade plus every grade above it).
+CONDITION_POTION_ITEMS = (6010, 6011)
+CONDITION_GRADE_ORDER = (-5, -2, 0, 2, 5)  # 极差 → 差 → 一般 → 佳 → 极佳
+CONDITION_REGULAR_STAY_CHANCE = 0.10
+
+
+def roll_condition_grade(itemid, cur):
+    """Roll a non-downgrading HUD grade matching the popup's guide icons.
+
+    6010 (premium): split evenly over all grades above `cur` (guaranteed upgrade).
+    6011 (regular): 10% chance of staying at `cur`, otherwise split 90% evenly over the
+    grades above `cur`.
+    """
+    higher = [g for g in CONDITION_GRADE_ORDER if g > cur]
+    if not higher:  # 极佳: nothing to roll, the caller refuses the potion
+        return cur
+    if int(itemid) == 6010 or random.random() >= CONDITION_REGULAR_STAY_CHANCE:
+        return random.choice(higher)
+    return cur
+
+
 SIM_COUPON = 2001
 # Condition-fix items shown on the pre-match squad screen (see ITEMS above). Kept as a tuple so
 # the STATICVALUES list and the use endpoint share one source of truth.
