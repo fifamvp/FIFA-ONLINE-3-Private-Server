@@ -1483,6 +1483,24 @@ def card_ratings(spids):
     return {s: _OVR[s] for s in spids}
 
 
+_CARD_POS = {}
+
+
+def card_positions(spids):
+    """{spid: (preferredposition1..4)} of each card (cached). Used when filling a vacant XI
+    slot so a suspended defender is replaced by a defender instead of the best striker."""
+    need = [s for s in {int(s) for s in spids} if s not in _CARD_POS]
+    if need:
+        with closing(_db()) as c:
+            for i in range(0, len(need), 500):
+                chunk = need[i:i + 500]
+                rows = {r[0]: tuple(r[1:]) for r in c.execute(
+                    f"SELECT spid, preferredposition1, preferredposition2, preferredposition3, "
+                    f"preferredposition4 FROM players WHERE spid IN ({','.join('?' * len(chunk))})", chunk)}
+                _CARD_POS.update({s: rows.get(s, (-1, -1, -1, -1)) for s in chunk})
+    return {int(s): _CARD_POS[int(s)] for s in spids}
+
+
 STAT_COLS = sorted(set().union(*ROLE_WEIGHTS.values()))
 _STATS = {}
 
@@ -2762,17 +2780,19 @@ def active_teamcolors(team):
 
 def fill_squad(sq, players, score=None, exclude=None):
     """11 starters + 7 subs (Enums.PLAYERPOSITION "SUB"; without a bench the squad screen says
-    "Tidak cukup pemain"). A hole in the XI (issue #7: an upgrade of two starters of one
-    player) takes the best sub; the bench is topped up with the best Tim inti cards. One card
-    per player in the 18, like the client (PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_DUPLICATIONPLAYER).
-    ponytail: by rating, not by position; the manager re-arranges in Formasi. `score` overrides
-    the card rating (CPU sides pass their condition/stamina-weighted score). `exclude` is a set
-    of full spids (serving a suspension) that stay in players[] for the pre-match list's red-card
-    badge but may never occupy one of the 18 slots."""
+    "Tidak cukup pemain"). A hole in the XI (a suspended / red-injured card excluded from the
+    18 slots, or issue #7: an upgrade of two starters of one player) takes the best-fitting sub:
+    natural position for that slot first, then same line (GK/DF/MF/FW), then rating. The bench
+    is topped up with the best Tim inti cards. One card per player in the 18, like the client
+    (PLAYERLIST_CHANGEPLAYER_FAIL_POPUP_INFO_DUPLICATIONPLAYER). `score` overrides the card
+    rating (CPU sides pass their condition/stamina-weighted score). `exclude` is a set of full
+    spids (serving a suspension) that stay in players[] for the pre-match list's red-card badge
+    but may never occupy one of the 18 slots."""
     exclude = exclude or set()
     pos = sq["positions"]
     card = {p["id"]: p for p in players}
-    best = lambda ps: sorted(ps, key=lambda p: -(score(p) if score else player_ovr(card.get(p["id"], p))))
+    rating = lambda p: score(p) if score else player_ovr(p)
+    best = lambda ps: sorted(ps, key=lambda p: -rating(card.get(p["id"], p)))
     taken = {int(s["spid"]) % 1000000 for s in pos if str(s.get("spid")) not in exclude}
     spare = []
     for p in best(p for p in players if p.get("state") == "first" and str(p.get("spid")) not in exclude):  # Tim inti only
@@ -2785,12 +2805,34 @@ def fill_squad(sq, players, score=None, exclude=None):
     shape = form["positions"]
     used = {s["pos"] for s in pos if s["pos"] < POS_SUB}
     holes = [x for x in shape if x not in used][:max(0, 11 - len(used))]
-    for hole, s in zip(holes, best(s for s in pos if s["pos"] == POS_SUB and str(s.get("spid")) not in exclude) + spare):
+    pool = [s for s in pos if s["pos"] == POS_SUB and str(s.get("spid")) not in exclude] + spare
+    pref = card_positions([card[s["id"]]["spid"] for s in pool if s["id"] in card])
+
+    def fit(hole, s):
+        """3 = preferredposition1 fits the slot, 2 = a secondary position fits, 1 = same line,
+        0 = neither. gen_teams.FITS keeps LB/RB and LM/RM on their own side."""
+        pp = pref.get(int(card[s["id"]]["spid"])) if s["id"] in card else None
+        if not pp:
+            return 0
+        fits = gen_teams.FITS.get(int(hole)) or ()
+        if pp[0] in fits:
+            return 3
+        if any(x in fits for x in pp if x >= 0):
+            return 2
+        if pp[0] >= 0 and gen_teams.player_line(pp[0]) == gen_teams.player_line(int(hole)):
+            return 1
+        return 0
+
+    for hole in holes:
+        if not pool:
+            break
+        s = max(pool, key=lambda s: (fit(hole, s), rating(card.get(s["id"], s))))
+        pool.remove(s)
         s["pos"] = hole
         s.pop("starting", None)
         if s not in pos:
             pos.append(s)
-    pos += [s for s in spare if s not in pos][:max(0, 7 - sum(s["pos"] == POS_SUB for s in pos))]
+    pos += [s for s in pool if s not in pos][:max(0, 7 - sum(s["pos"] == POS_SUB for s in pos))]
     # a starter needs starting [attacking, defensive participation, x, y]: without it the client
     # moves him to the bench (PlayerListUtil, issue #7 again: filled holes had none, and Formasi
     # then saved them without it). x/y = his slot in the formation.
