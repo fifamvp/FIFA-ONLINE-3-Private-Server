@@ -801,10 +801,14 @@ def ep_match_condition_fix(mid, itemid, query, body):
     before = p.get("condition")
     if want == "random":  # a random-grade potion: roll any of the five HUD grades
         want = random.choice(tuple(CONDITION_GRADE_WEIGHTS))
+    elif int(itemid) in CONDITION_POTION_ROLLS:
+        rolls = CONDITION_POTION_ROLLS[int(itemid)]
+        want = random.choices([g for g, _ in rolls], weights=[w for _, w in rolls], k=1)[0]
     if isinstance(want, int):
-        if int(p.get("condition", 0)) >= want:
+        cur = int(before or 0)
+        if cur >= 5:  # already 极佳: no potion can improve the card
             return _json({"result": False, "message": "CONDITIONITEM_NOTUSED_TOOLTIP4"})
-        p["condition"] = want
+        p["condition"] = max(cur, want)  # never downgrade; the potion is consumed either way
         p.pop("conditiongrade", None)  # a fixed grade wins over the roll at the next rebuild
     after = p.get("condition")
     if "stamina" in eff:  # full bar, both the match HUD and the long-term value the client reports
@@ -6771,11 +6775,18 @@ ITEMS = {  # itemid: (name, icon, type, effect, description)
     # the stamina bar is a separate item (6012), so using a condition potion no longer refills it.
     # Icons: the client cache has no condition-potion art; reuse the small EXP/plus graphics.
     6010: ("Condition potion", 82233598, "CONDITION_FIX", {"condition": 2},
-           "Naikkan kondisi satu pemain menjadi 佳 (Baik)."),
+           "Kondisi satu pemain: 一般 60% / 佳 30% / 极佳 10% (tidak menurun)."),
     6011: ("Premium condition potion", 82233597, "CONDITION_FIX", {"condition": 5},
-           "Naikkan kondisi satu pemain menjadi 极佳 (Sangat baik)."),
+           "Kondisi satu pemain: 佳 70% / 极佳 30% (tidak menurun)."),
     6012: ("Stamina recovery (single)", 82233599, "CONDITION_FIX", {"stamina": 1.0},
            "Pulihkan stamina penuh satu pemain."),
+}
+# Condition potion grade rolls (HUD grade, weight): 6010 = 一般/佳/极佳 6:3:1,
+# 6011 = 佳/极佳 7:3. `condition` in ITEMS is kept only as the marker that triggers the
+# `_Buff` status frame; ep_match_condition_fix() rolls from these weights.
+CONDITION_POTION_ROLLS = {
+    6010: ((0, 6), (2, 3), (5, 1)),
+    6011: ((2, 7), (5, 3)),
 }
 SIM_COUPON = 2001
 # Condition-fix items shown on the pre-match squad screen (see ITEMS above). Kept as a tuple so
