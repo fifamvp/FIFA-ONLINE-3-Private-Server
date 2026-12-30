@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Admin FO3ID</title>
+<title>FO3ID admin</title>
 <style>
   :root {
     --page: #1a2530; --panel: #223140; --panel-2: #2a3b4c; --line: #34495d;
@@ -383,7 +383,7 @@
 </head>
 <body>
 <header class="hud">
-  <h1>FO3ID admin</h1>
+  <h1 data-i18n="app_title">FO3ID admin</h1>
   <span class="who"><span id="coachName">…</span><span class="badge pc">PC</span><span class="badge vip">VIP</span></span>
   <span class="muted" id="serverTime"></span>
   <div class="wallet" data-i18n-aria="ep_balance"><span class="coin" aria-hidden="true"></span><strong id="epTop">…</strong><small>EP</small></div>
@@ -1444,6 +1444,7 @@ function readSliders() {
 let packs = [], packsReady, current = "ringkasan";
 
 function applyLang() {
+  document.title = t("app_title");
   document.documentElement.lang = t("locale");
   $$("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
   $$("[data-i18n-ph]").forEach(el => el.placeholder = t(el.dataset.i18nPh));
