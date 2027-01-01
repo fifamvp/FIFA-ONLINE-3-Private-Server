@@ -1547,7 +1547,7 @@ const loaders = {
     const q = $("#playerFilter").value.trim().toLowerCase();
     const rows = players.filter(p => !q || p.name.toLowerCase().includes(q)).sort((a, b) => b.ovr - a.ovr);
     $("#playerRows").innerHTML = rows.map(p => `<tr>
-      <td><span class="chip ${p.role}">${p.role}</span>${p.team2 ? ` <span class="chip t2">${esc(t("reserve"))}</span>` : ""}</td>
+      <td><span class="chip ${p.role}">${esc(t("role_" + p.role.toLowerCase()))}</span>${p.team2 ? ` <span class="chip t2">${esc(t("reserve"))}</span>` : ""}</td>
       <td>${esc(p.name)} <span class="muted">${p.spid}</span></td>
       <td class="num">${p.season}</td><td class="num">${p.ovr}</td>
       <td><select data-grade="${p.id}" aria-label="${esc(t("grade"))} ${esc(p.name)}">${gradeOpts(p.grade, 0)}</select></td>
@@ -1708,7 +1708,14 @@ function showNews(d) {
 /* ---------- Rank rewards (Match tab) ---------- */
 const lrItem = (it, k, label) => `<td><select data-k="${k}i" aria-label="${esc(label)}">${optList(["packs", "items"], it.itemid, [[1, "EP"]])}</select></td>
   <td><input type="number" min="1" value="${it.count}" data-k="${k}c" aria-label="${esc(label)} ${esc(t("lr_count"))}"></td>`;
-const divName = n => n.replace("DIVISION_", "").split("_").map(w => w[0] + w.slice(1).toLowerCase()).join(" ");
+const DIV_ZH = {AMATEUR: "业余", SEMIPRO: "职业", PROFESSIONAL: "专家", WORLDCLASS: "世界", LEGENDARY: "传奇"};
+const divName = n => {
+  if (LANG === "zh") {
+    const m = /^DIVISION_(AMATEUR|SEMIPRO|PROFESSIONAL|WORLDCLASS|LEGENDARY)_([ABC])$/.exec(n);
+    if (m) return DIV_ZH[m[1]] + " " + m[2];
+  }
+  return n.replace("DIVISION_", "").split("_").map(w => w[0] + w.slice(1).toLowerCase()).join(" ");
+};
 function renderLadderRewards(d) {
   $("#lrLead").textContent = t("lr_lead", d.file);
   $("#lrDivs").innerHTML = d.divs.map(v => `<tr data-name="${esc(v.name)}"><td>${esc(divName(v.name))}</td>
