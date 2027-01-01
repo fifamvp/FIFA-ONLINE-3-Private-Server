@@ -3289,7 +3289,11 @@ def coach_me(st, slot):
     resource to validate before signing on."""
     coach = next(c for c in st["coaches"] if c["slot"] == slot)
     raw = st["teams"].get(str(slot), {"squad": {"positions": [], "kickers": []}, "players": []})
-    team = owned_team(raw, st=st)
+    # /coach/me is also called for non-default managers (ep_coaches): their club data is parked
+    # in coach["clubdata"], so read discipline / cups / club through their own view.
+    own = manager_data(st, slot)
+    view = st if own is st else {**st, **{k: own[k] for k in CLUB_DATA if k in own}}
+    team = owned_team(raw, st=view)
     team.update(staff_team(raw))  # Tim > Manajemen Staff; summary.ovr below counts the working ones
     teamid = coach["teamid"]
     team["formations"] = team_formations(teamid)
@@ -3328,7 +3332,7 @@ def coach_me(st, slot):
         # -> the market's player-slot check (TransferPurchaseTabPage._limitPlayerCount)
         # limits.firstTeam: Skuad tab moveToFirstTeam reads it first and silently gives up when
         # it is missing, so Tim Cadangan cards (packs, trades) could never reach Tim inti/Formasi
-        "club": {"clubid": club_id(st)}, "uimode": 0, "limits": {"cups": 3, "players": MAX_PLAYERS, "baseplayers": MAX_PLAYERS,
+        "club": {"clubid": club_id(view)}, "uimode": 0, "limits": {"cups": 3, "players": MAX_PLAYERS, "baseplayers": MAX_PLAYERS,
                                              "firstTeam": FIRST_TEAM_MAX},
         # CoachProxy.favorite: the Market's favorite list ({spid, grade} rows, POST
         # /transfer/favorites). The Favorit tab (TransferPurchaseFavoriteTabPage) expands them
@@ -3349,7 +3353,7 @@ def coach_me(st, slot):
         # cups -> CupProxy.cupPlayList: {metaid, cupid} of cups not left yet (front screen resumes
         # them; an ended one shows its won/eliminated screen with the reward button -> /leave)
         "items": coach_items(st, slot), "matchstats": [], "scouters": coach_scouters(st, slot),
-        "cups": [{"metaid": c["metaid"], "cupid": c["_id"]} for c in (st.get("cups") or {}).values()],
+        "cups": [{"metaid": c["metaid"], "cupid": c["_id"]} for c in (view.get("cups") or {}).values()],
         # SquadScreenHandler: formation combobox reads /coach/me?path=formations
         "formations": team["formations"],
         # Formasi opens preset squad team.presetidx (STATICVALUES has `limit`): generateCaptainFrom
@@ -3401,18 +3405,34 @@ def ep_coach_onready(query, body):
                   + [{"uri": "/inbox/my/notifications", "body": notes}]})
 
 
-# The account-wide club data (Liga, Cup, the last match, Tukar, the club) is the default manager's.
-# Issue #40 ("Can't play league match when using team in other league than la liga"): a second
-# manager got the first one's Liga, his own club missing from it (no HOME side, "-1 of 18 matches",
-# nothing to play). Now the data goes with its manager while another one is played.
-CLUB_DATA = ("league2", "cups", "match", "trade", "club")
+# The manager-scoped club data is the default manager's while he is active, and travels with
+# him on PUT /coach/<slot>/default. Issue #40 ("Can't play league match when using team in other
+# league than la liga"): a second manager got the first one's Liga, his own club missing from it.
+# The Rank / KOTH card ledgers, pre-match preferences and a pending enhance restore belong to
+# the manager too -- keeping them at the top level let manager A's suspensions and settings leak
+# into manager B (and let B consume A's suspension matches). An in-progress room / match result
+# is a session, not club data: it is dropped on switch so B never inherits A's room or pending
+# fixture.
+CLUB_DATA = ("league2", "cups", "match", "trade", "club",
+             "ladder_discipline", "es2_discipline", "matchprefs", "enhance_restore")
+SESSION_DATA = ("room", "ladder_pending", "cup_pending")
+
+
+def manager_data(st, slot):
+    """Read-only view of the club-scoped state for `slot` (active manager: top-level `st`)."""
+    if slot == _default_slot(st):
+        return st
+    coach = next((c for c in st["coaches"] if c["slot"] == slot), None)
+    return (coach or {}).get("clubdata", {})
 
 
 def switch_default_coach(st, cid):
     old = next((c for c in st["coaches"] if c["_id"] == st.get("defaultcoachid")), None)
     if old is None or old["_id"] != cid:
         if old is not None:
-            old["clubdata"] = {k: st.pop(k) for k in CLUB_DATA if k in st}
+            old.setdefault("clubdata", {}).update({k: st.pop(k) for k in CLUB_DATA if k in st})
+        for k in SESSION_DATA:
+            st.pop(k, None)
         new = next((c for c in st["coaches"] if c["_id"] == cid), {})
         st.update(new.pop("clubdata", {}))
     st["defaultcoachid"] = cid

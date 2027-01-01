@@ -67,6 +67,7 @@ SQ_POS_FILTER_OPTIONS = tuple(p for p in POS_NAMES if p not in
 # only exist in nameschi, so searching their Chinese names found nothing.  Keep the request
 # language per thread (the page's API handler runs in a server thread) and pick the name table.
 _req_lang = threading.local()
+_req_manager = threading.local()  # slot chosen in the admin manager toggle (None: game's default)
 
 
 def name_table(lang=None):
@@ -83,6 +84,71 @@ def name_col(table):
 def squads_name_col(table):
     """Lineup editor shows short Chinese names (e.g. 伊涅斯塔, not 安德雷斯·伊涅斯塔)."""
     return "COALESCE(short, full)" if table == "nameschi" else name_col(table)
+
+
+@functools.lru_cache(maxsize=1)
+def english_club_names():
+    """{teamid: English team name}: the client's eng.db (shipped in data_0.big) first; on a dev
+    checkout without cryptography / client data, fall back to the source engine DB's teams table."""
+    out = dict(hc.team_names())
+    if out:
+        return out
+    try:
+        import glob
+        # Newest engine DB wins, older ones only fill in ids they still have.
+        for path in sorted(glob.glob(os.path.join(HERE, "..", "..", "database", "fifa_ng_db-*.sqlite")),
+                           key=os.path.getmtime):
+            try:
+                with closing(sqlite3.connect(path)) as c:
+                    out.update({int(r[0]): r[1] for r in c.execute("SELECT teamid, teamname FROM teams") if r[1]})
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+def club_name(teamid, lang=None):
+    """Club / national-team name: chi_names.json when the admin UI is Chinese, English otherwise."""
+    tid = int(teamid or 0)
+    if name_table(lang) == "nameschi":
+        zh = hc.chi_team_names().get(tid)
+        if zh:
+            return zh
+    return english_club_names().get(tid) or hc.roster_summary(tid).get("name") or str(teamid or "")
+
+
+def manager_slot(st):
+    """The manager selected by the admin toggle, falling back to the game's default manager."""
+    raw = getattr(_req_manager, "slot", None)
+    if raw is None:
+        return hc._default_slot(st)
+    try:
+        slot = int(raw)
+    except (TypeError, ValueError):
+        return hc._default_slot(st)
+    return slot if any(c["slot"] == slot for c in st["coaches"]) else hc._default_slot(st)
+
+
+def club_view(st):
+    """Shallow view with the selected manager's clubdata overlaid and defaultcoachid pointed at
+    him, so hc helpers that read _default_slot(st) follow the admin toggle. Nested dicts are
+    shared with the real state; top-level club-scoped writes need club_commit()."""
+    slot = manager_slot(st)
+    if slot == hc._default_slot(st):
+        return st
+    own = hc.manager_data(st, slot)
+    return {**st, "defaultcoachid": hc.coach_id(slot),
+            **{k: own[k] for k in hc.CLUB_DATA if k in own}}
+
+
+def club_commit(st, view):
+    """Persist club-scoped keys written into `view` back to the selected manager's clubdata."""
+    if view is st:
+        return
+    slot = manager_slot(st)
+    coach = next(c for c in st["coaches"] if c["slot"] == slot)
+    coach.setdefault("clubdata", {}).update({k: view[k] for k in hc.CLUB_DATA if k in view})
 
 
 API = {}
@@ -115,11 +181,11 @@ def api(name):
 
 
 def coach(st):
-    return hc.my_coach(st)
+    return next(c for c in st["coaches"] if c["slot"] == manager_slot(st))
 
 
 def team(st):
-    return st["teams"][str(hc._default_slot(st))]
+    return st["teams"][str(manager_slot(st))]
 
 
 def names(spids):
@@ -178,9 +244,14 @@ def as_int(v, lo, hi, what):
 
 @api("summary")
 def summary(p):
-    st = hc._state(); c = coach(st); slot = hc._default_slot(st)
+    st = hc._state(); c = coach(st); slot = manager_slot(st)
     d = c.get("daily") or {"last": "", "streak": 0, "total": 0}
-    return {"coach": {"name": c.get("name"), "ep": c.get("ep", hc.START_EP), "teamid": c.get("teamid")},
+    return {"coach": {"id": c["_id"], "slot": slot, "name": c.get("name"),
+                      "ep": c.get("ep", hc.START_EP), "teamid": c.get("teamid"),
+                      "teamname": club_name(c.get("teamid"))},
+            "coaches": [{"slot": x["slot"], "id": x["_id"], "name": x.get("name"),
+                         "teamid": x.get("teamid"), "teamname": club_name(x.get("teamid"))}
+                        for x in st["coaches"]],
             "vip_until": time.strftime("%Y-%m-%d", time.gmtime(hc.VIP_UNTIL / 1000)), "igr": True,
             "players": len(team(st)["players"]), "max_players": hc.MAX_PLAYERS,
             "team2": sum(1 for x in team(st)["players"] if x.get("team2")),
@@ -338,7 +409,10 @@ def bag_send(p):
         players_ = [{"spid": spid, "grade": as_int(p.get("grade") or 1, 1, 10, ("grade",))}]
     if not items and not players_:
         raise AdminError("e_gift_empty")
-    e = hc.bag_add(st, str(p.get("title") or "Hadiah admin")[:60], items, players_, msg="Hadiah dari admin server.")
+    # hc.bag_add writes to my_coach(st) (the game's default manager); point a shallow view
+    # at the manager selected in the admin toggle so gifts follow the toggle too.
+    view = st if manager_slot(st) == hc._default_slot(st) else {**st, "defaultcoachid": coach(st)["_id"]}
+    e = hc.bag_add(view, str(p.get("title") or "Hadiah admin")[:60], items, players_, msg="Hadiah dari admin server.")
     hc._save(st)
     return {"id": e["_id"]}
 
@@ -355,7 +429,7 @@ def staff_names():
 
 @api("staff")
 def staff(p):
-    _, staffs = hc.my_staff(hc._state())
+    _, staffs = hc.my_staff(club_view(hc._state()))
     names = staff_names()
     return {"max": hc.STAFF_MAX,
             "catalogue": [{"stfid": i, "name": names[i], "position": c[0], "helper": not c[1]} for i, c in hc.STAFF_CATALOGUE.items()],
@@ -366,7 +440,7 @@ def staff(p):
 
 @api("staff_add")
 def staff_add(p):
-    st = hc._state(); _, staffs = hc.my_staff(st)
+    st = hc._state(); _, staffs = hc.my_staff(club_view(st))
     stfid = as_int(p.get("stfid"), 1, 10 ** 6, ("st_staff",))
     if stfid not in hc.STAFF_CATALOGUE:
         raise AdminError("e_unknown_staff")
@@ -382,7 +456,7 @@ def staff_add(p):
 @api("staff_remove")
 def staff_remove(p):
     """Out of the account; out of its role frame first when appointed."""
-    st = hc._state(); team_, staffs = hc.my_staff(st)
+    st = hc._state(); team_, staffs = hc.my_staff(club_view(st))
     s = hc.staff_find(staffs, str(p.get("id") or ""))
     if s is None:
         raise AdminError("e_no_staff")
@@ -425,7 +499,7 @@ def daily_set(p):
 def playtime(p):
     """Play time rewards: the steps, and today's play time and rewards taken."""
     st = hc._state()
-    d, secs = hc.played_today(st) if st.get("coaches") else ({"rewarded": 0}, 0)
+    d, secs = hc.played_today(club_view(st)) if st.get("coaches") else ({"rewarded": 0}, 0)
     return {"table": hc.playtime_table(), "minutes": secs // 60, "rewarded": d["rewarded"], "file": rel(hc.PLAYTIME_FILE)}
 
 
@@ -684,7 +758,7 @@ def quests_set(p):
 
 @api("prematch")
 def prematch(p):
-    return {**hc.match_prefs(hc._state()), "halfLengths": list(hc.MATCH_PREFS["halfLength"]),
+    return {**hc.match_prefs(club_view(hc._state())), "halfLengths": list(hc.MATCH_PREFS["halfLength"]),
             "stadiums": [{"id": s["id"], "name": s["name"]} for s in hc.stadium_choices()],
             "balls": [{"id": b, "name": n} for b, n in hc.ball_names().items()]}
 
@@ -701,9 +775,11 @@ def prematch_set(p):
             raise AdminError("e_pm_value")
         prefs[k] = v
     st = hc._state()
-    st["matchprefs"] = prefs
+    view = club_view(st)
+    view["matchprefs"] = prefs
+    club_commit(st, view)
     hc._save(st)
-    return hc.match_prefs(st)
+    return hc.match_prefs(view)
 
 
 TOURNAMENTS_FILE = os.path.join(HERE, "config", "tournaments.json")
@@ -720,7 +796,7 @@ def tournaments_read():
 @api("tournaments")
 def tournaments(p):
     st = hc._state()
-    active = sorted({int(e.get("metaid") or 0) for e in (st.get("cups") or {}).values()
+    active = sorted({int(e.get("metaid") or 0) for e in (club_view(st).get("cups") or {}).values()
                      if isinstance(e, dict) and e.get("metaid")})
     from modules import tournaments as _t
     # The file's `defaults` may omit a key the engine still has a default for (scope, above all).
@@ -3536,6 +3612,9 @@ class Admin(http.server.BaseHTTPRequestHandler):
         # The page sends X-FO3-Lang on every call; remember it for name lookups that have no
         # explicit parameter (names/row_name) and pass it to APIs that do (search/teamcolors).
         _req_lang.lang = params["_lang"] = self.headers.get("X-FO3-Lang") or "id"
+        # The manager toggle selects which coach's data the admin reads / edits, without changing
+        # the game's default manager (st["defaultcoachid"]).
+        _req_manager.slot = self.headers.get("X-FO3-Manager") or None
         n = int(self.headers.get("Content-Length") or 0)
         try:
             if n:
@@ -3546,6 +3625,8 @@ class Admin(http.server.BaseHTTPRequestHandler):
             out = {"error": e.text(self.headers.get("X-FO3-Lang"))}
         except Exception as e:  # keep the page usable; the detail shows in its message bar
             out = {"error": f"{type(e).__name__}: {e}"}
+        finally:
+            _req_manager.slot = None
         self._send(200, json.dumps(out).encode())
 
     do_GET = _route
@@ -3667,6 +3748,7 @@ I18N = {
         e_tn_config="Konfigurasi turnamen bukan objek JSON.", e_tn_field="Kolom {0} bertipe salah.", e_tn_dup="metaid piala {0} dipakai lebih dari sekali.",
         e_tn_pot_short="Pot {0}: tim tertentu kurang — butuh {1}, hanya {2} tersedia (tim yang sudah dipakai di pot lain atau ditulis di pot ini tidak dihitung). Undian akan gagal dan tidak diisi dari liga; tambah tim atau ganti ke Undian liga.",
         app_title="FO3ID admin", ep_balance="Saldo EP", language="Bahasa", menu="Menu admin",
+        current_manager="Manajer saat ini:",
         nav_ringkasan="Ringkasan", nav_pemain="Pemain klub", nav_tambah="Tambah pemain", nav_item="Pak & Bag", nav_shop="Shop",
         nav_harian="Hadiah harian", nav_scout="Scout", nav_log="Log server", nav_settings="Pengaturan game",
         gs_title="Pengaturan game", gs_lead="Nilai saat server dijalankan. Simpan menulis config/game_settings.json sekarang; server yang berjalan masih memakai nilai lama sampai di-restart (play.bat).", gs_file="File: {0}", gs_default="Bawaan: {0}", gs_group_match="Pertandingan", gs_group_status="Cedera & stamina", gs_group_exp="Exp pemain & rating", gs_group_econ="Upgrade & ekonomi", gs_reset_confirm="Kembalikan semua pengaturan ke bawaan?", gs_saved="Pengaturan game disimpan. Restart server untuk menerapkannya.", gs_reset_done="Pengaturan game dikembalikan ke bawaan. Restart server untuk menerapkannya.", e_gs_value="Nilai pengaturan tidak valid: {0}", gs_hint_int="Bilangan bulat", gs_hint_float="Desimal", gs_hint_bool="Centang untuk mengaktifkan", gs_hint_map="Format: kunci:nilai, dipisah titik koma", gs_hint_list="Format: angka dipisah koma", gs_reset="Kembalikan ke bawaan", gs_col_setting="Pengaturan", gs_col_value="Nilai", gs_col_note="Catatan", gs_format="Format: {0}", gs_group_Match="Pertandingan", gs_group_Player="Pemain", gs_group_Tournaments="Turnamen", gs_group_Ehancement="Peningkatan", gs_group_User="Pengguna", gs_lbl_HALF_LENGTH="Durasi babak", gs_lbl_INJURY_ENABLED="Aktifkan cedera", gs_lbl_STAMINA_ENABLED="Aktifkan stamina", gs_lbl_LEAGUE_PLAYED_RECOVERY="Pemulihan liga (main)", gs_lbl_LEAGUE_RESTED_RECOVERY="Pemulihan liga (istirahat)", gs_lbl_CUP_PLAYED_RECOVERY="Pemulihan piala (main)", gs_lbl_CUP_RESTED_RECOVERY="Pemulihan piala (istirahat)", gs_lbl_INJURY_REST_MATCHES="Rentang istirahat per tingkat cedera", gs_lbl_STAMINA_REST_GAIN="Pemulihan stamina saat istirahat", gs_lbl_CPU_STAMINA_MIN="Stamina minimum CPU", gs_lbl_CPU_STAMINA_MAX="Stamina maksimum CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="Bobot tingkat kondisi", gs_lbl_CONDITION_GRADE_FIXED="Tingkat kondisi tetap (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Faktor EXP cadangan", gs_lbl_PLAYER_RATING_BASE="Dasar EXP rating", gs_lbl_ENHANCE_RATE="Peluang upgrade", gs_enhance_top="Peluang dasar menurut grade target (baris) dan grade material (kolom, hanya +1..+target); baris pertama +0 → +1, +1 → +2 hanya 1+1, ..., baris terakhir 1+9 ... 9+9 untuk +10. Material +0 tidak menaikkan level.", gs_col_material="Material +{0}", gs_enhance_matrix_hint="Tiap sel adalah peluang dasar akhir pasangan (material+target), naik sesuai grade material secara bawaan (1+target = peluang lama di ujung bawah, nilai terakhir baris di ujung atas, nilai tengah diinterpolasi merata). Material +0 selalu berhasil; baris +0 → +1 bernilai tunggal.", gs_lbl_ES_BOOST="Bonus boost upgrade", gs_lbl_ES_RESTORE="Kegagalan pulihkan grade", gs_lbl_START_EP="EP awal manajer baru", gs_lvl_enhance="+{0} → +{1}", gs_lvl_injury="Tingkat cedera {0}", gs_lvl_condition="Tingkat kondisi {0}", gs_min="Minimum", gs_max="Maksimum", gs_hint_range="Format: isi batas bawah dan atas", gs_grade_5="Sangat baik", gs_grade_2="Baik", gs_grade_0="Normal", gs_grade_n2="Buruk", gs_grade_n5="Sangat buruk", gs_fixed_off="Nonaktif (acak)",
@@ -4016,6 +4098,7 @@ I18N = {
         e_tn_config="Event config must be a JSON object.", e_tn_field="Field {0} has the wrong type.", e_tn_dup="Cup metaid {0} is used more than once.",
         e_tn_pot_short="Pot {0}: not enough named teams — need {1}, only {2} available (teams already used in another pot or written into this pot are excluded). The draw would fail and won't fill from a league; add teams or switch to League draw.",
         app_title="FO3ID admin", ep_balance="EP balance", language="Language", menu="Admin menu",
+        current_manager="Current manager:",
         nav_ringkasan="Overview", nav_pemain="Club players", nav_tambah="Add players", nav_item="Packs & Bag", nav_shop="Shop",
         nav_harian="Daily rewards", nav_scout="Scouts", nav_log="Server log", nav_settings="Game settings",
         gs_title="Game settings", gs_lead="Startup values for the server process. Saving writes config/game_settings.json at once; the running server keeps its old values until restarted (play.bat).", gs_file="File: {0}", gs_default="Default: {0}", gs_group_match="Match", gs_group_status="Injury & stamina", gs_group_exp="Player exp & rating", gs_group_econ="Upgrades & economy", gs_reset_confirm="Restore all settings to their defaults?", gs_saved="Game settings saved. Restart the server to apply them.", gs_reset_done="Game settings restored to defaults. Restart the server to apply them.", e_gs_value="Invalid setting: {0}", gs_hint_int="Whole number", gs_hint_float="Decimal number", gs_hint_bool="Tick to enable", gs_hint_map="Format: key:value, separated by semicolons", gs_hint_list="Format: numbers separated by commas", gs_reset="Restore defaults", gs_col_setting="Setting", gs_col_value="Value", gs_col_note="Note", gs_format="Format: {0}", gs_group_Match="Match", gs_group_Player="Player", gs_group_Tournaments="Tournaments", gs_group_Ehancement="Enhancement", gs_group_User="User", gs_lbl_HALF_LENGTH="Half length", gs_lbl_INJURY_ENABLED="Enable injuries", gs_lbl_STAMINA_ENABLED="Enable stamina", gs_lbl_LEAGUE_PLAYED_RECOVERY="League recovery after playing", gs_lbl_LEAGUE_RESTED_RECOVERY="League recovery when resting", gs_lbl_CUP_PLAYED_RECOVERY="Cup recovery after playing", gs_lbl_CUP_RESTED_RECOVERY="Cup recovery when resting", gs_lbl_INJURY_REST_MATCHES="Rest matches by injury grade", gs_lbl_STAMINA_REST_GAIN="Stamina gain when resting", gs_lbl_CPU_STAMINA_MIN="CPU stamina minimum", gs_lbl_CPU_STAMINA_MAX="CPU stamina maximum", gs_lbl_CONDITION_GRADE_WEIGHTS="Condition grade weights", gs_lbl_CONDITION_GRADE_FIXED="Fixed condition grade (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Substitute EXP factor", gs_lbl_PLAYER_RATING_BASE="Rating EXP base", gs_lbl_ENHANCE_RATE="Enhancement rates", gs_enhance_top="Base chance by target grade (row) and material grade (column, only +1..+target); the first row is +0 -> +1, +1 -> +2 has only 1+1, ..., the last row is 1+9 ... 9+9 for +10. A +0 material never raises the grade.", gs_col_material="Material +{0}", gs_enhance_matrix_hint="Each cell is the final base chance for that (material+target) pair, rising with the material grade by default (1+target = the old rate at the low end, the row's last value at the high end, middle values evenly interpolated). A +0 material always succeeds; row +0 -> +1 is a single value.", gs_lbl_ES_BOOST="Enhancement boost bonus", gs_lbl_ES_RESTORE="Failures to restore grade", gs_lbl_START_EP="New manager starting EP", gs_lvl_enhance="+{0} → +{1}", gs_lvl_injury="Injury grade {0}", gs_lvl_condition="Condition grade {0}", gs_min="Min", gs_max="Max", gs_hint_range="Format: enter the lower and upper bounds", gs_grade_5="Excellent", gs_grade_2="Good", gs_grade_0="Average", gs_grade_n2="Poor", gs_grade_n5="Terrible", gs_fixed_off="Off (random)",
@@ -4366,6 +4449,7 @@ I18N = {
         e_tn_pot_short="第 {0} 档的指定球队不够：需要 {1} 支，实际只有 {2} 支可用（已排除其它档用过的队和本档写死的队）。抽签会失败且不会从联赛补位，请补足球队或改用「联赛球队随机」。",
         lang_name="简体中文", locale="zh-CN",
         app_title="FO3 后台管理", ep_balance="EP 余额", language="语言", menu="管理菜单",
+        current_manager="当前经理人：",
         nav_ringkasan="概览", nav_pemain="俱乐部球员", nav_tambah="添加球员", nav_item="卡包与 Bag", nav_shop="商城",
         nav_harian="每日奖励", nav_scout="球探", nav_log="服务器日志", nav_settings="游戏设置",
         gs_title="游戏设置", gs_lead="这里是服务器启动时的设置。保存会立即写入 config/game_settings.json；正在运行的服务器仍用旧值，需重启（play.bat）后生效。", gs_file="配置文件：{0}", gs_default="默认：{0}", gs_group_match="比赛", gs_group_status="受伤与体力", gs_group_exp="球员经验与评分", gs_group_econ="强化与经济", gs_reset_confirm="确定把所有设置恢复为默认值吗？", gs_saved="游戏设置已保存，重启服务器后生效。", gs_reset_done="游戏设置已恢复默认，重启服务器后生效。", e_gs_value="设置值无效：{0}", gs_hint_int="整数", gs_hint_float="小数", gs_hint_bool="勾选启用", gs_hint_map="格式：键:值，用分号分隔", gs_hint_list="格式：数字用逗号分隔", gs_reset="恢复默认", gs_col_setting="设置项", gs_col_value="当前值", gs_col_note="备注", gs_format="格式：{0}", gs_group_Match="比赛", gs_group_Player="球员", gs_group_Tournaments="赛事", gs_group_Ehancement="强化", gs_group_User="用户", gs_lbl_HALF_LENGTH="半场时长", gs_lbl_INJURY_ENABLED="启用受伤", gs_lbl_STAMINA_ENABLED="启用体力", gs_lbl_LEAGUE_PLAYED_RECOVERY="联赛出场体力恢复", gs_lbl_LEAGUE_RESTED_RECOVERY="联赛轮空体力恢复", gs_lbl_CUP_PLAYED_RECOVERY="杯赛出场体力恢复", gs_lbl_CUP_RESTED_RECOVERY="杯赛轮空体力恢复", gs_lbl_INJURY_REST_MATCHES="受伤等级休息场次区间", gs_lbl_STAMINA_REST_GAIN="未出场体力恢复（其他赛制）", gs_lbl_CPU_STAMINA_MIN="CPU 体力下限（百分比）", gs_lbl_CPU_STAMINA_MAX="CPU 体力上限（百分比）", gs_lbl_CONDITION_GRADE_WEIGHTS="状态等级权重", gs_lbl_CONDITION_GRADE_FIXED="固定状态等级（调试）", gs_lbl_PLAYER_SUB_EXP_FACTOR="替补经验系数", gs_lbl_PLAYER_RATING_BASE="评分经验基准", gs_lbl_ENHANCE_RATE="强化成功率", gs_enhance_top="按目标当前等级（行）+ 材料等级（列，仅 +1..+目标）分别配置基础概率；第一行即 +0→+1，+1→+2 只有 1+1，…，最后一行是冲 +10 的 1+9、2+9 … 9+9；材料 +0 不涨级。", gs_col_material="材料 +{0}", gs_enhance_matrix_hint="每格即该组合（材料+目标）的最终基础成功率，默认随材料等级递增（最低档 1+目标 = 原概率，最高档为该行末格，中间值按等距线性插值）；材料 +0 固定 100%，第一行 +0→+1 为单值，逐格可改。", gs_lbl_ES_BOOST="强化 boost 加成", gs_lbl_ES_RESTORE="掉级恢复所需失败次数", gs_lbl_START_EP="新经理初始 EP", gs_lvl_enhance="强化 +{0} → +{1}", gs_lvl_injury="受伤等级 {0}", gs_lvl_condition="状态等级 {0}", gs_min="最少场次", gs_max="最多场次", gs_hint_range="格式：分别填写下限和上限", gs_grade_5="极佳", gs_grade_2="佳", gs_grade_0="一般", gs_grade_n2="差", gs_grade_n5="极差", gs_fixed_off="关闭（随机）",
@@ -4716,6 +4800,7 @@ I18N = {
         e_tn_pot_short="Pot {0}: ทีมที่ระบุไม่พอ — ต้องการ {1} มีเพียง {2} (ทีมที่ใช้ไปแล้วใน pot อื่นหรือระบุไว้ใน pot นี้ไม่นับ) การจับสลากจะล้มเหลวและไม่ดึงจากลีก เพิ่มทีมหรือเปลี่ยนเป็นจับสลากจากลีก",
         lang_name="ไทย", locale="th-TH",
         app_title="FO3ID admin", ep_balance="ยอด EP", language="ภาษา", menu="เมนูผู้ดูแล",
+        current_manager="ผู้จัดการทีมปัจจุบัน:",
         nav_ringkasan="ภาพรวม", nav_pemain="นักเตะในสโมสร", nav_tambah="เพิ่มนักเตะ", nav_item="แพ็คและ Bag", nav_shop="ร้านค้า",
         nav_harian="รางวัลรายวัน", nav_scout="แมวมอง", nav_log="บันทึกเซิร์ฟเวอร์", nav_settings="ตั้งค่าเกม",
         gs_title="ตั้งค่าเกม", gs_lead="ค่าเริ่มต้นของเซิร์ฟเวอร์ตอนเริ่มทำงาน การบันทึกจะเขียน config/game_settings.json ทันที เซิร์ฟเวอร์ที่เปิดอยู่ยังใช้ค่าเดิมจนกว่าจะเริ่มใหม่ (play.bat)", gs_file="ไฟล์: {0}", gs_default="ค่าเริ่มต้น: {0}", gs_group_match="แมตช์", gs_group_status="อาการบาดเจ็บและความเหนื่อย", gs_group_exp="EXP และเรตติ้งผู้เล่น", gs_group_econ="การอัปเกรดและเศรษฐกิจ", gs_reset_confirm="คืนค่าทั้งหมดกลับเป็นค่าเริ่มต้นใช่ไหม?", gs_saved="บันทึกการตั้งค่าเกมแล้ว เริ่มเซิร์ฟเวอร์ใหม่เพื่อใช้งาน", gs_reset_done="คืนการตั้งค่าเกมเป็นค่าเริ่มต้นแล้ว เริ่มเซิร์ฟเวอร์ใหม่เพื่อใช้งาน", e_gs_value="ค่าตั้งค่าไม่ถูกต้อง: {0}", gs_hint_int="จำนวนเต็ม", gs_hint_float="จำนวนทศนิยม", gs_hint_bool="ติ๊กเพื่อเปิดใช้งาน", gs_hint_map="รูปแบบ: คีย์:ค่า คั่นด้วยเซมิโคลอน", gs_hint_list="รูปแบบ: ตัวเลขคั่นด้วยจุลภาค", gs_reset="คืนค่าเริ่มต้น", gs_col_setting="การตั้งค่า", gs_col_value="ค่า", gs_col_note="หมายเหตุ", gs_format="รูปแบบ: {0}", gs_group_Match="แมตช์", gs_group_Player="นักเตะ", gs_group_Tournaments="ทัวร์นาเมนต์", gs_group_Ehancement="การอัปเกรด", gs_group_User="ผู้ใช้", gs_lbl_HALF_LENGTH="ความยาวครึ่งแมตช์", gs_lbl_INJURY_ENABLED="เปิดใช้งานอาการบาดเจ็บ", gs_lbl_STAMINA_ENABLED="เปิดใช้งานความเหนื่อย", gs_lbl_LEAGUE_PLAYED_RECOVERY="ฟื้นฟูลีกหลังลงเล่น", gs_lbl_LEAGUE_RESTED_RECOVERY="ฟื้นฟูลีกเมื่อพัก", gs_lbl_CUP_PLAYED_RECOVERY="ฟื้นฟูคัพหลังลงเล่น", gs_lbl_CUP_RESTED_RECOVERY="ฟื้นฟูคัพเมื่อพัก", gs_lbl_INJURY_REST_MATCHES="ช่วงจำนวนแมตช์พักตามระดับอาการบาดเจ็บ", gs_lbl_STAMINA_REST_GAIN="ฟื้นฟูความเหนื่อยเมื่อไม่ได้ลงเล่น", gs_lbl_CPU_STAMINA_MIN="ความเหนื่อยขั้นต่ำของ CPU", gs_lbl_CPU_STAMINA_MAX="ความเหนื่อยสูงสุดของ CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="น้ำหนักระดับสภาพ", gs_lbl_CONDITION_GRADE_FIXED="ระดับสภาพคงที่ (ดีบัก)", gs_lbl_PLAYER_SUB_EXP_FACTOR="ตัวคูณ EXP ตัวสำรอง", gs_lbl_PLAYER_RATING_BASE="ฐาน EXP จากเรตติ้ง", gs_lbl_ENHANCE_RATE="อัตราสำเร็จการอัปเกรด", gs_enhance_top="โอกาสพื้นฐานตามระดับเป้าหมาย (แถว) และระดับวัตถุ (คอลัมน์ เฉพาะ +1..+เป้าหมาย) แถวแรกคือ +0 → +1, +1 → +2 มีเพียง 1+1, ..., แถวสุดท้ายคือ 1+9 ... 9+9 สำหรับ +10 วัตถุ +0 ไม่เพิ่มระดับ", gs_col_material="วัตถุ +{0}", gs_enhance_matrix_hint="แต่ละช่องเป็นโอกาสพื้นฐานสุดท้ายของคู่ (วัตถุ+เป้าหมาย) เพิ่มขึ้นตามระดับวัตถุโดยค่าเริ่มต้น (1+เป้าหมาย = อัตราเดิมเป็นค่าต่ำสุด ค่าสุดท้ายของแถวเป็นค่าสูงสุด ค่ากลางแทรกแบบเส้นตรงเท่าๆ กัน) วัตถุ +0 สำเร็จเสมอ แถว +0 → +1 เป็นค่าเดียว", gs_lbl_ES_BOOST="โบนัส boost การอัปเกรด", gs_lbl_ES_RESTORE="จำนวนครั้งพลาดเพื่อคืนเกรด", gs_lbl_START_EP="EP เริ่มต้นของผู้จัดการใหม่", gs_lvl_enhance="+{0} → +{1}", gs_lvl_injury="ระดับอาการบาดเจ็บ {0}", gs_lvl_condition="ระดับสภาพ {0}", gs_min="ต่ำสุด", gs_max="สูงสุด", gs_hint_range="รูปแบบ: ป้อนค่าต่ำสุดและสูงสุด", gs_grade_5="ดีมาก", gs_grade_2="ดี", gs_grade_0="ปกติ", gs_grade_n2="ไม่ดี", gs_grade_n5="แย่มาก", gs_fixed_off="ปิด (สุ่ม)",
@@ -5066,6 +5151,7 @@ I18N = {
         e_tn_pot_short="Pot {0}: đội chỉ định không đủ — cần {1}, chỉ có {2} (đội đã dùng ở pot khác hoặc ghi trong pot này không tính). Lượt rút sẽ thất bại và không lấy từ giải đấu; hãy thêm đội hoặc đổi sang Rút từ giải đấu.",
         lang_name="Tiếng Việt", locale="vi-VN",
         app_title="FO3ID admin", ep_balance="Số dư EP", language="Ngôn ngữ", menu="Menu quản trị",
+        current_manager="Huấn luyện viên hiện tại:",
         nav_ringkasan="Tổng quan", nav_pemain="Cầu thủ CLB", nav_tambah="Thêm cầu thủ", nav_item="Gói & Bag", nav_shop="Cửa hàng",
         nav_harian="Quà hằng ngày", nav_scout="Tuyển trạch viên", nav_log="Nhật ký máy chủ", nav_settings="Cài đặt game",
         gs_title="Cài đặt game", gs_lead="Giá trị lúc server khởi động. Lưu sẽ ghi ngay config/game_settings.json; server đang chạy vẫn dùng giá trị cũ cho đến khi khởi động lại (play.bat).", gs_file="Tệp: {0}", gs_default="Mặc định: {0}", gs_group_match="Trận đấu", gs_group_status="Chấn thương & thể lực", gs_group_exp="EXP & đánh giá cầu thủ", gs_group_econ="Nâng cấp & kinh tế", gs_reset_confirm="Khôi phục tất cả cài đặt về mặc định?", gs_saved="Đã lưu cài đặt game. Khởi động lại server để áp dụng.", gs_reset_done="Đã khôi phục cài đặt game về mặc định. Khởi động lại server để áp dụng.", e_gs_value="Giá trị cài đặt không hợp lệ: {0}", gs_hint_int="Số nguyên", gs_hint_float="Số thập phân", gs_hint_bool="Tick để bật", gs_hint_map="Định dạng: khóa:giá trị, cách nhau bằng dấu chấm phẩy", gs_hint_list="Định dạng: các số cách nhau bằng dấu phẩy", gs_reset="Khôi phục mặc định", gs_col_setting="Cài đặt", gs_col_value="Giá trị", gs_col_note="Ghi chú", gs_format="Định dạng: {0}", gs_group_Match="Trận đấu", gs_group_Player="Cầu thủ", gs_group_Tournaments="Giải đấu", gs_group_Ehancement="Nâng cấp", gs_group_User="Người dùng", gs_lbl_HALF_LENGTH="Thời lượng hiệp", gs_lbl_INJURY_ENABLED="Bật chấn thương", gs_lbl_STAMINA_ENABLED="Bật thể lực", gs_lbl_LEAGUE_PLAYED_RECOVERY="Hồi phục liga sau khi thi đấu", gs_lbl_LEAGUE_RESTED_RECOVERY="Hồi phục liga khi nghỉ", gs_lbl_CUP_PLAYED_RECOVERY="Hồi phục cúp sau khi thi đấu", gs_lbl_CUP_RESTED_RECOVERY="Hồi phục cúp khi nghỉ", gs_lbl_INJURY_REST_MATCHES="Số trận nghỉ theo cấp chấn thương", gs_lbl_STAMINA_REST_GAIN="Hồi phục thể lực khi không thi đấu", gs_lbl_CPU_STAMINA_MIN="Thể lực tối thiểu CPU", gs_lbl_CPU_STAMINA_MAX="Thể lực tối đa CPU", gs_lbl_CONDITION_GRADE_WEIGHTS="Trọng số cấp trạng thái", gs_lbl_CONDITION_GRADE_FIXED="Cố định cấp trạng thái (debug)", gs_lbl_PLAYER_SUB_EXP_FACTOR="Hệ số EXP dự bị", gs_lbl_PLAYER_RATING_BASE="Cơ sở EXP theo đánh giá", gs_lbl_ENHANCE_RATE="Tỷ lệ nâng cấp", gs_enhance_top="Base chance by target grade (row) and material grade (column, only +1..+target); the first row is +0 -> +1, +1 -> +2 has only 1+1, ..., the last row is 1+9 ... 9+9 for +10. A +0 material never raises the grade.", gs_col_material="Material +{0}", gs_enhance_matrix_hint="Each cell is the final base chance for that (material+target) pair, rising with the material grade by default (1+target = the old rate at the low end, the row's last value at the high end, middle values evenly interpolated). A +0 material always succeeds; row +0 -> +1 is a single value.", gs_lbl_ES_BOOST="Bonus boost nâng cấp", gs_lbl_ES_RESTORE="Số lần thất bại để khôi phục cấp", gs_lbl_START_EP="EP ban đầu cho quản lý mới", gs_lvl_enhance="+{0} → +{1}", gs_lvl_injury="Cấp chấn thương {0}", gs_lvl_condition="Cấp trạng thái {0}", gs_min="Tối thiểu", gs_max="Tối đa", gs_hint_range="Định dạng: nhập giới hạn dưới và trên", gs_grade_5="Rất tốt", gs_grade_2="Tốt", gs_grade_0="Bình thường", gs_grade_n2="Kém", gs_grade_n5="Rất kém", gs_fixed_off="Tắt (ngẫu nhiên)",
@@ -5416,6 +5502,7 @@ I18N = {
         e_tn_pot_short="포트 {0}: 지정 팀이 부족합니다 — {1}개가 필요하나 {2}개만 사용 가능(다른 포트에서 뽑힌 팀과 이 포트에 적힌 팀은 제외). 추첨이 실패하며 리그에서 채우지 않습니다. 팀을 추가하거나 리그 추첨으로 바꾸세요.",
         lang_name="한국어", locale="ko-KR",
         app_title="FO3ID admin", ep_balance="EP 잔액", language="언어", menu="관리자 메뉴",
+        current_manager="현재 감독:",
         nav_ringkasan="개요", nav_pemain="구단 선수", nav_tambah="선수 추가", nav_item="팩 & Bag", nav_shop="상점",
         nav_harian="출석 보상", nav_scout="스카우트", nav_log="서버 로그", nav_settings="게임 설정",
         gs_title="게임 설정", gs_lead="서버 시작 시 사용하는 값입니다. 저장하면 config/game_settings.json에 바로 기록되며, 실행 중인 서버는 다시 시작할 때까지(play.bat) 이전 값을 사용합니다.", gs_file="파일: {0}", gs_default="기본값: {0}", gs_group_match="경기", gs_group_status="부상 & 스태미나", gs_group_exp="선수 경험치 & 평점", gs_group_econ="강화 & 경제", gs_reset_confirm="모든 설정을 기본값으로 되돌릴까요?", gs_saved="게임 설정을 저장했습니다. 적용하려면 서버를 다시 시작하세요.", gs_reset_done="게임 설정을 기본값으로 되돌렸습니다. 적용하려면 서버를 다시 시작하세요.", e_gs_value="잘못된 설정 값: {0}", gs_hint_int="정수", gs_hint_float="소수", gs_hint_bool="체크하면 활성화", gs_hint_map="형식: 키:값, 세미콜론으로 구분", gs_hint_list="형식: 숫자를 쉼표로 구분", gs_reset="기본값 복원", gs_col_setting="설정", gs_col_value="값", gs_col_note="메모", gs_format="형식: {0}", gs_group_Match="경기", gs_group_Player="선수", gs_group_Tournaments="대회", gs_group_Ehancement="강화", gs_group_User="사용자", gs_lbl_HALF_LENGTH="하프 경기 시간", gs_lbl_INJURY_ENABLED="부상 활성화", gs_lbl_STAMINA_ENABLED="스태미나 활성화", gs_lbl_LEAGUE_PLAYED_RECOVERY="리그 출전 후 회복", gs_lbl_LEAGUE_RESTED_RECOVERY="리그 휴식 시 회복", gs_lbl_CUP_PLAYED_RECOVERY="컵 출전 후 회복", gs_lbl_CUP_RESTED_RECOVERY="컵 휴식 시 회복", gs_lbl_INJURY_REST_MATCHES="부상 등급별 휴식 경기 수", gs_lbl_STAMINA_REST_GAIN="미출전 시 스태미나 회복", gs_lbl_CPU_STAMINA_MIN="CPU 최소 스태미나", gs_lbl_CPU_STAMINA_MAX="CPU 최대 스태미나", gs_lbl_CONDITION_GRADE_WEIGHTS="컨디션 등급 가중치", gs_lbl_CONDITION_GRADE_FIXED="컨디션 등급 고정(디버그)", gs_lbl_PLAYER_SUB_EXP_FACTOR="교체 선수 EXP 계수", gs_lbl_PLAYER_RATING_BASE="평점 EXP 기준", gs_lbl_ENHANCE_RATE="강화 성공률", gs_enhance_top="목표 등급(행)과 재료 등급(열, +1..+목표만)별 기본 확률입니다. 첫 행은 +0 → +1, +1 → +2는 1+1만, ..., 마지막 행은 +10을 위한 1+9 ... 9+9입니다. +0 재료는 등급을 올리지 않습니다.", gs_col_material="재료 +{0}", gs_enhance_matrix_hint="각 칸은 (재료+목표) 조합의 최종 기본 확률이며 기본값은 재료 등급에 따라 증가합니다(1+목표 = 기존 확률이 최저값, 행의 마지막 값이 최고값, 중간 값은 균등 선형 보간). +0 재료는 항상 성공하며 +0 → +1 행은 단일 값입니다.", gs_lbl_ES_BOOST="강화 boost 보너스", gs_lbl_ES_RESTORE="등급 복구 필요 실패 횟수", gs_lbl_START_EP="새 감독 시작 EP", gs_lvl_enhance="+{0} → +{1}", gs_lvl_injury="부상 등급 {0}", gs_lvl_condition="컨디션 등급 {0}", gs_min="최소", gs_max="최대", gs_hint_range="형식: 하한과 상한을 입력", gs_grade_5="매우 좋음", gs_grade_2="좋음", gs_grade_0="보통", gs_grade_n2="나쁨", gs_grade_n5="매우 나쁨", gs_fixed_off="끄기(무작위)",

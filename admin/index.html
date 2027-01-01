@@ -24,9 +24,14 @@
          background: #13202b; border-bottom: 2px solid var(--gold); }
   .hud h1 { margin: 0; font-size: 20px; font-weight: 600; font-stretch: condensed; letter-spacing: .01em; }
   .hud .who { display: flex; align-items: center; gap: 8px; color: var(--mute); }
+  .hud .seg.mgr { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; border: 0; }
+  .hud .seg.mgr button { margin: 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
+                         background: #1b2b38; color: var(--mute); font-size: 12px; white-space: nowrap; }
+  .hud .seg.mgr button[aria-selected="true"] { color: var(--ink); border-color: var(--gold); background: #24394a; }
   .badge { display: inline-block; padding: 1px 6px; border-radius: 2px; font-size: 12px; font-weight: 700; color: #fff; }
   .badge.pc { background: var(--pc); } .badge.vip { background: var(--vip); }
-  .wallet { margin-left: auto; display: flex; align-items: baseline; gap: 8px; }
+  .hud .hud-right { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+  .wallet { display: flex; align-items: baseline; gap: 8px; }
   .coin { width: 14px; height: 14px; border-radius: 50%; background: var(--ep); box-shadow: inset 0 0 0 2px #2f6a06; align-self: center; }
   .wallet strong { font-size: 30px; font-weight: 600; font-stretch: condensed; color: #8fd14f; }
   .wallet small { color: var(--mute); }
@@ -374,7 +379,7 @@
     nav button[aria-selected="true"] { border-bottom-color: var(--gold); }
     main { padding: 16px; }
     .status { margin: -16px -16px 12px; padding: 8px 16px; }
-    .wallet { margin-left: 0; }
+    .hud .hud-right { margin-left: 0; }
     .bt-columns { grid-template-columns: 1fr; }
     .bt-list-col { max-height: none; }
   }
@@ -384,10 +389,12 @@
 <body>
 <header class="hud">
   <h1 data-i18n="app_title">FO3ID admin</h1>
-  <span class="who"><span id="coachName">…</span><span class="badge pc">PC</span><span class="badge vip">VIP</span></span>
   <span class="muted" id="serverTime"></span>
-  <div class="wallet" data-i18n-aria="ep_balance"><span class="coin" aria-hidden="true"></span><strong id="epTop">…</strong><small>EP</small></div>
-  <select id="lang" data-i18n-aria="language"></select>
+  <div class="hud-right">
+    <span class="who"><span class="muted" data-i18n="current_manager"></span><span id="managerToggle" class="seg mgr" role="group"></span><span class="badge pc">PC</span><span class="badge vip">VIP</span></span>
+    <div class="wallet" data-i18n-aria="ep_balance"><span class="coin" aria-hidden="true"></span><strong id="epTop">…</strong><small>EP</small></div>
+    <select id="lang" data-i18n-aria="language"></select>
+  </div>
 </header>
 
 <div class="shell">
@@ -1195,6 +1202,8 @@ const I18N = /*I18N*/{};  // the string tables (one per language) from admin.py,
 const SLIDER_LABELS = /*SLIDER_LABELS*/{};  // Chinese label per semantic slider key, from admin.py
 let LANG = "id";
 try { const s = localStorage.getItem("fo3admin.lang"); if (Object.hasOwn(I18N, s)) LANG = s; } catch (e) {}
+let MANAGER_SLOT = null;  // null: follow the game's default manager
+try { const s = localStorage.getItem("fo3admin.manager"); if (s !== null && /^\d+$/.test(s)) MANAGER_SLOT = s; } catch (e) {}
 const t = (k, ...a) => String(I18N[LANG]?.[k] ?? I18N.id?.[k] ?? k).replace(/\{(\d+)\}/g, (_, i) => a[i]);
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1459,7 +1468,7 @@ $("#lang").addEventListener("change", e => {
 });
 
 async function api(name, body) {
-  const headers = {"X-FO3-Lang": LANG};
+  const headers = {"X-FO3-Lang": LANG, "X-FO3-Manager": MANAGER_SLOT ?? ""};
   const opt = body === undefined ? {headers}
     : {method: "POST", headers: {...headers, "Content-Type": "application/json", "X-FO3-Admin": "1"}, body: JSON.stringify(body)};
   const r = await fetch("/api/" + name, opt);
@@ -1481,13 +1490,43 @@ function fillPackSelects() {
   $("#bagPack").innerHTML = `<option value="">${esc(t("no_pack"))}</option>` + packOpts();
 }
 
+/* server_time is fixed-format WIB (UTC+7); tick locally between summary reloads so the HUD clock stays live. */
+let serverClock = null;
+function setServerTime(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(text || "");
+  serverClock = m ? {ms: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]), at: Date.now()} : null;
+  $("#serverTime").textContent = text || "";
+}
+function tickServerTime() {
+  if (!serverClock) return;
+  const d = new Date(serverClock.ms + (Date.now() - serverClock.at));
+  const p = n => String(n).padStart(2, "0");
+  $("#serverTime").textContent =
+    `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} WIB`;
+}
+setInterval(tickServerTime, 1000);
+
 async function refreshTop() {
   const s = await api("summary");
-  $("#coachName").textContent = t("coach_line", s.coach.name, s.coach.teamid);
+  // A deleted manager's slot falls back to the default on the server; adopt it so
+  // subsequent requests (and the stored toggle) no longer carry a stale slot.
+  if (MANAGER_SLOT !== null && String(s.coach.slot) !== String(MANAGER_SLOT)) {
+    MANAGER_SLOT = String(s.coach.slot);
+    try { localStorage.setItem("fo3admin.manager", MANAGER_SLOT); } catch (err) {}
+  }
+  $("#managerToggle").innerHTML = (s.coaches || [s.coach]).map(c =>
+    `<button type="button" data-slot="${c.slot}" aria-selected="${c.slot === s.coach.slot}"
+             title="${esc(c.name)} / ${esc(c.teamname)} (ID ${c.teamid})">${esc(c.name)} · ${esc(c.teamname)}</button>`).join("");
   $("#epTop").textContent = fmt(s.coach.ep);
-  $("#serverTime").textContent = s.server_time;
+  setServerTime(s.server_time);
   return s;
 }
+$("#managerToggle").addEventListener("click", e => {
+  const b = e.target.closest("button[data-slot]"); if (!b) return;
+  MANAGER_SLOT = b.dataset.slot;
+  try { localStorage.setItem("fo3admin.manager", MANAGER_SLOT); } catch (err) {}
+  show(current);
+});
 
 const loaders = {
   async ringkasan() {

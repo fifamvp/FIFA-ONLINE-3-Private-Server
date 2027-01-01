@@ -172,7 +172,7 @@
    "badge": {}
   }
  },
- "permissions": [],
+ "permissions": ["Create2ndCoach"],
  "guides": [],
  "tutorials": [],
  "coaches": [],
