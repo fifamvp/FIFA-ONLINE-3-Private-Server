@@ -502,6 +502,7 @@
       <form class="row" id="searchForm">
         <label class="f"><span data-i18n="add_name"></span><input class="wide" id="searchQ" minlength="2" data-i18n-ph="ph_messi" required></label>
         <label class="f"><span data-i18n="grade"></span><select id="searchGrade"></select></label>
+        <label class="f"><span data-i18n="player_level"></span><select id="searchLevel"></select></label>
         <button class="b primary" data-i18n="search"></button>
       </form>
       <div class="table-wrap"><table>
@@ -521,12 +522,13 @@
       </form>
       <h3 data-i18n="bag_title"></h3>
       <form class="row" id="bagForm">
-        <label class="f"><span data-i18n="title"></span><input class="wide" id="bagTitle" value="Hadiah admin" maxlength="60"></label>
+        <label class="f"><span data-i18n="title"></span><input class="wide" id="bagTitle" maxlength="60" data-i18n-ph="bag_default_title"></label>
         <label class="f">EP<input type="number" id="bagEp" min="0" step="1000" value="0"></label>
         <label class="f"><span data-i18n="pack"></span><select id="bagPack"></select></label>
         <label class="f"><span data-i18n="pack_count"></span><input type="number" id="bagCount" min="1" max="999" value="1"></label>
         <label class="f"><span data-i18n="bag_spid"></span><input type="number" id="bagSpid" data-i18n-ph="ph_optional"></label>
         <label class="f"><span data-i18n="grade"></span><select id="bagGrade"></select></label>
+        <label class="f"><span data-i18n="player_level"></span><select id="bagLevel"></select></label>
         <button class="b primary" data-i18n="bag_send"></button>
       </form>
       <h3 data-i18n="st_title"></h3>
@@ -1483,6 +1485,8 @@ async function act(fn, okMsg) {
 }
 const gradeOpts = (val, lo = 1) => Array.from({length: 11 - lo}, (_, i) => i + lo)
   .map(g => `<option value="${g}"${g == val ? " selected" : ""}>+${g}</option>`).join("");
+const levelOpts = (val, max = 23) => Array.from({length: max}, (_, i) => i + 1)
+  .map(l => `<option value="${l}"${l == val ? " selected" : ""}>Lv.${l}</option>`).join("");
 const packOpts = val => packs.map(p => `<option value="${p.itemid}"${p.itemid == val ? " selected" : ""}>${esc(p.name)}</option>`).join("");
 const facts = list => list.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
 function fillPackSelects() {
@@ -2348,9 +2352,9 @@ $("#searchForm").addEventListener("submit", async e => {
   } catch (err) { say(t("search_failed") + err.message, "err"); }
 });
 $("#searchRows").addEventListener("click", e => {
-  const tg = e.target, grade = Number($("#searchGrade").value);
-  if (tg.dataset.add) act(() => api("player_add", {spid: Number(tg.dataset.add), grade}), t("added", tg.dataset.name, grade));
-  if (tg.dataset.gift) act(() => api("bag_send", {title: t("gift_player", tg.dataset.name), spid: Number(tg.dataset.gift), grade}), t("gifted", tg.dataset.name, grade));
+  const tg = e.target, grade = Number($("#searchGrade").value), level = Number($("#searchLevel").value);
+  if (tg.dataset.add) act(() => api("player_add", {spid: Number(tg.dataset.add), grade, level}), t("added", tg.dataset.name, grade));
+  if (tg.dataset.gift) act(() => api("bag_send", {title: t("gift_player", tg.dataset.name), spid: Number(tg.dataset.gift), grade, level}), t("gifted", tg.dataset.name, grade));
 });
 
 $("#packForm").addEventListener("submit", e => {
@@ -2384,7 +2388,8 @@ $("#staffRows").addEventListener("click", e => {
 $("#bagForm").addEventListener("submit", e => {
   e.preventDefault();
   const body = {title: $("#bagTitle").value, ep: Number($("#bagEp").value) || 0, pack: $("#bagPack").value ? Number($("#bagPack").value) : null,
-                count: Number($("#bagCount").value) || 1, spid: $("#bagSpid").value ? Number($("#bagSpid").value) : null, grade: Number($("#bagGrade").value)};
+                count: Number($("#bagCount").value) || 1, spid: $("#bagSpid").value ? Number($("#bagSpid").value) : null,
+                grade: Number($("#bagGrade").value), level: Number($("#bagLevel").value)};
   act(() => api("bag_send", body), t("gift_sent", body.title));
 });
 
@@ -4487,6 +4492,7 @@ setInterval(() => { if ($("#logAuto").checked && !$("#log").hidden) loaders.log(
 
 applyLang();
 $("#searchGrade").innerHTML = gradeOpts(1); $("#bagGrade").innerHTML = gradeOpts(1);
+$("#searchLevel").innerHTML = levelOpts(1); $("#bagLevel").innerHTML = levelOpts(1);
 packsReady = api("packs").then(j => { packs = j.packs; fillPackSelects(); })
   .catch(e => say(t("load_failed") + e.message, "err"));
 show("ringkasan");

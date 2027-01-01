@@ -322,11 +322,12 @@ def set_ep(p):
 def player_add(p):
     st = hc._state(); t = team(st)
     spid, grade = as_int(p.get("spid"), 1, 10 ** 9, "spid"), as_int(p.get("grade", 1), 1, 10, ("grade",))
+    level = as_int(p.get("level", 1), 1, hc.PLAYER_MAX_LEVEL, ("level",))
     if not names([spid]):
         raise AdminError("e_no_spid")
     if len(t["players"]) >= hc.MAX_PLAYERS:
         raise AdminError("e_club_full", hc.MAX_PLAYERS)
-    x = hc.add_player(t, spid, grade)
+    x = hc.add_player(t, spid, grade, level)
     hc._save(st)
     return {"id": hc.iid(x)}
 
@@ -406,13 +407,16 @@ def bag_send(p):
         spid = as_int(p["spid"], 1, 10 ** 9, "spid")
         if not names([spid]):
             raise AdminError("e_no_spid")
-        players_ = [{"spid": spid, "grade": as_int(p.get("grade") or 1, 1, 10, ("grade",))}]
+        level = as_int(p.get("level") or 1, 1, hc.PLAYER_MAX_LEVEL, ("level",))
+        players_ = [{"spid": spid, "grade": as_int(p.get("grade") or 1, 1, 10, ("grade",)),
+                     "levelinfo": {"level": level, "exp": 0}}]
     if not items and not players_:
         raise AdminError("e_gift_empty")
     # hc.bag_add writes to my_coach(st) (the game's default manager); point a shallow view
     # at the manager selected in the admin toggle so gifts follow the toggle too.
     view = st if manager_slot(st) == hc._default_slot(st) else {**st, "defaultcoachid": coach(st)["_id"]}
-    e = hc.bag_add(view, str(p.get("title") or "Hadiah admin")[:60], items, players_, msg="Hadiah dari admin server.")
+    e = hc.bag_add(view, str(p.get("title") or hc.tr("BAG.admin.title", "Hadiah admin"))[:60], items, players_,
+                   msg=hc.tr("BAG.admin.msg", "Hadiah dari admin server."))
     hc._save(st)
     return {"id": e["_id"]}
 
@@ -3771,7 +3775,7 @@ I18N = {
         no_card="Tidak ada kartu dengan nama itu.", found="{0} kartu ditemukan.", search_failed="Gagal mencari: ",
         added="{0} +{1} masuk ke klub (Tim inti).", gifted="{0} +{1} dikirim ke Bag.", gift_player="Pemain: {0}",
         item_title="Pak pemain & Bag", item_lead="Pak dan item masuk ke Item saya. Hadiah Bag masuk ke Item saya → Items dan diambil dengan tombol Terima.",
-        item_give="Beri pak ke Item saya", pack="Pak", count="Jumlah", item_give_btn="Beri", bag_title="Kirim hadiah ke Bag",
+        item_give="Beri pak ke Item saya", pack="Pak", count="Jumlah", item_give_btn="Beri", bag_title="Kirim hadiah ke Bag", bag_default_title="Hadiah admin",
         title="Judul", pack_count="Jumlah pak", bag_spid="spid pemain", ph_optional="opsional", bag_send="Kirim ke Bag", no_pack="tanpa pak",
         given_packs="{0}× {1} masuk ke Item saya.", gift_sent="Hadiah \"{0}\" dikirim ke Bag.",
         shop_lead="Atur semua tab Shop: buat pak, item, paket dan paket bulanan baru dengan ikon dari client, ubah atau sembunyikan produk bawaan, dan pasang harga. Tersimpan di {0}; game memakainya saat Shop dibuka lagi.",
@@ -3813,7 +3817,7 @@ I18N = {
         log_lead="Baris terakhir dari captures/http_config.log.", log_reload="Muat ulang log", log_auto="Muat otomatis tiap 3 detik",
         failed="Gagal: ", load_failed="Gagal memuat: ",
         lang_name="Bahasa Indonesia", locale="id-ID",
-        grade="Grade", th_market="Market", th_scout="Scout", th_status="Status", th_quest="Quest", f_item="Item", upgrade_point="Upgrade point",
+        grade="Grade", player_level="Level", th_market="Market", th_scout="Scout", th_status="Status", th_quest="Quest", f_item="Item", upgrade_point="Upgrade point",
         e_player_missing="pemain tidak ditemukan", e_number="{0} harus angka", e_range="{0} harus {1}..{2}",
         e_no_spid="spid tidak ada di database", e_club_full="klub penuh ({0} pemain)",
         e_in_squad="pemain ada di 18 skuad; ganti dulu di Formasi", e_squad_first="pemain 18 skuad tetap di Tim inti",
@@ -4121,7 +4125,7 @@ I18N = {
         no_card="No card with that name.", found="{0} cards found.", search_failed="Search failed: ",
         added="{0} +{1} joined the club (Tim inti).", gifted="{0} +{1} sent to the Bag.", gift_player="Player: {0}",
         item_title="Player packs & Bag", item_lead="Packs and items go to Item saya. Bag gifts go to Item saya → Items and are collected with Terima.",
-        item_give="Give a pack to Item saya", pack="Pack", count="Count", item_give_btn="Give", bag_title="Send a gift to the Bag",
+        item_give="Give a pack to Item saya", pack="Pack", count="Count", item_give_btn="Give", bag_title="Send a gift to the Bag", bag_default_title="Admin gift",
         title="Title", pack_count="Pack count", bag_spid="Player spid", ph_optional="optional", bag_send="Send to the Bag", no_pack="no pack",
         given_packs="{0}× {1} added to Item saya.", gift_sent="Gift \"{0}\" sent to the Bag.",
         shop_lead="Run every Shop tab: create packs, items, packages and monthly packages with the client's own icons, change or hide the built-in ones, and set prices. Saved in {0}; the game uses it the next time the Shop opens.",
@@ -4163,7 +4167,7 @@ I18N = {
         log_lead="The last lines of captures/http_config.log.", log_reload="Reload log", log_auto="Reload every 3 seconds",
         failed="Failed: ", load_failed="Could not load: ",
         lang_name="English", locale="en-GB",
-        grade="Grade", th_market="Market", th_scout="Scout", th_status="Status", th_quest="Quest", f_item="Item", upgrade_point="Upgrade point",
+        grade="Grade", player_level="Level", th_market="Market", th_scout="Scout", th_status="Status", th_quest="Quest", f_item="Item", upgrade_point="Upgrade point",
         e_player_missing="player not found", e_number="{0} must be a number", e_range="{0} must be {1}..{2}",
         e_no_spid="no such spid in the database", e_club_full="the club is full ({0} players)",
         e_in_squad="the player is in the squad's 18; swap him out in Formasi first", e_squad_first="players in the squad's 18 stay in Tim inti",
@@ -4450,13 +4454,13 @@ I18N = {
         lang_name="简体中文", locale="zh-CN",
         app_title="FO3 后台管理", ep_balance="EP 余额", language="语言", menu="管理菜单",
         current_manager="当前经理人：",
-        nav_ringkasan="概览", nav_pemain="俱乐部球员", nav_tambah="添加球员", nav_item="卡包与 Bag", nav_shop="商城",
+        nav_ringkasan="概览", nav_pemain="俱乐部球员", nav_tambah="添加球员", nav_item="卡包与礼物盒", nav_shop="商城",
         nav_harian="每日奖励", nav_scout="球探", nav_log="服务器日志", nav_settings="游戏设置",
         gs_title="游戏设置", gs_lead="这里是服务器启动时的设置。保存会立即写入 config/game_settings.json；正在运行的服务器仍用旧值，需重启（play.bat）后生效。", gs_file="配置文件：{0}", gs_default="默认：{0}", gs_group_match="比赛", gs_group_status="受伤与体力", gs_group_exp="球员经验与评分", gs_group_econ="强化与经济", gs_reset_confirm="确定把所有设置恢复为默认值吗？", gs_saved="游戏设置已保存，重启服务器后生效。", gs_reset_done="游戏设置已恢复默认，重启服务器后生效。", e_gs_value="设置值无效：{0}", gs_hint_int="整数", gs_hint_float="小数", gs_hint_bool="勾选启用", gs_hint_map="格式：键:值，用分号分隔", gs_hint_list="格式：数字用逗号分隔", gs_reset="恢复默认", gs_col_setting="设置项", gs_col_value="当前值", gs_col_note="备注", gs_format="格式：{0}", gs_group_Match="比赛", gs_group_Player="球员", gs_group_Tournaments="赛事", gs_group_Ehancement="强化", gs_group_User="用户", gs_lbl_HALF_LENGTH="半场时长", gs_lbl_INJURY_ENABLED="启用受伤", gs_lbl_STAMINA_ENABLED="启用体力", gs_lbl_LEAGUE_PLAYED_RECOVERY="联赛出场体力恢复", gs_lbl_LEAGUE_RESTED_RECOVERY="联赛轮空体力恢复", gs_lbl_CUP_PLAYED_RECOVERY="杯赛出场体力恢复", gs_lbl_CUP_RESTED_RECOVERY="杯赛轮空体力恢复", gs_lbl_INJURY_REST_MATCHES="受伤等级休息场次区间", gs_lbl_STAMINA_REST_GAIN="未出场体力恢复（其他赛制）", gs_lbl_CPU_STAMINA_MIN="CPU 体力下限（百分比）", gs_lbl_CPU_STAMINA_MAX="CPU 体力上限（百分比）", gs_lbl_CONDITION_GRADE_WEIGHTS="状态等级权重", gs_lbl_CONDITION_GRADE_FIXED="固定状态等级（调试）", gs_lbl_PLAYER_SUB_EXP_FACTOR="替补经验系数", gs_lbl_PLAYER_RATING_BASE="评分经验基准", gs_lbl_ENHANCE_RATE="强化成功率", gs_enhance_top="按目标当前等级（行）+ 材料等级（列，仅 +1..+目标）分别配置基础概率；第一行即 +0→+1，+1→+2 只有 1+1，…，最后一行是冲 +10 的 1+9、2+9 … 9+9；材料 +0 不涨级。", gs_col_material="材料 +{0}", gs_enhance_matrix_hint="每格即该组合（材料+目标）的最终基础成功率，默认随材料等级递增（最低档 1+目标 = 原概率，最高档为该行末格，中间值按等距线性插值）；材料 +0 固定 100%，第一行 +0→+1 为单值，逐格可改。", gs_lbl_ES_BOOST="强化 boost 加成", gs_lbl_ES_RESTORE="掉级恢复所需失败次数", gs_lbl_START_EP="新经理初始 EP", gs_lvl_enhance="强化 +{0} → +{1}", gs_lvl_injury="受伤等级 {0}", gs_lvl_condition="状态等级 {0}", gs_min="最少场次", gs_max="最多场次", gs_hint_range="格式：分别填写下限和上限", gs_grade_5="极佳", gs_grade_2="佳", gs_grade_0="一般", gs_grade_n2="差", gs_grade_n5="极差", gs_fixed_off="关闭（随机）",
         status_default="修改会立即保存到服务器；游戏重新打开或俱乐部界面重新加载后才会显示。",
         sum_title="俱乐部概览", sum_lead="服务器上当前的账号状态。", ep_title="EP 余额", amount="数量",
         ep_add="增加 EP", ep_sub="扣除 EP", ep_set="设为此余额", coach_line="{0}，球队 {1}",
-        f_players="俱乐部球员", f_team2="在 Tim Cadangan（替补队）", f_packs="Item saya 中的卡包", f_bag="Bag 中未领取的礼物",
+        f_players="俱乐部球员", f_team2="在 Tim Cadangan（替补队）", f_packs="Item saya 中的卡包", f_bag="礼物盒中未领取的礼物",
         f_streak="连续登录", days="{0} 天", f_today="今日奖励", given="已发放", waiting="等待登录",
         f_vip="VIP + 网吧特权有效期至", ep_empty="请先填写 EP 数量。", ep_now="当前 EP 余额：{0}。",
         pl_lead="修改球员卡的强化等级、移到 Tim Cadangan（替补队，Tukar Scout 从这里选球员），或放走 18 人名单以外的球员。卡包、交易和 Market 获得的新球员卡进入 Tim inti（主力队）。",
@@ -4466,16 +4470,16 @@ I18N = {
         no_player="没有匹配的球员。", confirm_release="确定要把 {0} 从俱乐部放走吗？此操作无法撤销。",
         grade_saved="强化等级已保存。", moved_second="已移到 Tim Cadangan。", moved_first="已回到 Tim inti。",
         released="{0} 已离开俱乐部。", team2_moved="{0} 名球员已回到 Tim inti。",
-        add_lead="在球员卡数据库中搜索（评分与游戏和 fifaaddict 相同），然后直接加入俱乐部或通过 Bag 发送。",
+        add_lead="在球员卡数据库中搜索（评分与游戏和 fifaaddict 相同），然后直接加入俱乐部或通过礼物盒发送。",
         add_name="球员名", ph_messi="例如 Messi", search="搜索", add_hint="请输入球员名的至少 2 个字母。",
-        on_sale="可交易", not_on_sale="不可交易", add_club="加入俱乐部", add_bag="通过 Bag 发送",
+        on_sale="可交易", not_on_sale="不可交易", add_club="加入俱乐部", add_bag="通过礼物盒发送",
         no_card="没有这个名字的球员卡。", found="找到 {0} 张球员卡。", search_failed="搜索失败：",
-        added="{0} +{1} 已加入俱乐部（Tim inti）。", gifted="{0} +{1} 已发送到 Bag。",
-        gift_player="Pemain: {0}",  # a Bag title the game shows: kept in the client's language
-        item_title="球员卡包与 Bag", item_lead="卡包和道具进入 Item saya。Bag 礼物进入 Item saya → Items，用 Terima 按钮领取。",
-        item_give="发放卡包到 Item saya", pack="卡包", count="数量", item_give_btn="发放", bag_title="发送礼物到 Bag",
-        title="标题", pack_count="卡包数量", bag_spid="球员 spid", ph_optional="可选", bag_send="发送到 Bag", no_pack="无卡包",
-        given_packs="{0}× {1} 已放入 Item saya。", gift_sent="礼物“{0}”已发送到 Bag。",
+        added="{0} +{1} 已加入俱乐部（Tim inti）。", gifted="{0} +{1} 已发送到礼物盒。",
+        gift_player="球员：{0}",  # a gift title shown in the game's gift box
+        item_title="球员卡包与礼物盒", item_lead="卡包和道具进入 Item saya。礼物盒礼物进入 Item saya → Items，用 Terima 按钮领取。",
+        item_give="发放卡包到 Item saya", pack="卡包", count="数量", item_give_btn="发放", bag_title="发送礼物到礼物盒", bag_default_title="管理员礼物",
+        title="标题", pack_count="卡包数量", bag_spid="球员 spid", ph_optional="可选", bag_send="发送到礼物盒", no_pack="无卡包",
+        given_packs="{0}× {1} 已放入 Item saya。", gift_sent="礼物“{0}”已发送到礼物盒。",
         shop_lead="管理商城的所有标签页：用客户端自带的图标创建新的卡包、道具、礼包和月卡礼包，修改或隐藏自带商品，设置价格。保存在 {0}；游戏下次打开商城时生效。",
         shop_free="所有商品免费（0 EP）", shop_free_note="表格中的固定价格仍然有效。",
         kind_packs_tab="球员卡包", kind_items_tab="消耗品", kind_packages_tab="礼包", kind_monthly_tab="月卡礼包", kind_lists_tab="标签页列表",
@@ -4502,10 +4506,10 @@ I18N = {
         list_new="推荐：新品", list_best="推荐：热卖", list_mp="MP Shop", list_special="特别奖励",
         list_chained="连锁礼包", list_chained_hint="按顺序购买；每行是一组礼包。", list_chain_add="添加一组",
         list_add="添加", lists_save="保存列表", lists_saved="标签页列表已保存。", empty="空",
-        daily_title="每日登录奖励", daily_lead="每天（WIB，UTC+7）第一次登录时，当天的奖励会放进 Bag。连续登录时天数递增；断一天则从第 1 天重新开始。最后一天之后重新循环。",
+        daily_title="每日登录奖励", daily_lead="每天（WIB，UTC+7）第一次登录时，当天的奖励会放进礼物盒。连续登录时天数递增；断一天则从第 1 天重新开始。最后一天之后重新循环。",
         daily_grant="立即发放下一天的奖励", daily_reset="重置连续登录", daily_table="奖励表", th_day="天", day_n="第 {0} 天",
         drop_day="删除这一天", daily_add="添加一天", daily_save="保存奖励表", f_total="累计登录天数", f_last="上次领奖",
-        never="从未", f_today_wib="今天（WIB）", daily_saved="每日奖励表已保存。", sent_bag="“{0}”已发送到 Bag。",
+        never="从未", f_today_wib="今天（WIB）", daily_saved="每日奖励表已保存。", sent_bag="“{0}”已发送到礼物盒。",
         confirm_reset_streak="把连续登录重置为 0？", streak_reset="连续登录已重置。",
         nav_match="比赛奖励", mr_title="比赛奖励", mr_lead="每场比赛结束后和每次联赛模拟后发放：按结果给 EP 和经验，然后发三张奖励卡。玩家翻开的卡按权重从卡片列表中随机抽取。保存在 {0}；从下一场比赛开始生效。", mr_result="按结果", th_result="结果", mr_win="胜", mr_draw="平", mr_loss="负", mr_coach_exp="经理经验", mr_player_exp="每名球员经验", mr_cards="奖励卡", mr_chance="概率 {0}%", mr_saved="比赛奖励已保存。",
         cr_title="Kontrak pemain（球员合同）", cr_lead="可在 Tim > Manajemen pemain > Kontrak pemain 签约的球员；Kotak player piece 会给出其中一名球员的碎片。没有自定义列表时：最佳传奇球员。从列表中移除的球员保留其碎片。保存在 {0}；游戏内列表从下次登录起更新。", cr_default="默认列表：{0} 名最佳传奇球员。", cr_custom="自定义列表：{0} 名球员。", cr_pieces="每份合同所需球员碎片", cr_fee="费用（球员卡价格的 %）", cr_count="默认列表球员数", cr_players="球员", cr_th_fee="EP 费用", cr_add="添加球员", cr_pick="添加", cr_reset="恢复默认", cr_saved="Kontrak pemain 已保存。", cr_none="列表为空：保存后使用默认列表。", e_craft_card="数据库中没有卡 {0}",
@@ -4514,7 +4518,7 @@ I18N = {
         scouts_ready="所有球探已可再次使用。", q_value="球员身价 ≥", q_grade="强化等级 ≥", q_count="数量", q_season="赛季",
         log_lead="captures/http_config.log 的最后几行。", log_reload="刷新日志", log_auto="每 3 秒自动刷新",
         failed="失败：", load_failed="加载失败：",
-        grade="强化等级", th_market="转会市场", th_scout="球探", th_status="状态", th_quest="任务", f_item="道具", upgrade_point="强化点数",
+        grade="强化等级", player_level="等级", th_market="转会市场", th_scout="球探", th_status="状态", th_quest="任务", f_item="道具", upgrade_point="强化点数",
         e_player_missing="找不到该球员", e_number="{0} 必须是数字", e_range="{0} 必须在 {1}..{2} 之间",
         e_no_spid="数据库中没有这个 spid", e_club_full="俱乐部已满（{0} 名球员）",
         e_in_squad="该球员在 18 人名单中；请先在 Formasi 中把他换下", e_squad_first="18 人名单中的球员只能留在 Tim inti",
@@ -4561,7 +4565,7 @@ I18N = {
         face_title='球员头像', face_lead='游戏中球员卡的头像（128×128）。游戏先找该卡的头像（p<spid>.png，即该赛季的），再找球员的头像（p<球员 ID>.png）；都没有时显示默认头像。“图片”页会从 fifaaddict.com 下载缺失的头像，包括各赛季的头像。在这里可以替换该球员所有卡或仅本卡的头像：用自己的图片（PNG/JPG，本页会缩放到 128×128），或用其他 spid / 球员 ID 的头像（来自缓存，缓存中没有时直接从 fifaaddict.com 获取）。保存在 gamedata/faces，不改动客户端缓存文件；“恢复”会删除它。重新打开游戏后显示。', face_for='用于', face_player='该球员的所有卡（球员 ID {0}）', face_card='仅本卡（spid {0}）', face_save='保存头像', face_revert='恢复原头像', face_confirm='删除这张自定义头像并恢复原头像？', face_now='游戏中的头像', face_new='新头像', face_none='还没有头像：游戏显示默认头像。', face_pick='请先选择图片文件。', face_saved='头像已保存；重新打开游戏后显示。', face_reverted='已恢复原头像。', e_face_png='头像必须是 {0}×{0} 的 PNG（请在本页重新选择文件）', head_scan='扫描头部', head_generic='通用头部', face_from='使用 spid / 球员 ID 的头像', face_use='使用此头像', face_used='已使用头像 {0}；重新打开游戏后显示。', e_face_none='缓存和 fifaaddict.com 都没有头像 {0}', e_face_fetch='fifaaddict.com 没有响应（{0}）；请稍后再试', e_external_off='外部网络访问已关闭；设置 FO3_EXTERNAL_NETWORK=1 可开启',
         phd_title='用照片制作 3D 脸', phd_lead='适用于通用脸的球员：把正面特写照片作为脸部皮肤贴到另一名已扫描球员的 3D 头上（供体：头型和头发随之而来，眼睛保留供体的）。选择照片（脸朝正前方、光线均匀），按顺序点击 11 个点，选择相像的供体（肤色、头发；球员没有胡子时选无胡子的），然后点“制作”。适用于该球员所有使用其球员 ID 行或通用头的卡。保存在 gamedata/photo_heads；点击“数据库 > 应用到游戏”并重启游戏后显示。', phd_donor='供体头（引擎行）', phd_donor_hint='输入有扫描头的球员姓名', phd_step='点击第 {0}/{1} 个点：{2}', phd_all='{0} 个点都已标记；点击某个点附近即可移动它。', phd_undo='撤销点', phd_reset='清除所有点', phd_photo='照片和点', phd_now='3D 脸部贴图', phd_none='还没有用照片制作的 3D 脸。', phd_make='制作 3D 脸', phd_delete='删除 3D 脸', phd_confirm='删除该球员用照片制作的 3D 脸？', phd_made='3D 脸已制作。请点击“数据库 > 应用到游戏”（游戏关闭时），然后打开游戏。', phd_deleted='3D 脸已删除；应用到游戏后从客户端移除。', phd_pick='请先选择照片。', pt_eye_r='球员右眼中心（照片左侧）', pt_eye_l='球员左眼中心（照片右侧）', pt_nose='鼻尖', pt_mouth_r='右嘴角（照片左侧）', pt_mouth_l='左嘴角（照片右侧）', pt_chin='下巴底部', pt_forehead='额头中间', pt_temple_r='右太阳穴：眉毛高度的脸部边缘（照片左侧）', pt_temple_l='左太阳穴：眉毛高度的脸部边缘（照片右侧）', pt_jaw_r='右下颌：嘴下方一点的脸部边缘（照片左侧）', pt_jaw_l='左下颌：嘴下方一点的脸部边缘（照片右侧）', e_ph_png='照片必须是最大 {0} 像素的 PNG（请在本页重新选择文件）', e_ph_points='请先在照片上标记全部 {0} 个点', e_ph_donor='第 {0} 行不是扫描头：请选择有扫描头的球员作为供体', e_ph_files='客户端中没有头 {0} 的文件',
         phd_icon='从头像获取', phd_icon_done='已从球员头像填入照片、11 个点和供体。请检查这些点（点击某个点附近即可移动它），然后点“制作 3D 脸”。', phd_icon_nopts='头像中未找到脸：请自己点击这些点', e_ph_icon='缓存和 fifaaddict.com 都没有球员 {0} 的头像', phd_club='为俱乐部中通用脸的球员用头像制作 3D 脸', phd_club_lead='自动 3D 脸：俱乐部中仍是通用脸、且缓存中有头像（FO3 的；“图片”页可下载缺失的）的每名球员，都会用其头像得到 3D 脸。YuNet 检测器找出脸部的点，按肤色和发色选择供体。第一次约需一分钟（所有扫描头读取一次）。每名球员的结果可在球员卡窗口中检查和更改；然后应用到游戏。', phd_club_busy='正在制作 3D 脸…', phd_club_done='已制作 {0} 张 3D 脸，跳过 {1} 名。', phd_skip_icon='没有头像', phd_skip_face='未找到脸',
-        world_title='游戏世界', world_lead='现代：AI 俱乐部、俱乐部选择和 This Season 卡包使用 26 LIVE 卡（已安装时）。经典 FO3：所有俱乐部使用 FO3 原版 2017 阵容，虚拟经理只使用 FO3 原有赛季，新增赛季（25 LIVE、26 LIVE、WC18、自建赛季）不会出现在卡包、市场或交易中：只能通过管理后台发放（添加球员、Bag）。你的俱乐部和收藏不变。服务器重启后生效（play.bat）。', world_label='模式', world_modern='现代（26 LIVE）', world_classic='经典 FO3（2017）', world_saved='游戏世界已保存。', world_restart='服务器仍在运行之前的模式：运行 play.bat 使此选择生效。', e_world='未知的世界模式',
+        world_title='游戏世界', world_lead='现代：AI 俱乐部、俱乐部选择和 This Season 卡包使用 26 LIVE 卡（已安装时）。经典 FO3：所有俱乐部使用 FO3 原版 2017 阵容，虚拟经理只使用 FO3 原有赛季，新增赛季（25 LIVE、26 LIVE、WC18、自建赛季）不会出现在卡包、市场或交易中：只能通过管理后台发放（添加球员、礼物盒）。你的俱乐部和收藏不变。服务器重启后生效（play.bat）。', world_label='模式', world_modern='现代（26 LIVE）', world_classic='经典 FO3（2017）', world_saved='游戏世界已保存。', world_restart='服务器仍在运行之前的模式：运行 play.bat 使此选择生效。', e_world='未知的世界模式',
         vm_title='虚拟经理', vm_lead='约 2,000 名虚拟经理（Rank 和 King of the Hill 的对手、AI 俱乐部、市场）每次启动游戏和服务器都保持不变。只有这里的“重新生成”按钮会创建一批新人：名字、等级、俱乐部、阵容、打法、Rank 积分、地区和 AI 俱乐部立即改变，无需重启（已打开的游戏界面重新打开后更新）。他们的 ID 不变，所以你的好友、俱乐部和记录不会出错，但背后的人换了。“恢复初始”会找回第一批。', vm_regen='重新生成', vm_reset='恢复初始', vm_gen_now='第 {0} 代（现有 {1} 名经理）。', vm_confirm='生成一批新的虚拟经理？他们的名字、俱乐部和阵容会立即全部改变。', vm_regen_done='新的一批已启用。', vm_reset_done='已重新启用第一批。',
         st_title='职员', st_lead='账号上的职员：{0} / {1}。新职员在画面切换后显示于 Tim > Manajemen Staff。', st_staff='职员', st_grade='星级', st_life='合同', st_status='状态', st_add='添加职员', st_added='已添加 {0} × {1}。', st_removed='已删除 {0}。', st_remove='删除', st_confirm='从账号删除职员 {0}？', st_none='还没有职员。', st_helper='助手', st_appointed='在岗', st_studying='培训中', e_unknown_staff='未知的职员', e_staff_full='职员已满：还能放 {0} 个', e_no_staff='没有这个职员',
         phd_redo='用头像重新生成全部 3D 脸', phd_redo_confirm='用球员头像重新生成所有已有的 3D 脸？会重新挑选模板头（肤色与模板球员的照片比较）。用上传照片做的脸也会换成头像生成的。',
@@ -4822,9 +4826,9 @@ I18N = {
         on_sale="มีขาย", not_on_sale="ไม่มีขาย", add_club="ใส่เข้าสโมสร", add_bag="ส่งผ่าน Bag",
         no_card="ไม่มีการ์ดชื่อนี้", found="พบการ์ด {0} ใบ", search_failed="ค้นหาไม่สำเร็จ: ",
         added="{0} +{1} เข้าสโมสรแล้ว (Tim inti)", gifted="ส่ง {0} +{1} ไปที่ Bag แล้ว",
-        gift_player="Pemain: {0}",  # a Bag title the game shows: kept in the client's language
+        gift_player="นักเตะ: {0}",  # a gift title shown in the game's gift box
         item_title="แพ็คนักเตะและ Bag", item_lead="แพ็คและไอเทมจะเข้า Item saya ของขวัญ Bag จะเข้า Item saya → Items และรับได้ด้วยปุ่ม Terima",
-        item_give="ให้แพ็คเข้า Item saya", pack="แพ็ค", count="จำนวน", item_give_btn="ให้", bag_title="ส่งของขวัญไปที่ Bag",
+        item_give="ให้แพ็คเข้า Item saya", pack="แพ็ค", count="จำนวน", item_give_btn="ให้", bag_title="ส่งของขวัญไปที่ Bag", bag_default_title="ของขวัญจากผู้ดูแล",
         title="หัวข้อ", pack_count="จำนวนแพ็ค", bag_spid="spid นักเตะ", ph_optional="ไม่บังคับ", bag_send="ส่งไปที่ Bag", no_pack="ไม่มีแพ็ค",
         given_packs="{0}× {1} เข้า Item saya แล้ว", gift_sent="ส่งของขวัญ \"{0}\" ไปที่ Bag แล้ว",
         shop_lead="จัดการทุกแท็บของร้านค้า: สร้างแพ็ค ไอเทม แพ็กเกจ และแพ็กเกจรายเดือนใหม่ด้วยไอคอนของไคลเอนต์ แก้ไขหรือซ่อนสินค้าเดิม และตั้งราคา บันทึกไว้ที่ {0} เกมจะใช้เมื่อเปิดร้านค้าครั้งถัดไป",
@@ -4865,7 +4869,7 @@ I18N = {
         scouts_ready="แมวมองทั้งหมดพร้อมใช้อีกครั้ง", q_value="มูลค่านักเตะ ≥", q_grade="เกรด ≥", q_count="จำนวน", q_season="ซีซั่น",
         log_lead="บรรทัดล่าสุดของ captures/http_config.log", log_reload="โหลดบันทึกใหม่", log_auto="โหลดอัตโนมัติทุก 3 วินาที",
         failed="ไม่สำเร็จ: ", load_failed="โหลดไม่สำเร็จ: ",
-        grade="เกรด", th_market="ตลาด", th_scout="แมวมอง", th_status="สถานะ", th_quest="เควสต์", f_item="ไอเทม", upgrade_point="แต้มอัปเกรด",
+        grade="เกรด", player_level="เลเวล", th_market="ตลาด", th_scout="แมวมอง", th_status="สถานะ", th_quest="เควสต์", f_item="ไอเทม", upgrade_point="แต้มอัปเกรด",
         e_player_missing="ไม่พบนักเตะ", e_number="{0} ต้องเป็นตัวเลข", e_range="{0} ต้องอยู่ระหว่าง {1}..{2}",
         e_no_spid="ไม่มี spid นี้ในฐานข้อมูล", e_club_full="สโมสรเต็มแล้ว ({0} คน)",
         e_in_squad="นักเตะอยู่ใน 18 คนของสควอด ให้เปลี่ยนตัวออกใน Formasi ก่อน", e_squad_first="นักเตะใน 18 คนของสควอดต้องอยู่ใน Tim inti",
@@ -5173,9 +5177,9 @@ I18N = {
         on_sale="đang bán", not_on_sale="không bán", add_club="Thêm vào CLB", add_bag="Gửi qua Bag",
         no_card="Không có thẻ nào tên đó.", found="Tìm thấy {0} thẻ.", search_failed="Tìm thất bại: ",
         added="{0} +{1} đã vào CLB (Tim inti).", gifted="Đã gửi {0} +{1} vào Bag.",
-        gift_player="Pemain: {0}",  # a Bag title the game shows: kept in the client's language
+        gift_player="Cầu thủ: {0}",  # a gift title shown in the game's gift box
         item_title="Gói cầu thủ & Bag", item_lead="Gói và vật phẩm vào Item saya. Quà Bag vào Item saya → Items và nhận bằng nút Terima.",
-        item_give="Tặng gói vào Item saya", pack="Gói", count="Số lượng", item_give_btn="Tặng", bag_title="Gửi quà vào Bag",
+        item_give="Tặng gói vào Item saya", pack="Gói", count="Số lượng", item_give_btn="Tặng", bag_title="Gửi quà vào Bag", bag_default_title="Quà quản trị viên",
         title="Tiêu đề", pack_count="Số gói", bag_spid="spid cầu thủ", ph_optional="không bắt buộc", bag_send="Gửi vào Bag", no_pack="không có gói",
         given_packs="{0}× {1} đã vào Item saya.", gift_sent="Đã gửi quà \"{0}\" vào Bag.",
         shop_lead="Quản lý mọi tab của Cửa hàng: tạo gói, vật phẩm, gói quà và gói tháng mới bằng biểu tượng của client, sửa hoặc ẩn sản phẩm có sẵn, và đặt giá. Lưu trong {0}; game dùng khi mở Cửa hàng lần sau.",
@@ -5216,7 +5220,7 @@ I18N = {
         scouts_ready="Mọi tuyển trạch viên đã sẵn sàng.", q_value="giá trị cầu thủ ≥", q_grade="cấp ≥", q_count="số lượng", q_season="mùa",
         log_lead="Các dòng cuối của captures/http_config.log.", log_reload="Tải lại nhật ký", log_auto="Tự tải lại mỗi 3 giây",
         failed="Thất bại: ", load_failed="Không tải được: ",
-        grade="Cấp", th_market="Thị trường", th_scout="Tuyển trạch viên", th_status="Trạng thái", th_quest="Nhiệm vụ", f_item="Vật phẩm", upgrade_point="Điểm nâng cấp",
+        grade="Cấp", player_level="Cấp độ", th_market="Thị trường", th_scout="Tuyển trạch viên", th_status="Trạng thái", th_quest="Nhiệm vụ", f_item="Vật phẩm", upgrade_point="Điểm nâng cấp",
         e_player_missing="không tìm thấy cầu thủ", e_number="{0} phải là số", e_range="{0} phải trong khoảng {1}..{2}",
         e_no_spid="không có spid này trong cơ sở dữ liệu", e_club_full="CLB đã đầy ({0} cầu thủ)",
         e_in_squad="cầu thủ đang trong 18 người của đội hình; hãy thay ra trong Formasi trước", e_squad_first="cầu thủ trong 18 người của đội hình phải ở Tim inti",
@@ -5524,9 +5528,9 @@ I18N = {
         on_sale="판매 중", not_on_sale="판매 안 함", add_club="구단에 추가", add_bag="Bag으로 보내기",
         no_card="그 이름의 카드가 없습니다.", found="카드 {0}장을 찾았습니다.", search_failed="검색 실패: ",
         added="{0} +{1} 선수가 구단(Tim inti)에 들어왔습니다.", gifted="{0} +{1} 선수를 Bag으로 보냈습니다.",
-        gift_player="Pemain: {0}",  # a Bag title the game shows: kept in the client's language
+        gift_player="선수: {0}",  # a gift title shown in the game's gift box
         item_title="선수 팩 & Bag", item_lead="팩과 아이템은 Item saya로 들어갑니다. Bag 선물은 Item saya → Items에 들어가며 Terima 버튼으로 받습니다.",
-        item_give="Item saya에 팩 지급", pack="팩", count="수량", item_give_btn="지급", bag_title="Bag으로 선물 보내기",
+        item_give="Item saya에 팩 지급", pack="팩", count="수량", item_give_btn="지급", bag_title="Bag으로 선물 보내기", bag_default_title="관리자 선물",
         title="제목", pack_count="팩 수량", bag_spid="선수 spid", ph_optional="선택", bag_send="Bag으로 보내기", no_pack="팩 없음",
         given_packs="{0}× {1}: Item saya에 지급했습니다.", gift_sent="선물 \"{0}\"을(를) Bag으로 보냈습니다.",
         shop_lead="상점의 모든 탭을 관리합니다. 클라이언트 아이콘으로 새 팩, 아이템, 패키지, 월정액 패키지를 만들고, 기본 상품을 수정하거나 숨기고, 가격을 정합니다. {0}에 저장되며 게임은 다음에 상점을 열 때 사용합니다.",
@@ -5567,7 +5571,7 @@ I18N = {
         scouts_ready="모든 스카우트를 다시 쓸 수 있습니다.", q_value="선수 가치 ≥", q_grade="강화 등급 ≥", q_count="수량", q_season="시즌",
         log_lead="captures/http_config.log의 마지막 줄입니다.", log_reload="로그 새로고침", log_auto="3초마다 자동 새로고침",
         failed="실패: ", load_failed="불러오기 실패: ",
-        grade="강화 등급", th_market="이적시장", th_scout="스카우트", th_status="상태", th_quest="퀘스트", f_item="아이템", upgrade_point="강화 포인트",
+        grade="강화 등급", player_level="레벨", th_market="이적시장", th_scout="스카우트", th_status="상태", th_quest="퀘스트", f_item="아이템", upgrade_point="강화 포인트",
         e_player_missing="선수를 찾을 수 없습니다", e_number="{0}: 숫자여야 합니다", e_range="{0}: {1}..{2} 사이여야 합니다",
         e_no_spid="데이터베이스에 없는 spid입니다", e_club_full="구단이 가득 찼습니다({0}명)",
         e_in_squad="18명 스쿼드에 있는 선수입니다. 먼저 Formasi에서 교체하세요", e_squad_first="18명 스쿼드의 선수는 Tim inti에 있어야 합니다",

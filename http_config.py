@@ -5242,7 +5242,7 @@ def ep_transfer_favorites(query, body):
     return _json({"result": True, "resources": coach_me_resources(st, slot)})
 
 
-def add_player(team, spid, grade=1):
+def add_player(team, spid, grade=1, level=1):
     """A new card instance in my club, in Tim Cadangan ("-" in Skuad, ready for Tukar Scout; user:
     "neymar baru di pack harusnya jangan masuk res"): packs, trades, the Market, Bag gifts and the
     admin page all add through here. Returns it."""
@@ -5253,6 +5253,8 @@ def add_player(team, spid, grade=1):
     p = {"_id": new_iid(), "spid": int(spid), "expandme": "player", "grade": int(grade),
          "__badges": card_badges(spid),
          "jersey": next((n for n in range(12, 100) if n not in used), 99), "jerseyname": name, "team2": True}
+    if int(level) != 1:
+        p["levelinfo"] = {"level": int(level), "exp": 0}
     team["players"].append(p)
     return p
 
@@ -7629,7 +7631,10 @@ def ep_event_dt(query, body):
 
 
 def bag_add(st, title, items=(), players=(), msg=""):
-    entry = {"_id": new_iid(), "title": title, "msg": msg, "items": list(items), "players": list(players),
+    # The gift detail popup shows the player card's level via levelinfo.level, so store it
+    # the same way owned_team() does (level 1 by default) instead of leaving the client undefined.
+    entry = {"_id": new_iid(), "title": title, "msg": msg, "items": list(items),
+             "players": [{**p, "levelinfo": player_levelinfo(p)} for p in players],
              "createdat": int(time.time())}
     my_coach(st).setdefault("bag", []).append(entry)
     return entry
@@ -7652,15 +7657,36 @@ def daily_login(st, now=None):
                            n=n, next=n + 1))
 
 
+@functools.lru_cache(maxsize=1)
+def season_names():
+    """{season: label} from CHATTING_SEASON_HEADER_<season> in the server language pack."""
+    src = asset_path(LANG_PACK)
+    d = client_json(src, LANG_ENTRY) if src else {}
+    return {int(k.rsplit("_", 1)[1]): v for k, v in d.items()
+            if k.startswith("CHATTING_SEASON_HEADER_") and k.rsplit("_", 1)[1].isdigit()}
+
+
 def bag_list(st):
     out = []
+    names = season_names()
     for e in my_coach(st).get("bag", []):
         icon = next((PACKS.get(i["itemid"], ("", {}))[1].get("icon", i["itemid"])
                      for i in e["items"] if i["itemid"] != EP_ITEM), EP_ITEM)
         # ShopItemDescription.MakeEventItemDesc tooltip: msg = text, date (W3C) = "Tanggal diterima"
-        out.append({"_id": e["_id"], "id": e["_id"], "type": e.get("type", "event"), "title": e["title"],
-                    "msg": e.get("msg") or "Hadiah dari server.", "date": w3c(e["createdat"]),
-                    "items": e["items"], "players": e["players"], "bundleicon": icon})
+        players = [{**p, "levelinfo": player_levelinfo(p),
+                    "seasonname": names.get(p["spid"] // 1000000, str(p["spid"] // 1000000))}
+                   for p in e["players"]]
+        # Gifts sent before the admin texts were localized still carry the Indonesian literals.
+        title, msg = e["title"], e.get("msg") or tr("BAG.default.msg", "Hadiah dari server.")
+        if title == "Hadiah admin":
+            title = tr("BAG.admin.title", "Hadiah admin")
+        elif title.startswith("Pemain: "):
+            title = tr("BAG.gift_player", "Pemain: {0}").format(title[len("Pemain: "):])
+        if msg == "Hadiah dari admin server.":
+            msg = tr("BAG.admin.msg", "Hadiah dari admin server.")
+        out.append({"_id": e["_id"], "id": e["_id"], "type": e.get("type", "event"), "title": title,
+                    "msg": msg, "date": w3c(e["createdat"]),
+                    "items": e["items"], "players": players, "bundleicon": icon})
     return out
 
 
@@ -7673,7 +7699,7 @@ def bag_apply(st, entry):
         elif it["itemid"] in PACKS or it["itemid"] in ITEMS:
             inventory_add(coach, it["itemid"], it["count"])
     for p in entry["players"]:
-        add_player(team, p["spid"], p.get("grade", 1))
+        add_player(team, p["spid"], p.get("grade", 1), (p.get("levelinfo") or {}).get("level", 1))
     coach["bag"].remove(entry)
 
 
